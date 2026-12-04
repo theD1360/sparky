@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from types import SimpleNamespace
 
 import fakeredis
 import pytest
@@ -39,13 +38,8 @@ def embedder(texts):
     return out
 
 
-class FakeCheckpointer:
-    async def aget_tuple(self, config):
-        return SimpleNamespace(
-            checkpoint={
-                "channel_values": {"messages": [HumanMessage("q"), AIMessage("a")]}
-            }
-        )
+async def fake_state_loader(thread_id, checkpoint_id):
+    return [HumanMessage("q"), AIMessage("a")]
 
 
 def delta(edges=True):
@@ -75,7 +69,7 @@ def make(store, redis, extractor_delta, hyp=None):
     return GraphCompiler(
         store,
         redis_client=redis,
-        checkpointer=FakeCheckpointer(),
+        state_loader=fake_state_loader,
         extractor=extractor,
         gap_hypothesizer=hyp or (lambda a, b: _none()),
         embedder=embedder,
@@ -221,7 +215,7 @@ async def test_bad_embedding_writes_nothing_and_allows_retry(store, db_manager):
     comp = GraphCompiler(
         store,
         redis_client=redis,
-        checkpointer=FakeCheckpointer(),
+        state_loader=fake_state_loader,
         extractor=extractor,
         embedder=flaky,
         embedding_dim=DIM,

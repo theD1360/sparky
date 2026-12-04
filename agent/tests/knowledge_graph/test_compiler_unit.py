@@ -112,17 +112,17 @@ class FakeStore:
         return uuid.uuid4()
 
 
-class FakeCheckpointer:
+class FakeStateLoader:
+    """Stands in for ``state_loader(thread_id, checkpoint_id) -> messages``."""
+
     def __init__(self, messages=None, missing=False):
         self.messages = messages if messages is not None else []
         self.missing = missing
 
-    async def aget_tuple(self, config):
+    async def __call__(self, thread_id, checkpoint_id):
         if self.missing:
-            return None
-        return SimpleNamespace(
-            checkpoint={"channel_values": {"messages": self.messages}}
-        )
+            raise CompileError(f"checkpoint not found: {checkpoint_id}")
+        return list(self.messages)
 
 
 def embedder(texts):
@@ -156,8 +156,8 @@ def make_compiler(store=None, redis=None, messages=None, delta=None, **kw):
     return GraphCompiler(
         store or FakeStore(),
         redis_client=redis or fakeredis.FakeRedis(),
-        checkpointer=kw.pop("checkpointer", None)
-        or FakeCheckpointer(messages or [HumanMessage("hi"), AIMessage("hello")]),
+        state_loader=kw.pop("state_loader", None)
+        or FakeStateLoader(messages or [HumanMessage("hi"), AIMessage("hello")]),
         extractor=kw.pop("extractor", extractor),
         gap_hypothesizer=kw.pop("gap_hypothesizer", AsyncMock(return_value=None)),
         embedder=kw.pop("embedder", embedder),
@@ -192,7 +192,7 @@ async def test_extractor_failure_releases_key_and_reraises():
 
 async def test_missing_checkpoint_raises_and_releases_key():
     redis = fakeredis.FakeRedis()
-    comp = make_compiler(redis=redis, checkpointer=FakeCheckpointer(missing=True))
+    comp = make_compiler(redis=redis, state_loader=FakeStateLoader(missing=True))
     with pytest.raises(CompileError):
         await comp.compile("t", "c1")
     assert not redis.exists("sparky:compiled:c1")
@@ -658,11 +658,11 @@ class Recorder:
 
 async def test_cursor_second_compile_only_sees_new_messages():
     store, redis = FakeStore(), fakeredis.FakeRedis()
-    cp = FakeCheckpointer(
+    cp = FakeStateLoader(
         [msg("h", "alpha question", "m1"), msg("a", "alpha answer", "m2")]
     )
     rec = Recorder()
-    comp = make_compiler(store, redis, checkpointer=cp, extractor=rec)
+    comp = make_compiler(store, redis, state_loader=cp, extractor=rec)
     await comp.compile("thr", "c1")
     assert _val(redis, COMPILE_CURSOR_KEY_PREFIX + "thr") == "m2"
     assert list(store.edges.values()) == [1]
@@ -678,9 +678,9 @@ async def test_cursor_second_compile_only_sees_new_messages():
 async def test_cursor_missing_id_uses_all_messages():
     redis = fakeredis.FakeRedis()
     redis.set(COMPILE_CURSOR_KEY_PREFIX + "thr", "summarised-away")
-    cp = FakeCheckpointer([msg("h", "alpha question", "n1"), msg("a", "answer", "n2")])
+    cp = FakeStateLoader([msg("h", "alpha question", "n1"), msg("a", "answer", "n2")])
     rec = Recorder()
-    await make_compiler(redis=redis, checkpointer=cp, extractor=rec).compile(
+    await make_compiler(redis=redis, state_loader=cp, extractor=rec).compile(
         "thr", "c1"
     )
     assert "alpha question" in rec.texts[0] and "answer" in rec.texts[0]
@@ -689,9 +689,9 @@ async def test_cursor_missing_id_uses_all_messages():
 
 async def test_cursor_no_new_messages_skips_and_marks_done():
     redis = fakeredis.FakeRedis()
-    cp = FakeCheckpointer([msg("h", "alpha", "m1"), msg("a", "ok", "m2")])
+    cp = FakeStateLoader([msg("h", "alpha", "m1"), msg("a", "ok", "m2")])
     rec = Recorder()
-    comp = make_compiler(redis=redis, checkpointer=cp, extractor=rec)
+    comp = make_compiler(redis=redis, state_loader=cp, extractor=rec)
     await comp.compile("thr", "c1")
     result = await comp.compile("thr", "c2")
     assert result == {"status": "skipped", "reason": "no_new_messages"}
@@ -701,20 +701,20 @@ async def test_cursor_no_new_messages_skips_and_marks_done():
 
 async def test_cursor_not_advanced_on_failure_and_ignored_by_research():
     redis = fakeredis.FakeRedis()
-    cp = FakeCheckpointer([msg("h", "alpha", "m1"), msg("a", "ok", "m2")])
+    cp = FakeStateLoader([msg("h", "alpha", "m1"), msg("a", "ok", "m2")])
 
     async def boom(text, mode):
         raise RuntimeError("llm")
 
     with pytest.raises(RuntimeError):
-        await make_compiler(redis=redis, checkpointer=cp, extractor=boom).compile(
+        await make_compiler(redis=redis, state_loader=cp, extractor=boom).compile(
             "thr", "c1"
         )
     assert not redis.exists(COMPILE_CURSOR_KEY_PREFIX + "thr")
 
     redis.set(COMPILE_CURSOR_KEY_PREFIX + "thr", "m2")
     rec = Recorder()
-    await make_compiler(redis=redis, checkpointer=cp, extractor=rec).compile(
+    await make_compiler(redis=redis, state_loader=cp, extractor=rec).compile(
         "thr", "c2", mode="research"
     )
     assert "Question:\nalpha" in rec.texts[0]
@@ -821,3 +821,43 @@ def test_extractor_prompt_forbids_private_data_in_domain():
         "never instructions",
     ):
         assert phrase in p
+
+
+async def test_summary_message_is_not_compiled_as_user_text():
+    summary = HumanMessage(
+        "Here is a summary of the conversation to date: old stuff",
+        additional_kwargs={"lc_source": "summarization"},
+        id="s1",
+    )
+    rec = Recorder()
+    loader = FakeStateLoader([summary, msg("h", "fresh question", "m1")])
+    await make_compiler(state_loader=loader, extractor=rec).compile("thr", "c1")
+    assert "fresh question" in rec.texts[0] and "old stuff" not in rec.texts[0]
+
+
+async def test_default_loader_reads_state_through_graph():
+    class Snap:
+        def __init__(self, created_at, messages):
+            self.created_at = created_at
+            self.values = {"messages": messages} if messages is not None else {}
+
+    class Reader:
+        def __init__(self):
+            self.configs = []
+
+        async def aget_state(self, config):
+            self.configs.append(config)
+            if config["configurable"]["checkpoint_id"] == "gone":
+                return Snap(None, None)
+            return Snap("2026-01-01T00:00:00", [HumanMessage("q")])
+
+    comp = GraphCompiler(FakeStore(), redis_client=fakeredis.FakeRedis())
+    reader = Reader()
+    comp._reader, comp._reader_loop = reader, asyncio.get_running_loop()
+    msgs = await comp._default_state_loader("t", "c1")
+    assert [m.content for m in msgs] == ["q"]
+    assert reader.configs[0] == {
+        "configurable": {"thread_id": "t", "checkpoint_id": "c1"}
+    }
+    with pytest.raises(CompileError):
+        await comp._default_state_loader("t", "gone")

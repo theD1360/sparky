@@ -182,8 +182,14 @@ returns False and the turn counter is not reset.
    processing:<time> NX EX <lease>`. If the key already exists: value starting
    with `done` returns `{"status": "skipped", "reason": "already_compiled"}`; any
    other value returns `{"status": "skipped", "reason": "in_progress"}`.
-2. **Load the checkpoint.** The checkpoint is read by `thread_id` and
-   `checkpoint_id`; a missing checkpoint raises `CompileError`.
+2. **Load the checkpoint.** The messages are read by `thread_id` and
+   `checkpoint_id` through a compiled Deep Agents graph (`aget_state`), not from
+   the raw checkpoint: this LangGraph version does not store the `messages`
+   channel in `channel_values`, it rebuilds it from writes. The compiler builds
+   that reader graph once per event loop (a never-invoked stand-in model, no
+   tools) and the loader is injectable (`state_loader`). A missing checkpoint
+   raises `CompileError`; an existing one without text is `skipped/empty`.
+   Summaries injected by `SummarizationMiddleware` are ignored.
 3. **Apply the message cursor (chat mode only).** The newest message id in the
    checkpoint is remembered as the new cursor. If `sparky:compile:cursor:<thread_id>`
    holds an id that is still in the message list, only messages after it are

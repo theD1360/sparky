@@ -40,6 +40,8 @@ GapHypothesizer = Callable[
     [Dict[str, Any], Dict[str, Any]], Awaitable[Optional[NodeCandidate]]
 ]
 Embedder = Callable[[List[str]], List[List[float]]]
+# (thread_id, checkpoint_id) -> the LangChain messages at that checkpoint.
+StateLoader = Callable[[str, str], Awaitable[List[Any]]]
 
 
 class CompileError(Exception):
@@ -325,6 +327,18 @@ def build_text(messages: Sequence[Any], mode: str, max_chars: int) -> str:
     return out
 
 
+def _is_summary_message(message: Any) -> bool:
+    """True for the synthetic message LangChain's SummarizationMiddleware injects.
+
+    It replaces the older turns inside ``messages``; those turns were compiled
+    at their own checkpoints, and the summary is not something the user said.
+    """
+    kwargs = getattr(message, "additional_kwargs", None)
+    if kwargs is None and isinstance(message, dict):
+        kwargs = message.get("additional_kwargs")
+    return isinstance(kwargs, dict) and kwargs.get("lc_source") == "summarization"
+
+
 def _message_id(message: Any) -> Optional[str]:
     mid = getattr(message, "id", None)
     if mid is None and isinstance(message, dict):
@@ -349,7 +363,13 @@ class GraphCompiler:
         gap_hypothesizer: Optional[GapHypothesizer] = None,
         embedder: Optional[Embedder] = None,
         embedding_dim: Optional[int] = None,
+        state_loader: Optional[StateLoader] = None,
     ):
+        """``state_loader(thread_id, checkpoint_id)`` returns the messages at a
+        checkpoint (raising ``CompileError`` when it does not exist). The default
+        reads state through a compiled Deep Agents graph, using ``checkpointer``
+        when given and the process-wide Postgres saver otherwise.
+        """
         self.store = store
         self._redis = redis_client
         self._checkpointer = checkpointer
@@ -357,6 +377,10 @@ class GraphCompiler:
         self.gap_hypothesizer = gap_hypothesizer or default_gap_hypothesizer
         self.embedder = embedder or _default_embedder
         self._embedding_dim = embedding_dim
+        self._state_loader = state_loader or self._default_state_loader
+        self._reader: Any = None
+        self._reader_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._reader_lock: Optional[asyncio.Lock] = None
 
     # -- lazy collaborators ------------------------------------------------
 
@@ -367,12 +391,55 @@ class GraphCompiler:
             self._redis = get_redis_client()
         return self._redis
 
-    async def _get_checkpointer(self) -> Any:
-        if self._checkpointer is None:
-            from sparky.checkpointing import get_checkpointer
+    async def _get_reader(self) -> Any:
+        """Graph used only to read checkpoint state (never invoked).
 
-            return await get_checkpointer()
-        return self._checkpointer
+        This LangGraph version does not store the ``messages`` channel in the
+        checkpoint's ``channel_values``; it is rebuilt from writes when state is
+        read through a compiled graph with the agent's state schema. The reader
+        is built lazily, once per running event loop.
+        """
+        loop = asyncio.get_running_loop()
+        if self._reader is not None and self._reader_loop is loop:
+            return self._reader
+        if self._reader_lock is None or self._reader_loop is not loop:
+            self._reader_lock = asyncio.Lock()
+            self._reader = None
+            self._reader_loop = loop
+        async with self._reader_lock:
+            if self._reader is None:
+                from deepagents import create_deep_agent
+                from langchain_core.language_models.fake_chat_models import (
+                    GenericFakeChatModel,
+                )
+
+                checkpointer = self._checkpointer
+                if checkpointer is None:
+                    from sparky.checkpointing import ensure_checkpointer_ready
+
+                    checkpointer = await ensure_checkpointer_ready()
+                self._reader = create_deep_agent(
+                    model=GenericFakeChatModel(messages=iter([])),
+                    tools=[],
+                    checkpointer=checkpointer,
+                )
+            return self._reader
+
+    async def _default_state_loader(
+        self, thread_id: str, checkpoint_id: str
+    ) -> List[Any]:
+        reader = await self._get_reader()
+        snapshot = await reader.aget_state(
+            {"configurable": {"thread_id": thread_id, "checkpoint_id": checkpoint_id}}
+        )
+        # A missing checkpoint comes back as an empty snapshot with no
+        # created_at; an existing one always carries it.
+        if getattr(snapshot, "created_at", None) is None:
+            raise CompileError(
+                f"checkpoint not found: thread={thread_id} checkpoint={checkpoint_id}"
+            )
+        values = getattr(snapshot, "values", None) or {}
+        return list(values.get("messages") or [])
 
     async def _get_dim(self) -> int:
         if self._embedding_dim is None:
@@ -485,17 +552,8 @@ class GraphCompiler:
         redis: Any,
         state: Dict[str, bool],
     ) -> Dict[str, Any]:
-        checkpointer = await self._get_checkpointer()
-        config = {
-            "configurable": {"thread_id": thread_id, "checkpoint_id": checkpoint_id}
-        }
-        tup = await checkpointer.aget_tuple(config)
-        if tup is None:
-            raise CompileError(
-                f"checkpoint not found: thread={thread_id} checkpoint={checkpoint_id}"
-            )
-        values = (tup.checkpoint or {}).get("channel_values") or {}
-        messages = list(values.get("messages") or [])
+        loaded = await self._state_loader(thread_id, checkpoint_id)
+        messages = [m for m in (loaded or []) if not _is_summary_message(m)]
 
         cursor_key = f"{COMPILE_CURSOR_KEY_PREFIX}{thread_id}"
         last_id: Optional[str] = None

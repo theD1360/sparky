@@ -24,6 +24,8 @@ def _clean_env(monkeypatch):
         "OPENAI_API_BASE",
         "SPARKY_SUMMARY_MODEL",
         "SPARKY_MODEL_CONTEXT_WINDOW",
+        "SPARKY_EMBEDDING_MODEL",
+        "SPARKY_EMBEDDING_DIM",
     ):
         monkeypatch.delenv(var, raising=False)
     # Keep the developer's real .env out of the tests.
