@@ -97,6 +97,8 @@
     "duckduckgo": {
       "command": "uvx",
       "args": [
+        "--with",
+        "mcp<2",
         "--from",
         "ddg-search-mcp-Albertous007",
         "ddg-search-mcp"
