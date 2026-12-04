@@ -114,7 +114,8 @@ function App({ onThemeChange }) {
   const [currentChatId, setCurrentChatId] = useState(null);
   const [currentModel, setCurrentModel] = useState('');
   const [availableModels, setAvailableModels] = useState([]);
-  const [defaultModel, setDefaultModel] = useState('gemini-2.5-flash');
+  // Filled from GET /api/models; no hard-coded provider default.
+  const [defaultModel, setDefaultModel] = useState('');
   const [modelUpdating, setModelUpdating] = useState(false);
   const [renamingChatId, setRenamingChatId] = useState(null);
   const [renameValue, setRenameValue] = useState('');
@@ -1141,7 +1142,9 @@ function App({ onThemeChange }) {
         setAvailableModels(data.models || []);
         if (data.default) {
           setDefaultModel(data.default);
-          setCurrentModel((prev) => prev || data.default);
+          // Keep the current selection only if the server still offers it.
+          const ids = (data.models || []).map((m) => m.id);
+          setCurrentModel((prev) => (prev && ids.includes(prev) ? prev : data.default));
         }
       } catch (error) {
         console.error('Error fetching models:', error);

@@ -138,6 +138,9 @@ class MessageService:
                 label=label,
                 content=content,
                 properties=properties,
+                # Chat history is read back by chat id, never by similarity; skip the
+                # synchronous embedding call on the response path.
+                embed=False,
             )
             logger.debug(f"Created ChatMessage node: {message_node_id}")
 
@@ -170,6 +173,36 @@ class MessageService:
                 exc_info=True,
             )
             return None
+
+    async def get_history_for_seed(
+        self, chat_id: Optional[str], limit: int = 50
+    ) -> List[Dict[str, str]]:
+        """Last ``limit`` visible user/model text messages of a chat, oldest first.
+
+        Used once to seed the checkpoint of a chat that predates checkpoints.
+        Internal rows and tool/thought/summary rows are skipped.
+
+        Returns:
+            ``[{"role": "user" | "model", "content": str}, ...]``
+        """
+        if not chat_id:
+            return []
+        try:
+            nodes = await self.repository.get_chat_messages(chat_id=chat_id, limit=None)
+        except Exception as e:
+            logger.warning(f"Failed to load history for seeding chat {chat_id}: {e}")
+            return []
+        history: List[Dict[str, str]] = []
+        for node in nodes or []:
+            props = node.properties or {}
+            if props.get("internal") or props.get("message_type", "message") != "message":
+                continue
+            content = (node.content or "").strip()
+            if not content:
+                continue
+            role = "model" if props.get("role") == "model" else "user"
+            history.append({"role": role, "content": content})
+        return history[-limit:]
 
     async def get_recent_messages(
         self,

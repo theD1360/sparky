@@ -66,3 +66,34 @@ async def dispatch_run_agent_task(task_id: str) -> None:
             exc_info=True,
         )
         raise
+
+
+async def enqueue_graph_compile(
+    thread_id: str,
+    checkpoint_id: str,
+    mode: str = "chat",
+    user_id: Optional[str] = None,
+) -> bool:
+    """Fire-and-forget CompileGraphCommand. Never raises (runs on the chat path)."""
+    try:
+        from commands.bus import dispatch_async
+        from commands.commands import CompileGraphCommand
+
+        await dispatch_async(
+            CompileGraphCommand(
+                thread_id=thread_id,
+                checkpoint_id=checkpoint_id,
+                mode=mode,
+                user_id=user_id,
+            ),
+            wait=False,
+        )
+        return True
+    except Exception as e:
+        logger.warning(
+            "Failed to enqueue graph compile for thread=%s checkpoint=%s: %s",
+            thread_id,
+            checkpoint_id,
+            e,
+        )
+        return False

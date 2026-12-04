@@ -107,10 +107,24 @@ python -m commands.worker -n 1
 **Environment Variables:**
 
 *   `REDIS_URL`: Redis broker (default `redis://localhost:6379/0`)
-*   `REDIS_QUEUE_NAME`: Command queue list key (default `sparky:commands`)
+*   `REDIS_QUEUE_NAME`: Command queue Redis Stream key (default `sparky:commands`); a pre-3.0 list at this key is migrated on worker startup
+*   `REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS`: Idle time before an un-acked command can be reclaimed by another worker (default `900`)
 *   `REDIS_EVENTS_CHANNEL`: Pub/sub for live task WebSocket updates
 *   `SPARKY_AGENT_POLL_INTERVAL`: Scheduled-task tick interval in seconds (default `10`)
 *   `SPARKY_RECONCILE_INTERVAL_SECONDS`: Re-dispatch stuck pending tasks (default `60`)
+*   `REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS`: TTL of `wait=True` response keys (default `3600`)
+*   `WORKER_PROCESSES`: Default for `-n` (default `1`)
+
+The worker also runs `CompileGraph` commands (knowledge graph compilation). These jobs read:
+
+*   `SPARKY_DB_URL`: PostgreSQL URL (checkpoints and `kg_*` tables)
+*   `SPARKY_COMPILER_MODEL`: Model for extraction (default `AGENT_MODEL`)
+*   `SPARKY_COMPILER_LLM_TIMEOUT_SECONDS` (default `120`), `SPARKY_COMPILER_EMBED_TIMEOUT_SECONDS` (default `60`), `SPARKY_COMPILER_MAX_CHARS` (default `60000`)
+*   `SPARKY_COMPILE_LEASE_SECONDS` (default `600`), `SPARKY_COMPILED_TTL_SECONDS` (default `604800`), `SPARKY_COMPILE_CURSOR_TTL_SECONDS` (default `2592000`)
+*   `SPARKY_EMBEDDING_MODEL` (default `google_genai:gemini-embedding-001`) and `SPARKY_EMBEDDING_DIM` (default `768`)
+*   `SPARKY_CHECKPOINT_POOL_SIZE`: Checkpoint connection pool size (default `5`)
+
+See [two_tier_memory.md](../architecture/two_tier_memory.md) for the full configuration table.
 
 #### `sparky agent status`
 

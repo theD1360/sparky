@@ -402,6 +402,8 @@ class KnowledgeRepository:
         label: str,
         content: Optional[str] = None,
         properties: Optional[Dict[str, Any]] = None,
+        *,
+        embed: bool = True,
     ) -> Node:
         """Add or update a node in the knowledge graph.
 
@@ -411,6 +413,8 @@ class KnowledgeRepository:
             label: Human-readable label
             content: Optional text content
             properties: Optional metadata dictionary
+            embed: If False, skip generating/storing an embedding (no embedding
+                API call), e.g. for high-volume chat messages
 
         Returns:
             The created or updated Node instance
@@ -428,7 +432,9 @@ class KnowledgeRepository:
                 existing.updated_at = datetime.now(timezone.utc)
                 await session.commit()
                 is_postgres = self.db_manager.engine.dialect.name == "postgresql"
-                if not is_postgres:
+                if not embed:
+                    pass
+                elif not is_postgres:
                     await session.refresh(existing)
                     rowid_result = await session.execute(
                         text("SELECT rowid FROM nodes WHERE id = :node_id"),
@@ -475,7 +481,9 @@ class KnowledgeRepository:
                         is_postgres = (
                             self.db_manager.engine.dialect.name == "postgresql"
                         )
-                        if not is_postgres:
+                        if not embed:
+                            pass
+                        elif not is_postgres:
                             await session.refresh(existing)
                             rowid_result = await session.execute(
                                 text("SELECT rowid FROM nodes WHERE id = :node_id"),
@@ -497,7 +505,9 @@ class KnowledgeRepository:
                         # Should not happen, but re-raise if it does
                         raise
                 is_postgres = self.db_manager.engine.dialect.name == "postgresql"
-                if not is_postgres:
+                if not embed:
+                    pass
+                elif not is_postgres:
                     rowid_result = await session.execute(
                         text("SELECT rowid FROM nodes WHERE id = :node_id"),
                         {"node_id": node_id},
@@ -628,6 +638,8 @@ class KnowledgeRepository:
         label: Optional[str] = None,
         content: Optional[str] = None,
         properties: Optional[Dict[str, Any]] = None,
+        *,
+        embed: bool = True,
     ) -> Node:
         """Update an existing node in the knowledge graph.
 
@@ -641,6 +653,7 @@ class KnowledgeRepository:
             label: New label (optional, keeps existing if not provided)
             content: New content (optional, keeps existing if not provided)
             properties: New properties (optional, keeps existing if not provided)
+            embed: If False, skip regenerating the embedding (no embedding API call)
 
         Returns:
             The updated Node instance
@@ -675,10 +688,14 @@ class KnowledgeRepository:
             existing.updated_at = datetime.now(timezone.utc)
             await session.flush()
             is_postgres = self.db_manager.engine.dialect.name == "postgresql"
-            if not is_postgres:
-                rowid_result = session.execute(
-                    text("SELECT rowid FROM nodes WHERE id = :node_id"),
-                    {"node_id": node_id},
+            if not embed:
+                pass
+            elif not is_postgres:
+                rowid_result = (
+                    await session.execute(
+                        text("SELECT rowid FROM nodes WHERE id = :node_id"),
+                        {"node_id": node_id},
+                    )
                 ).fetchone()
                 if rowid_result:
                     await self._generate_and_store_embedding(
@@ -2271,7 +2288,11 @@ class KnowledgeRepository:
             return context
 
     async def save_memory(
-        self, key: str, content: str, overwrite: bool = False, allow_core_revision: bool = False
+        self,
+        key: str,
+        content: str,
+        overwrite: bool = False,
+        allow_core_revision: bool = False,
     ) -> Optional[Node]:
         """Save text content as a Memory node.
 
@@ -2597,14 +2618,22 @@ class KnowledgeRepository:
         async with self.db_manager.get_session() as session:
             if version is None:
                 existing = (
-                    session.query(Node)
-                    .filter(
-                        Node.node_type == "Workflow",
-                        text(self._get_json_property_query("name")).bindparams(
-                            value=name
-                        ),
+                    (
+                        await session.execute(
+                            select(Node)
+                            .filter(
+                                Node.node_type == "Workflow",
+                                text(self._get_json_property_query("name")).bindparams(
+                                    value=name
+                                ),
+                            )
+                            .order_by(
+                                text("CAST(properties->>'version' AS INTEGER) DESC")
+                            )
+                            .limit(1)
+                        )
                     )
-                    .order_by(text("CAST(properties->>'version' AS INTEGER) DESC"))
+                    .scalars()
                     .first()
                 )
                 version = (
@@ -2625,11 +2654,6 @@ class KnowledgeRepository:
                 label=f"{name} (v{version})",
                 content=description,
                 properties=properties,
-            )
-            await self.add_edge(
-                source_id=workflow_id,
-                target_id="concept:workflow",
-                edge_type="INSTANCE_OF",
             )
             if version > 1:
                 prev_workflow_id = f"workflow:{name}:{version - 1}"
@@ -2658,12 +2682,20 @@ class KnowledgeRepository:
             return await self.get_node(workflow_id)
         async with self.db_manager.get_session() as session:
             node = (
-                session.query(Node)
-                .filter(
-                    Node.node_type == "Workflow",
-                    text(self._get_json_property_query("name")).bindparams(value=name),
+                (
+                    await session.execute(
+                        select(Node)
+                        .filter(
+                            Node.node_type == "Workflow",
+                            text(self._get_json_property_query("name")).bindparams(
+                                value=name
+                            ),
+                        )
+                        .order_by(text("CAST(properties->>'version' AS INTEGER) DESC"))
+                        .limit(1)
+                    )
                 )
-                .order_by(text("CAST(properties->>'version' AS INTEGER) DESC"))
+                .scalars()
                 .first()
             )
             if node:
@@ -2798,7 +2830,7 @@ class KnowledgeRepository:
         """
         if version is not None:
             workflow_id = f"workflow:{name}:{version}"
-            return self.delete_node(workflow_id)
+            return await self.delete_node(workflow_id)
         async with self.db_manager.get_session() as session:
             query = select(Node).filter(
                 Node.node_type == "Workflow",
@@ -2809,7 +2841,7 @@ class KnowledgeRepository:
             if not workflows:
                 return False
             for workflow in workflows:
-                self.delete_node(workflow.id)
+                await self.delete_node(workflow.id)
             return True
 
     async def increment_workflow_stats(
@@ -2826,11 +2858,10 @@ class KnowledgeRepository:
         node = await self.get_node(workflow_id)
         if not node:
             return
-        session.refresh(node)
-        session.refresh(node)
-        session.refresh(node)
         async with self.db_manager.get_session() as session:
-            db_node = session.query(Node).filter(Node.id == workflow_id).first()
+            db_node = (
+                await session.execute(select(Node).filter(Node.id == workflow_id))
+            ).scalar_one_or_none()
             if not db_node:
                 return
             props = db_node.properties or {}
@@ -2839,7 +2870,7 @@ class KnowledgeRepository:
                 props["success_count"] = props.get("success_count", 0) + 1
             else:
                 props["failure_count"] = props.get("failure_count", 0) + 1
-            db_node.properties = props
+            db_node.properties = dict(props)
             db_node.updated_at = datetime.utcnow()
             await session.commit()
 
@@ -2871,9 +2902,6 @@ class KnowledgeRepository:
             label=name,
             content=description,
             properties=properties,
-        )
-        await self.add_edge(
-            source_id=pattern_id, target_id="concept:reasoning", edge_type="INSTANCE_OF"
         )
         return node
 
@@ -2952,11 +2980,6 @@ class KnowledgeRepository:
             content=f"{problem}\n\nOutcome: {outcome}\n\nLessons: {lessons_learned}",
             properties=properties,
         )
-        await self.add_edge(
-            source_id=solution_id,
-            target_id="concept:reasoning",
-            edge_type="INSTANCE_OF",
-        )
         if session_id:
             session_node_id = f"session:{session_id}"
             if await self.get_node(session_node_id):
@@ -2998,11 +3021,6 @@ class KnowledgeRepository:
             label="Problem-solving session",
             content=problem,
             properties=properties,
-        )
-        await self.add_edge(
-            source_id=thinking_id,
-            target_id="concept:reasoning",
-            edge_type="INSTANCE_OF",
         )
         session_node_id = f"session:{session_id}"
         if await self.get_node(session_node_id):

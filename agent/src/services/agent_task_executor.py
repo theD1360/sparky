@@ -10,13 +10,14 @@ from uuid import uuid4
 from events import BotEvents, TaskEvents
 from services import TaskService, create_services
 from sparky import AgentOrchestrator
+from sparky.chat_models import default_agent_model
 from sparky.langchain_toolchain import LangChainToolchain
 from sparky.middleware import (
     CommandPromptMiddleware,
     ResourceFetchingMiddleware,
     SelfModificationGuard,
 )
-from sparky.providers import GeminiProvider, ProviderConfig
+from sparky.providers import LangChainProvider, ProviderConfig
 from sparky.task_queue import TaskQueue
 from utils.events import Events
 
@@ -40,15 +41,12 @@ class AgentTaskExecutor:
         self.user_id = "agent"
         self.tasks_processed = 0
 
-        self.initial_system_message = """
-You are the agent's subconscious, responsible for handling background tasks autonomously. Use all available tools and resources to achieve your objectives efficiently and independently. 
-Before starting any task, consult your knowledge graph to gather relevant context. Do not duplicate tasks you have previously completed. 
+        # Added to the system context of every task turn (never stored in the chat).
+        self.task_system_context = """
+You are the agent's subconscious, responsible for handling background tasks autonomously. Use all available tools and resources to achieve your objectives efficiently and independently.
+Before starting any task, consult your knowledge graph to gather relevant context. Do not duplicate tasks you have previously completed.
 Upon task completion, update your knowledge graph with your results and insights.
-        """
-        self.initial_system_response = """
-Acknowledged. I will independently complete background tasks using all resources at my disposal, always consulting my knowledge graph before starting. 
-I will avoid duplicating prior work, and I will update my knowledge graph upon completion to reflect task outcomes.
-        """
+""".strip()
 
     async def execute(
         self,
@@ -112,6 +110,7 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                 logger.error("Error looking up chat %s: %s", task_chat_id, e)
                 task_chat_id = None
 
+        owned_bot: Optional[AgentOrchestrator] = None  # not cached: closed below
         try:
             await self.events.async_dispatch(TaskEvents.TASK_STARTED, task)
 
@@ -120,7 +119,9 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                 is_reused = False
                 bot = None
             else:
-                chat_id, bot, is_reused = self.task_service.get_or_create_task_chat(task)
+                chat_id, bot, is_reused = self.task_service.get_or_create_task_chat(
+                    task
+                )
 
             if event_sink is None:
                 from commands.events import RedisTaskEventSink
@@ -131,9 +132,7 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                     task_id=task_id,
                 )
 
-            await event_sink.forward_status(
-                f"Task {task_id}: Starting execution..."
-            )
+            await event_sink.forward_status(f"Task {task_id}: Starting execution...")
 
             if not is_reused or task_chat_id:
                 chat_name = (
@@ -147,9 +146,9 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                     chat_id,
                     task_user_id,
                 )
-                model_name = os.getenv("AGENT_MODEL", "gemini-2.5-flash")
+                model_name = default_agent_model()
                 config = ProviderConfig(model_name=model_name)
-                provider = GeminiProvider(config)
+                provider = LangChainProvider(config)
 
                 from database.database import get_database_manager
                 from database.repository import KnowledgeRepository
@@ -161,7 +160,6 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                 events = Events()
                 services = create_services(
                     repository=repository,
-                    identity_search_terms=None,
                     events=events,
                     provider=provider,
                 )
@@ -170,7 +168,6 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                     provider=provider,
                     message_service=services["message_service"],
                     user_service=services["user_service"],
-                    identity_service=services["identity_service"],
                     file_service=services["file_service"],
                     chat_service=services["chat_service"],
                     token_service=services["token_service"],
@@ -182,6 +179,8 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                     ],
                 )
 
+                if task_chat_id:
+                    owned_bot = bot
                 if not task_chat_id:
                     scheduled_task_name = self.task_service.get_scheduled_task_name(
                         task
@@ -193,29 +192,24 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                         )
                     self.task_service.bot_instances[chat_id] = bot
 
+                # Worker runs never share a LangGraph thread with a live chat and
+                # never read or learn a persona: the chat only receives the rows
+                # the UI shows.
                 await bot.start_chat(
                     user_id=task_user_id,
                     chat_id=chat_id,
                     chat_name=chat_name,
-                )
-                bot._add_message_with_chat_node(
-                    self.initial_system_message,
-                    "user",
-                    internal=True,
-                    message_type="internal",
-                )
-                bot._add_message_with_chat_node(
-                    self.initial_system_response,
-                    "model",
-                    internal=True,
-                    message_type="internal",
+                    thread_id=(f"{chat_id}:task:{task_id}" if task_chat_id else None),
+                    autonomous=True,
                 )
                 self._subscribe_bot_events(bot, event_sink, chat_id)
 
-            await event_sink.forward_status(
-                f"Executing task: {instruction[:80]}..."
+            await event_sink.forward_status(f"Executing task: {instruction[:80]}...")
+            response = await bot.send_message(
+                instruction,
+                task_id,
+                extra_system_context=self.task_system_context,
             )
-            response = await bot.send_message(instruction, task_id)
 
             await self.task_queue.update_task_status(
                 task_id, "completed", response=response
@@ -223,9 +217,7 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
             await self.events.async_dispatch(
                 TaskEvents.TASK_COMPLETED, task_id, response
             )
-            await event_sink.forward_status(
-                f"Task {task_id} completed successfully"
-            )
+            await event_sink.forward_status(f"Task {task_id} completed successfully")
             self.tasks_processed += 1
             logger.info("Task %s completed successfully", task_id)
             return {"status": "completed", "response": response, "chat_id": chat_id}
@@ -240,6 +232,14 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                 except Exception:
                     pass
             return {"status": "failed", "error": str(e)}
+        finally:
+            if owned_bot is not None:
+                try:
+                    await owned_bot.aclose()
+                except Exception as close_exc:
+                    logger.warning(
+                        "Error closing bot of task %s: %s", task_id, close_exc
+                    )
 
     def _subscribe_bot_events(
         self, bot: AgentOrchestrator, event_sink: Any, chat_id: str
@@ -254,8 +254,7 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
             await event_sink.forward_thought(thought)
 
         async def on_message_sent(message: str):
-            if not message.strip().startswith("You are the agent's subconscious"):
-                await event_sink.forward_message(message)
+            await event_sink.forward_message(message)
 
         async def on_message_received(message: str):
             await event_sink.forward_message(message)

@@ -74,6 +74,44 @@ class ChatService:
             logger.error(f"Failed to get chat {chat_id}: {e}", exc_info=True)
             return None
 
+    async def _node_owned_by(self, chat_node: Node, chat_id: str, user_id: str) -> bool:
+        """True unless the chat is recorded as owned by someone else.
+
+        The owner is the chat node's ``properties["user_id"]``; when that is
+        missing, the targets of its ``BELONGS_TO`` edges. A chat with no
+        recorded owner (legacy chats) is accessible, as before.
+        """
+        owner = (chat_node.properties or {}).get("user_id")
+        if owner:
+            return owner == user_id
+        async with self.repository.db_manager.get_session() as session:
+            result = await session.execute(
+                select(Edge.target_id).filter(
+                    Edge.source_id == f"chat:{chat_id}",
+                    Edge.edge_type == "BELONGS_TO",
+                )
+            )
+            targets = {t for (t,) in result.all() if t and t.startswith("user:")}
+        return not targets or f"user:{user_id}" in targets
+
+    async def _assert_chat_owner(
+        self, chat_node: Node, chat_id: str, user_id: str
+    ) -> None:
+        """Raise PermissionError if the chat is recorded as owned by someone else."""
+        if not await self._node_owned_by(chat_node, chat_id, user_id):
+            raise PermissionError(f"Chat {chat_id} belongs to another user")
+
+    async def user_owns_chat(self, chat_id: str, user_id: str) -> Optional[bool]:
+        """Whether ``user_id`` may access ``chat_id``.
+
+        Returns None when the chat does not exist; chats with no recorded
+        owner count as accessible.
+        """
+        chat_node = await self.get_chat(chat_id)
+        if not chat_node:
+            return None
+        return await self._node_owned_by(chat_node, chat_id, user_id)
+
     async def get_or_create_chat(
         self, chat_id: str, chat_name: str, user_id: str
     ) -> Optional[Node]:
@@ -86,11 +124,15 @@ class ChatService:
 
         Returns:
             Chat node (existing or newly created), or None if creation failed
+
+        Raises:
+            PermissionError: the chat exists and is owned by a different user
         """
         try:
             # Try to get existing chat
             existing_chat = await self.get_chat(chat_id)
             if existing_chat:
+                await self._assert_chat_owner(existing_chat, chat_id, user_id)
                 logger.info(f"Found existing chat {chat_id}, reusing it")
                 return existing_chat
 
@@ -99,6 +141,8 @@ class ChatService:
             return await self.create_chat(
                 chat_id=chat_id, chat_name=chat_name, user_id=user_id
             )
+        except PermissionError:
+            raise
         except Exception as e:
             logger.error(
                 f"Failed to get or create chat {chat_id} for user {user_id}: {e}",
@@ -311,6 +355,7 @@ class ChatService:
                     await self.repository.update_node(
                         node_id=message_node_id,
                         properties={"chat_id": chat_id},
+                        embed=False,
                     )
                     logger.debug(
                         f"Updated message {message_node_id} properties with chat_id {chat_id}"

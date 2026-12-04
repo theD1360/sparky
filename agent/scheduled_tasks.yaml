@@ -1,7 +1,10 @@
+# smart_maintenance is disabled: it curated the legacy knowledge graph with tools
+# that no longer exist (add_node, search_memory, ...). Graph upkeep is now done
+# by the background graph compiler, so no scheduled curation is needed.
 scheduled_tasks:
 - name: smart_maintenance
   interval: every(30 minutes)
   prompt: file(prompts/smart_maintenance_prompt.md)
   metadata:
     source: smart_maintenance
-  enabled: true
+  enabled: false

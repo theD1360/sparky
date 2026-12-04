@@ -15,6 +15,7 @@ import importlib.util
 database_dir = Path(__file__).parent.parent
 models_path = database_dir / "models.py"
 auth_models_path = database_dir / "auth_models.py"
+kg_models_path = database_dir / "kg_models.py"
 
 # Load models first
 spec = importlib.util.spec_from_file_location("db_models", models_path)
@@ -36,6 +37,13 @@ mock_models.Base = Base
 auth_models.__dict__['models'] = mock_models
 spec_auth.loader.exec_module(auth_models)
 
+# Import kg_models (knowledge graph v2) the same way to register its tables
+spec_kg = importlib.util.spec_from_file_location("kg_models", kg_models_path)
+kg_models = importlib.util.module_from_spec(spec_kg)
+kg_models.__dict__['Base'] = Base
+kg_models.__dict__['models'] = mock_models
+spec_kg.loader.exec_module(kg_models)
+
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
@@ -43,7 +51,9 @@ config = context.config
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep application loggers alive: the default disables every existing logger,
+    # which silences the app (and the migrations' own log lines) after a migrate.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # add your model's MetaData object here
 # for 'autogenerate' support

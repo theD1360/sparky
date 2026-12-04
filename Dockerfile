@@ -41,7 +41,8 @@ RUN mkdir -p /app/agent/logs /app/agent/trusted_scripts
 ENV PYTHONPATH=/app/agent/src
 
 # Pre-warm third-party MCP server packages (avoids long first-run uvx/npx installs)
-RUN uvx --from ddg-search-mcp-Albertous007 python -c "import ddg_search_mcp" && \
+# ddg-search-mcp does not cap its mcp dependency and breaks on mcp 2.x (FastMCP renamed).
+RUN uvx --with "mcp<2" --from ddg-search-mcp-Albertous007 python -c "import ddg_search_mcp" && \
     uvx --from mcp-server-fetch python -c "import mcp_server_fetch" && \
     uvx --from mcp-server-time python -c "import mcp_server_time" && \
     uvx --from mcp-server-git python -c "import mcp_server_git" && \

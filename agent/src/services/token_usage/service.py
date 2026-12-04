@@ -225,6 +225,25 @@ class TokenUsageService:
                 f"Emitted token usage: {usage_dict.get('total_tokens', 0)} tokens"
             )
     
+    def set_events(self, events: Any) -> None:
+        """Move this service onto the events bus that is actually in use.
+
+        Services are built before the orchestrator, whose own ``Events`` instance
+        is the one that gets dispatched on; handlers subscribed to any other
+        instance never fire.
+        """
+        if events is self.events:
+            return
+        if self.events is not None:
+            from events import BotEvents
+
+            self.events.unsubscribe(BotEvents.THOUGHT, self._handle_thought)
+            self.events.unsubscribe(BotEvents.TOOL_USE, self._handle_tool_use)
+            self.events.unsubscribe(BotEvents.TOOL_RESULT, self._handle_tool_result)
+        self.events = events
+        if self.events is not None:
+            self._subscribe_to_events()
+
     def _subscribe_to_events(self) -> None:
         """Subscribe to relevant events for token estimation.
         

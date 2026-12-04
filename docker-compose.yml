@@ -38,7 +38,8 @@ services:
     command: uvicorn servers.chat:app --host 0.0.0.0 --port 8000
     working_dir: /app/agent
     ports:
-      - "8000:8000"
+      # Host port is configurable; if you change it, set REACT_APP_API_URL to match.
+      - "${SERVER_EXTERNAL_PORT:-8000}:8000"
     env_file:
       - .env
     environment:
@@ -47,6 +48,9 @@ services:
       - SPARKY_MCP_TOOL_NAME_PREFIX=${SPARKY_MCP_TOOL_NAME_PREFIX:-true}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
       - AGENT_MODEL=${AGENT_MODEL:-gemini-2.5-flash}
+      # OpenAI-compatible gateway (OmniRoute). Used when AGENT_MODEL is "openai:<model>".
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-http://omniroute:20128/v1}
+      - OPENAI_API_KEY=${OMNIROUTE_API_KEY:-}
       - SPARKY_SUMMARY_TOKEN_THRESHOLD=${SPARKY_SUMMARY_TOKEN_THRESHOLD:-0.85}
       # Comma-separated UI origins allowed to call the API (empty = localhost:3000 defaults)
       - API_CORS_ORIGINS=${API_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
@@ -68,6 +72,10 @@ services:
       - REDIS_QUEUE_NAME=${REDIS_QUEUE_NAME:-sparky:commands}
       - REDIS_EVENTS_CHANNEL=${REDIS_EVENTS_CHANNEL:-sparky:events}
       - REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS=${REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS:-3600}
+      - REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS=${REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS:-900}
+      - SPARKY_EMBEDDING_MODEL=${SPARKY_EMBEDDING_MODEL:-google_genai:gemini-embedding-001}
+      - SPARKY_EMBEDDING_DIM=${SPARKY_EMBEDDING_DIM:-768}
+      - SPARKY_COMPILER_MODEL=${SPARKY_COMPILER_MODEL:-}
     volumes:
       # Mount source code for live reload
       - ./:/app:delegated
@@ -85,6 +93,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      omniroute:
+        condition: service_started
     stop_grace_period: 30s
 
   worker:
@@ -101,6 +111,9 @@ services:
       - SPARKY_MCP_TOOL_NAME_PREFIX=${SPARKY_MCP_TOOL_NAME_PREFIX:-true}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
       - AGENT_MODEL=${AGENT_MODEL:-gemini-2.5-flash}
+      # OpenAI-compatible gateway (OmniRoute). Used when AGENT_MODEL is "openai:<model>".
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-http://omniroute:20128/v1}
+      - OPENAI_API_KEY=${OMNIROUTE_API_KEY:-}
       - SPARKY_SUMMARY_TOKEN_THRESHOLD=${SPARKY_SUMMARY_TOKEN_THRESHOLD:-0.85}
       - SPARKY_REFLECT_EVERY=${SPARKY_REFLECT_EVERY:-10}
       - SPARKY_TOKEN_BUDGET_PERCENT=${SPARKY_TOKEN_BUDGET_PERCENT:-0.8}
@@ -117,6 +130,10 @@ services:
       - REDIS_QUEUE_NAME=${REDIS_QUEUE_NAME:-sparky:commands}
       - REDIS_EVENTS_CHANNEL=${REDIS_EVENTS_CHANNEL:-sparky:events}
       - REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS=${REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS:-3600}
+      - REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS=${REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS:-900}
+      - SPARKY_EMBEDDING_MODEL=${SPARKY_EMBEDDING_MODEL:-google_genai:gemini-embedding-001}
+      - SPARKY_EMBEDDING_DIM=${SPARKY_EMBEDDING_DIM:-768}
+      - SPARKY_COMPILER_MODEL=${SPARKY_COMPILER_MODEL:-}
       - WORKER_PROCESSES=${WORKER_PROCESSES:-1}
     volumes:
       - ./:/app:delegated
@@ -128,12 +145,42 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      omniroute:
+        condition: service_started
     stop_grace_period: 60s
 
+  # OmniRoute: OpenAI-compatible AI gateway (one /v1 endpoint, many providers).
+  # Dashboard + API on http://localhost:20128 — connect providers and create an
+  # API key there (Dashboard → Endpoints), then set OMNIROUTE_API_KEY in .env.
+  omniroute:
+    image: diegosouzapw/omniroute:${OMNIROUTE_TAG:-latest}
+    container_name: sparky-omniroute
+    restart: unless-stopped
+    environment:
+      - PORT=20128
+      - DATA_DIR=/app/data
+      - JWT_SECRET=${OMNIROUTE_JWT_SECRET:?set OMNIROUTE_JWT_SECRET in .env (openssl rand -base64 48)}
+      - API_KEY_SECRET=${OMNIROUTE_API_KEY_SECRET:?set OMNIROUTE_API_KEY_SECRET in .env (openssl rand -hex 32)}
+      - INITIAL_PASSWORD=${OMNIROUTE_INITIAL_PASSWORD:?set OMNIROUTE_INITIAL_PASSWORD in .env}
+      # Other containers reach the API over the compose network, so require a key.
+      - REQUIRE_API_KEY=${OMNIROUTE_REQUIRE_API_KEY:-true}
+      - OMNIROUTE_MEMORY_MB=${OMNIROUTE_MEMORY_MB:-1024}
+    ports:
+      # Loopback only: the dashboard is for the host, not the LAN.
+      - "127.0.0.1:${OMNIROUTE_EXTERNAL_PORT:-20128}:20128"
+    volumes:
+      - omniroute_data:/app/data
+    networks:
+      - sparky-network
+    stop_grace_period: 40s
+
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: sparky-redis
     restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
     ports:
       - "${REDIS_EXTERNAL_PORT:-6379}:6379"
     healthcheck:
@@ -182,5 +229,10 @@ volumes:
   # DO NOT rename or remove — contains sparky_db (and legacy metamcp_db if present)
   postgres_data:
     driver: local
+  redis_data:
+    driver: local
   ui_node_modules:
+    driver: local
+  # OmniRoute SQLite DB (provider connections, API keys)
+  omniroute_data:
     driver: local

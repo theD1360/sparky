@@ -14,11 +14,12 @@ Example:
         ToolCallContext,
     )
     from sparky import AgentOrchestrator
-    from sparky.providers import GeminiProvider, ProviderConfig
+    from sparky.chat_models import default_agent_model
+    from sparky.providers import LangChainProvider, ProviderConfig
 
     # Create agent orchestrator with middlewares
-    config = ProviderConfig(model_name="gemini-1.5-pro")
-    provider = GeminiProvider(config)
+    config = ProviderConfig(model_name=default_agent_model())
+    provider = LangChainProvider(config)
     orchestrator = AgentOrchestrator(
         provider=provider,
         middlewares=[

@@ -25,7 +25,7 @@ async def dispatch_async(
     Returns:
         Handler result when wait=True, otherwise None
     """
-    from commands.bus_config import create_bus, get_redis_client
+    from commands.bus_config import create_bus
 
     bus = create_bus(queue_name=queue_name)
     logger.info(
@@ -38,16 +38,13 @@ async def dispatch_async(
 
     if not wait:
         try:
-            rc = get_redis_client()
-            qn = bus.queue_adapter.queue_name
-            depth = rc.llen(qn)
             logger.info(
-                "Queue verify after enqueue: key=%r LLEN=%s",
-                qn,
-                depth,
+                "Queue verify after enqueue: key=%r XLEN=%s",
+                bus.queue_adapter.queue_name,
+                bus.queue_adapter.pending_message_count(),
             )
         except Exception as e:
-            logger.warning("Could not LLEN queue after enqueue: %s", e)
+            logger.warning("Could not XLEN queue after enqueue: %s", e)
         return None
 
     if isinstance(result, dict) and result.get("error") is True:

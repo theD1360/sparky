@@ -1,17 +1,22 @@
 """LLM Provider implementations for Sparky.
 
-This module provides abstractions for different LLM providers (Gemini, Claude, OpenAI, etc.)
-allowing the AgentOrchestrator to work with multiple LLM backends.
+``LangChainProvider`` drives any LangChain chat model (Google GenAI, an
+OpenAI-compatible gateway such as OmniRoute, Anthropic, ...), selected by a
+``provider:model`` name.
 """
 
 from .base import LLMProvider, ProviderConfig
 from .claude_provider import ClaudeProvider
-from .gemini_provider import GeminiProvider
+from .langchain_provider import LangChainProvider
 from .openai_provider import OpenAIProvider
+
+# Backwards-compatible name from when Gemini was the only supported provider.
+GeminiProvider = LangChainProvider
 
 __all__ = [
     "LLMProvider",
     "ProviderConfig",
+    "LangChainProvider",
     "GeminiProvider",
     "ClaudeProvider",
     "OpenAIProvider",

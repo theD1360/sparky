@@ -40,21 +40,6 @@ class TaskQueue:
         self.events = Events()
         logger.debug("TaskQueue initialized with event system")
 
-    async def _ensure_task_concept(self) -> None:
-        """Ensure the concept:tasks node exists in the graph.
-
-        This is called automatically by add_task to set up the ontology.
-        """
-        try:
-            await self.repository.add_node(
-                node_id="concept:tasks",
-                node_type="Concept",
-                label="Tasks",
-                properties={"description": "Active tasks and work items"},
-            )
-        except Exception as e:
-            logger.debug(f"Task concept may already exist: {e}")
-
     async def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve a specific task by ID.
 
@@ -273,9 +258,6 @@ class TaskQueue:
         }
 
         try:
-            # Ensure concept:tasks exists
-            await self._ensure_task_concept()
-
             # Save the task as a graph node
             await self._save_task(task)
 
@@ -291,16 +273,6 @@ class TaskQueue:
                     )
             except Exception as e:
                 logger.warning(f"Could not verify task {task_id} was saved: {e}")
-
-            # Link task to concept:tasks
-            try:
-                await self.repository.add_edge(
-                    source_id=f"task:{task_id}",
-                    target_id="concept:tasks",
-                    edge_type="INSTANCE_OF",
-                )
-            except Exception as e:
-                logger.debug(f"Failed to link task to concept: {e}")
 
         except Exception as e:
             logger.error(f"Failed to add task {task_id} to graph: {e}", exc_info=True)

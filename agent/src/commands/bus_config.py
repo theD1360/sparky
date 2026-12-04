@@ -6,12 +6,16 @@ import logging
 import os
 from typing import Optional
 
-from command_bus import CommandBus, CommandBusRouter
-from command_bus.adapters import RedisCommandBusAdapter, RedisResponseStore
+from command_bus import CommandBus, Router
+from command_bus.adapters import (
+    RedisQueueAdapter,
+    RedisResponseStore,
+    migrate_redis_list_to_stream,
+)
 
 logger = logging.getLogger(__name__)
 
-_router: Optional[CommandBusRouter] = None
+_router: Optional[Router] = None
 _redis_client = None
 
 
@@ -31,14 +35,19 @@ def get_response_ttl_seconds() -> int:
     return int(os.getenv("REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS", "3600"))
 
 
-def _ensure_router() -> CommandBusRouter:
+def get_visibility_timeout_seconds() -> int:
+    """Seconds an un-acked stream entry stays claimed before another worker may reclaim it."""
+    return int(os.getenv("REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS", "900"))
+
+
+def _ensure_router() -> Router:
     global _router
     if _router is None:
-        _router = CommandBusRouter()
+        _router = Router()
     return _router
 
 
-def get_router() -> CommandBusRouter:
+def get_router() -> Router:
     """Return the shared command router with handlers registered."""
     from commands.handlers.register import register_handlers
 
@@ -71,7 +80,11 @@ def create_bus(queue_name: Optional[str] = None) -> CommandBus:
     qn = queue_name or get_redis_queue_name()
     ttl = get_response_ttl_seconds()
     rc = get_redis_client()
-    adapter = RedisCommandBusAdapter(redis_client=rc, queue_name=qn)
+    adapter = RedisQueueAdapter(
+        redis_client=rc,
+        queue_name=qn,
+        default_visibility_timeout=get_visibility_timeout_seconds(),
+    )
     response_store = RedisResponseStore(
         redis_client=rc,
         key_prefix=f"{qn}:response:",
@@ -84,3 +97,31 @@ def create_bus(queue_name: Optional[str] = None) -> CommandBus:
         response_store=response_store,
         response_ttl_seconds=ttl,
     )
+
+
+def migrate_legacy_list_queue(queue_name: Optional[str] = None) -> int:
+    """Convert a pre-3.0 Redis List queue into the Stream that command-bus 3.x uses.
+
+    A key can't be both a list and a stream, so entries are moved to a temp
+    stream, the (now empty, auto-deleted) list key is freed, and the temp stream
+    is renamed into place. If a producer already re-created the key as a stream
+    in the meantime, the temp entries are appended to it instead.
+
+    Returns the number of messages migrated (0 when the key is not a list).
+    """
+    rc = get_redis_client()
+    qn = queue_name or get_redis_queue_name()
+    key_type = rc.type(qn)
+    if isinstance(key_type, bytes):
+        key_type = key_type.decode("utf-8")
+    if key_type != "list":
+        return 0
+
+    tmp = f"{qn}:list-migration"
+    migrated = migrate_redis_list_to_stream(rc, qn, stream_key=tmp)
+    if rc.exists(tmp) and not rc.renamenx(tmp, qn):
+        for _entry_id, fields in rc.xrange(tmp):
+            rc.xadd(qn, fields)
+        rc.delete(tmp)
+    logger.info("Migrated %d message(s) from Redis list %r to stream", migrated, qn)
+    return migrated

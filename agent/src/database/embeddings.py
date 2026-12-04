@@ -1,7 +1,11 @@
-"""Abstract embedding interface and Gemini provider implementation.
+"""Abstract embedding interface and a LangChain-backed implementation.
 
-This module provides an abstract interface for text embeddings and implements
-a Gemini-based provider using the gemini-embedding-001 model.
+The embedding model is ``provider:model`` (``SPARKY_EMBEDDING_MODEL``), built with
+LangChain ``init_embeddings``. The default is Google's ``gemini-embedding-001``.
+
+Stored vectors are only comparable with vectors from the same model and
+dimension: changing either means re-embedding existing data, and the dimension
+must match the database's vector column.
 """
 
 import logging
@@ -12,17 +16,20 @@ import time
 from abc import ABC, abstractmethod
 from typing import Callable, List, Optional, TypeVar
 
-import google.generativeai as genai
 from dotenv import load_dotenv
+from langchain.embeddings import init_embeddings
+from langchain_core.embeddings import Embeddings
 
 logger = logging.getLogger(__name__)
 
-# Default embedding dimension for Gemini
+# Defaults match the vectors already stored by earlier (Gemini-only) versions.
+DEFAULT_EMBEDDING_MODEL = "google_genai:gemini-embedding-001"
 DEFAULT_EMBEDDING_DIM = 768
+GOOGLE_EMBEDDING_PROVIDER = "google_genai"
 
 T = TypeVar("T")
 
-# Transient Gemini / network failures worth retrying
+# Transient provider / network failures worth retrying
 _TRANSIENT_EMBED_MARKERS = (
     "503",
     "429",
@@ -50,7 +57,7 @@ def _call_with_embed_retry(
     base_delay: float = 1.0,
     max_delay: float = 20.0,
 ) -> T:
-    """Retry transient Gemini embedding failures with exponential backoff."""
+    """Retry transient embedding failures with exponential backoff."""
     last_exc: Optional[BaseException] = None
     for attempt in range(1, max_attempts + 1):
         try:
@@ -111,49 +118,73 @@ class EmbeddingProvider(ABC):
         pass
 
 
-class GeminiEmbeddingProvider(EmbeddingProvider):
-    """Embedding provider using Google's Gemini embedding model."""
+class LangChainEmbeddingProvider(EmbeddingProvider):
+    """Embedding provider backed by any LangChain embeddings integration."""
 
     def __init__(
         self,
-        model_name: str = "gemini-embedding-001",
-        dimension: int = DEFAULT_EMBEDDING_DIM,
+        model_name: Optional[str] = None,
+        dimension: Optional[int] = None,
         api_key: Optional[str] = None,
+        embeddings: Optional[Embeddings] = None,
     ):
-        """Initialize Gemini embedding provider.
+        """Initialize the embedding provider.
 
         Args:
-            model_name: Name of the Gemini embedding model to use
-            dimension: Output dimension (768, 1536, or 3072)
-            api_key: Google API key (if None, uses GOOGLE_API_KEY env var)
+            model_name: ``provider:model``; defaults to ``SPARKY_EMBEDDING_MODEL``
+                then ``DEFAULT_EMBEDDING_MODEL``. A bare name is Google GenAI.
+            dimension: Output dimension; defaults to ``SPARKY_EMBEDDING_DIM``
+                then ``DEFAULT_EMBEDDING_DIM``.
+            api_key: API key (if None, the provider's own env var is used)
+            embeddings: Pre-built LangChain embeddings, bypassing ``init_embeddings``
         """
-        self.model_name = model_name
-        self.dimension = dimension
-        self.api_key = api_key
-
-        # Load environment and configure API
         load_dotenv()
-        if not self.api_key:
-            self.api_key = os.getenv("GOOGLE_API_KEY")
-
-        if not self.api_key:
-            raise ValueError(
-                "Google API key not found. Please set GOOGLE_API_KEY environment variable "
-                "or pass it to GeminiEmbeddingProvider constructor."
-            )
-
-        # Configure genai if not already configured
-        try:
-            genai.configure(api_key=self.api_key)
-        except Exception:
-            pass  # Already configured
-
-        logger.info(
-            f"Initialized GeminiEmbeddingProvider with model={model_name}, dim={dimension}"
+        model_name = (
+            model_name
+            or (os.getenv("SPARKY_EMBEDDING_MODEL") or "").strip()
+            or DEFAULT_EMBEDDING_MODEL
+        )
+        if ":" not in model_name:
+            model_name = f"{GOOGLE_EMBEDDING_PROVIDER}:{model_name}"
+        self.model_name = model_name
+        self.dimension = dimension or int(
+            os.getenv("SPARKY_EMBEDDING_DIM") or DEFAULT_EMBEDDING_DIM
+        )
+        self._embeddings = embeddings or init_embeddings(
+            model_name, **self._provider_kwargs(model_name, self.dimension, api_key)
         )
 
+        logger.info(
+            "Initialized LangChainEmbeddingProvider with model=%s, dim=%s",
+            self.model_name,
+            self.dimension,
+        )
+
+    @staticmethod
+    def _provider_kwargs(
+        model_name: str, dimension: int, api_key: Optional[str]
+    ) -> dict:
+        """Constructor kwargs that request ``dimension`` from each provider."""
+        provider = model_name.partition(":")[0]
+        kwargs: dict = {}
+        if provider == GOOGLE_EMBEDDING_PROVIDER:
+            kwargs["task_type"] = "SEMANTIC_SIMILARITY"
+            kwargs["output_dimensionality"] = dimension
+            if api_key:
+                kwargs["google_api_key"] = api_key
+        elif provider == "openai":
+            kwargs["dimensions"] = dimension
+            # Send plain text: OpenAI-compatible gateways don't accept the
+            # pre-tokenized input LangChain sends to OpenAI itself.
+            kwargs["check_embedding_ctx_length"] = False
+            if api_key:
+                kwargs["api_key"] = api_key
+        elif api_key:
+            kwargs["api_key"] = api_key
+        return kwargs
+
     def embed_text(self, text: str) -> List[float]:
-        """Generate embedding for a single text using Gemini.
+        """Generate embedding for a single text.
 
         Args:
             text: The text to embed
@@ -161,40 +192,13 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         Returns:
             List of floats representing the embedding vector
         """
-        if not text or not text.strip():
-            # Return zero vector for empty text
-            return [0.0] * self.dimension
-
-        try:
-            def _embed_once():
-                return genai.embed_content(
-                    model=self.model_name,
-                    content=text,
-                    task_type="SEMANTIC_SIMILARITY",
-                    output_dimensionality=self.dimension,
-                )
-
-            result = _call_with_embed_retry(_embed_once, what="embed_text")
-
-            if not result.get("embedding"):
-                logger.warning("No embedding returned from Gemini API")
-                return [0.0] * self.dimension
-
-            embedding = result["embedding"]
-
-            # Normalize for dimensions < 3072 (per Gemini docs)
-            if self.dimension < 3072:
-                embedding = self._normalize_embedding(embedding)
-
-            return embedding
-
-        except Exception as e:
-            logger.error(f"Error generating embedding: {e}", exc_info=True)
-            # Return zero vector on error
-            return [0.0] * self.dimension
+        return self.embed_batch([text])[0]
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
-        """Generate embeddings for multiple texts efficiently using batch functionality.
+        """Generate embeddings for multiple texts in one provider call.
+
+        Empty texts, and every text when the provider call fails, get a zero
+        vector.
 
         Args:
             texts: List of texts to embed
@@ -205,60 +209,31 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         if not texts:
             return []
 
-        # Filter out empty texts and track indices
-        non_empty_texts = []
-        indices = []
-        for i, text in enumerate(texts):
-            if text and text.strip():
-                non_empty_texts.append(text)
-                indices.append(i)
-            else:
-                indices.append(i)
-
-        if not non_empty_texts:
-            # All texts are empty, return zero vectors
-            return [[0.0] * self.dimension] * len(texts)
-
-        try:
-            def _embed_batch_once():
-                return genai.embed_content(
-                    model=self.model_name,
-                    content=non_empty_texts,
-                    task_type="SEMANTIC_SIMILARITY",
-                    output_dimensionality=self.dimension,
-                )
-
-            result = _call_with_embed_retry(_embed_batch_once, what="embed_batch")
-
-            embeddings_list = result.get("embedding")
-
-            if not embeddings_list:
-                logger.warning("No embeddings returned from Gemini API for batch")
-                return [[0.0] * self.dimension] * len(texts)
-
-            # Normalize embeddings if necessary
-            if self.dimension < 3072:
-                embeddings_list = [self._normalize_embedding(emb) for emb in embeddings_list]
-
-            # Build result list with embeddings in original order
-            results = []
-            result_idx = 0
-            for i in range(len(texts)):
-                if i in indices and texts[i] and texts[i].strip():
-                    # This text had an embedding generated
-                    embedding = embeddings_list[result_idx]
-                    result_idx += 1
-                else:
-                    # Empty text, use zero vector
-                    embedding = [0.0] * self.dimension
-                results.append(embedding)
-
+        results: List[List[float]] = [[0.0] * self.dimension for _ in texts]
+        indices = [i for i, text in enumerate(texts) if text and text.strip()]
+        if not indices:
             return results
 
+        try:
+            vectors = _call_with_embed_retry(
+                lambda: self._embeddings.embed_documents([texts[i] for i in indices]),
+                what="embed_batch",
+            )
         except Exception as e:
-            logger.error(f"Error generating batch embeddings: {e}", exc_info=True)
-            # Return zero vectors on error
-            return [[0.0] * self.dimension] * len(texts)
+            logger.error(f"Error generating embeddings: {e}", exc_info=True)
+            return results
+
+        if len(vectors) != len(indices):
+            logger.warning(
+                "Embedding provider returned %d vectors for %d texts",
+                len(vectors),
+                len(indices),
+            )
+            return results
+
+        for i, vector in zip(indices, vectors):
+            results[i] = self._normalize_embedding(list(vector))
+        return results
 
     def get_dimension(self) -> int:
         """Get the dimension of embeddings produced by this provider.
@@ -287,6 +262,10 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
         # Normalize by dividing each component by the norm
         return [v / norm for v in embedding]
+
+
+# Backwards-compatible name from when Gemini was the only embedding provider.
+GeminiEmbeddingProvider = LangChainEmbeddingProvider
 
 
 class EmbeddingManager:
@@ -321,8 +300,8 @@ class EmbeddingManager:
             RuntimeError: If no provider has been set
         """
         if self._provider is None:
-            # Default to Gemini provider
-            self._provider = GeminiEmbeddingProvider()
+            # Default: SPARKY_EMBEDDING_MODEL / DEFAULT_EMBEDDING_MODEL
+            self._provider = LangChainEmbeddingProvider()
         return self._provider
 
     def set_provider(self, provider: EmbeddingProvider) -> None:

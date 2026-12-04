@@ -1,5 +1,6 @@
 """User-related API endpoints."""
 
+import logging
 from typing import Any, Dict, List, Optional
 
 from database.database import get_database_manager
@@ -18,6 +19,8 @@ from services.user_mcp import (
     system_server_names,
 )
 from services.user_service import UserService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/user", tags=["user"])
 
@@ -69,6 +72,14 @@ async def _ensure_db() -> KnowledgeRepository:
     if not db_manager.engine:
         await db_manager.connect()
     return KnowledgeRepository(db_manager)
+
+
+async def _require_chat_owner(
+    chat_service: ChatService, chat_id: str, user_id: str
+) -> None:
+    """404 when the chat belongs to someone else (never confirms existence)."""
+    if await chat_service.user_owns_chat(chat_id, user_id) is False:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
 
 
 async def _get_connection_manager():
@@ -198,6 +209,7 @@ async def update_chat_name(
     try:
         repository = await _ensure_db()
         chat_service = ChatService(repository)
+        await _require_chat_owner(chat_service, chat_id, user_id)
         updated_chat = await chat_service.rename_chat(chat_id, request.chat_name)
 
         if not updated_chat:
@@ -217,6 +229,16 @@ async def update_chat_name(
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
 
 
+async def _purge_deleted_chat(chat_id: str) -> None:
+    """Best-effort removal of a deleted chat's checkpoints; never raises."""
+    try:
+        from knowledge_graph.retention import purge_chat
+
+        await purge_chat(chat_id)
+    except Exception:
+        logger.warning("Post-delete purge failed for chat %s", chat_id, exc_info=True)
+
+
 @router.delete("/{user_id}/chats/{chat_id}")
 async def delete_chat(
     user_id: str, chat_id: str, current_user=Depends(get_current_user)
@@ -231,11 +253,13 @@ async def delete_chat(
     try:
         repository = await _ensure_db()
         chat_service = ChatService(repository)
+        await _require_chat_owner(chat_service, chat_id, user_id)
         result = await chat_service.delete_chat(chat_id)
 
         if not result:
             raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
 
+        await _purge_deleted_chat(chat_id)
         return {"message": "Chat deleted successfully", "chat_id": chat_id}
 
     except HTTPException:
@@ -258,6 +282,7 @@ async def archive_chat(
     try:
         repository = await _ensure_db()
         chat_service = ChatService(repository)
+        await _require_chat_owner(chat_service, chat_id, user_id)
         archived_chat = await chat_service.archive_chat(chat_id)
 
         if not archived_chat:
@@ -293,6 +318,7 @@ async def unarchive_chat(
     try:
         repository = await _ensure_db()
         chat_service = ChatService(repository)
+        await _require_chat_owner(chat_service, chat_id, user_id)
         unarchived_chat = await chat_service.unarchive_chat(chat_id)
 
         if not unarchived_chat:

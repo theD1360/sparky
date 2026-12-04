@@ -354,12 +354,13 @@ class FileAttachmentMiddleware(BaseMiddleware):
                 logger.info("File content already in message, skipping injection")
                 return await next_call(context)
 
-            # Get knowledge repository
-            if not bot.knowledge or not bot.knowledge.repository:
-                logger.warning("No knowledge repository available for file attachment")
+            # The repository behind the orchestrator's file (or chat) service
+            repository = getattr(
+                getattr(bot, "file_service", None), "repository", None
+            ) or getattr(getattr(bot, "chat_service", None), "repository", None)
+            if repository is None:
+                logger.warning("No repository available for file attachment")
                 return await next_call(context)
-
-            repository = bot.knowledge.repository
 
             try:
                 # Look up file node in knowledge graph

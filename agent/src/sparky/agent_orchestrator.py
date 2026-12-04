@@ -4,9 +4,13 @@ import asyncio
 import datetime
 import logging.handlers
 import os
+import re
 import time
-import traceback
-from typing import Any, Coroutine, List, Optional
+from pathlib import Path
+from typing import Any, Coroutine, Dict, List, Optional
+
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
 
 from database.database import get_database_manager
 from database.repository import KnowledgeRepository
@@ -15,30 +19,37 @@ from services import (
     ChatService,
     FileService,
     IdentityService,
-    KnowledgeService,
     MessageService,
     UserService,
 )
 from utils.async_util import run_async
 from utils.events import Events
 
+from .checkpointing import ensure_checkpointer_ready, is_postgres_configured
+from .context_assembler import ContextAssembler
 from .langchain_toolchain import LangChainToolchain
 from .logging_config import setup_logging
-from .memory import KnowledgeGraphChatMessageHistory
 from .middleware import BaseMiddleware, MiddlewareRegistry, ToolCallContext
-
-# LangChain message types
-try:
-    from langchain_core.messages import HumanMessage, SystemMessage
-except ImportError:
-    # Fallback if langchain_core is not available
-    HumanMessage = None
-    SystemMessage = None
 from .providers import LLMProvider
 from .tool_registry import ToolResult
 
 setup_logging()
 logger = logging.getLogger(__name__)
+
+RESEARCH_PREFIX = "/research "
+RESEARCH_PROMPT_PATH = (
+    Path(__file__).resolve().parents[2] / "prompts" / "research_prompt.md"
+)
+DEFAULT_COMPILE_EVERY_TURNS = 8
+COMPILE_COUNTER_TTL_SECONDS = 30 * 24 * 3600
+RESEARCH_QUESTION_TAG = "research_question"
+_RESEARCH_TAG_RE = re.compile(
+    rf"<\s*/?\s*{RESEARCH_QUESTION_TAG}[^<>]*>?", re.IGNORECASE
+)
+WRITER_DRAIN_TIMEOUT_SECONDS = 5.0
+SEED_HISTORY_LIMIT = 50
+# User ids that do not identify a person: no persona is read or learned for them.
+SYNTHETIC_USER_IDS = frozenset({"agent", "default"})
 
 
 class AgentOrchestrator:
@@ -64,20 +75,19 @@ class AgentOrchestrator:
         # Required services (must be injected via dependency injection)
         message_service: MessageService,
         user_service: UserService,
-        identity_service: IdentityService,
         file_service: FileService,
         chat_service: ChatService,
         token_service: Any,
+        identity_service: Optional[IdentityService] = None,
         middlewares: Optional[List[BaseMiddleware]] = None,
-        initial_context_added: bool = False,
         on_load: Optional[Coroutine] = None,
         on_tool_use: Optional[Coroutine] = None,
         on_tool_result: Optional[Coroutine] = None,
         on_thought: Optional[Coroutine] = None,
         langchain_toolchain: Optional[LangChainToolchain] = None,
-        knowledge: Optional[Any] = None,
-        identity_search_terms: Optional[List[str]] = None,
-        identity_max_depth: int = 2,
+        context_assembler: Optional[ContextAssembler] = None,
+        checkpointer: Optional[Any] = None,
+        redis_client: Optional[Any] = None,
     ):
         """Initialize the agent orchestrator.
 
@@ -89,12 +99,14 @@ class AgentOrchestrator:
             on_tool_result: Deprecated. Use events.subscribe(BotEvents.TOOL_RESULT, handler) instead.
             on_thought: Deprecated. Use events.subscribe(BotEvents.THOUGHT, handler) instead.
             toolchain: ToolChain instance with available tools.
-            knowledge: Knowledge module instance. If None, creates default Knowledge module in start_chat.
-            identity_search_terms: Custom search terms for finding identity memories.
-            identity_max_depth: Maximum graph traversal depth when loading identity. (Unused - kept for backward compatibility)
+            context_assembler: Builds the per-turn context block (default ContextAssembler()).
+            checkpointer: LangGraph checkpointer for conversation state. Default: the
+                Postgres checkpointer when SPARKY_DB_URL is PostgreSQL (resolved in
+                start_chat), otherwise an in-process InMemorySaver.
+            redis_client: Sync Redis client for the compile-turn counter (default: shared bus client).
             message_service: MessageService instance (required)
             user_service: UserService instance (required)
-            identity_service: IdentityService instance (required)
+            identity_service: Unused; identity now comes from the context assembler.
             file_service: FileService instance (required)
             chat_service: ChatService instance (required)
             token_service: TokenUsageService instance (required)
@@ -107,10 +119,25 @@ class AgentOrchestrator:
         self._current_file_id = (
             None  # Temporary storage for file_id during message processing
         )
-        self.identity_max_depth = identity_max_depth
         self._last_add_task_time = None
-        self.identity_search_terms = identity_search_terms
-        self.initial_context_added = initial_context_added
+        self._thread_id: Optional[str] = None  # LangGraph thread (chat id)
+        self._user_id: Optional[str] = None
+        self._autonomous = False  # worker run: no persona read or learned
+        self._loaded_tools: Optional[list] = None  # last tools the agent was built with
+        self._chat_started = False
+        self._history_checked = False  # legacy-history seeding decided for this thread
+        self._tools_loaded = False
+        self.context_assembler = context_assembler or ContextAssembler()
+        self._redis_client = redis_client
+        self._local_turns: Dict[str, int] = {}  # fallback when Redis is unavailable
+        self._background_tasks: set = set()
+        self._writer_queue: Optional[asyncio.Queue] = None
+        self._writer_task: Optional[asyncio.Task] = None
+        # Postgres checkpointer is async and resolved in start_chat.
+        self._checkpointer = checkpointer or (
+            None if is_postgres_configured() else InMemorySaver()
+        )
+        self._agent_checkpointer: Any = None  # checkpointer the agent was built with
 
         # Initialize event system
         self.events = Events()
@@ -179,6 +206,9 @@ class AgentOrchestrator:
         self.file_service = file_service
         self.chat_service = chat_service
         self.token_service = token_service
+        # The token service must listen on (and emit to) this orchestrator's bus.
+        if token_service is not None and hasattr(token_service, "set_events"):
+            token_service.set_events(self.events)
 
         # Keep old callbacks for backward compatibility
         self.on_tool_use = on_tool_use
@@ -201,17 +231,7 @@ class AgentOrchestrator:
         # Tools will be loaded asynchronously in start_chat or when needed
         # Initialize model without tools for now (tools added later)
         # Pass summary_token_threshold for SummarizationMiddleware
-        self.model, self._safe_to_original = self.provider.initialize_model(
-            None,
-            execute_tool_callback=self.execute_tool_call,
-            summary_token_threshold=self.summary_token_threshold,
-        )
-
-        self.memory = None  # LangChain memory instance (replaces self.chat)
-
-        # Store the knowledge instance if provided
-        # Otherwise, it will be created in start_chat with the session_id
-        self.knowledge = knowledge
+        self._initialize_agent(None)
 
         # Initialize the middleware registry (handles all dispatcher creation and routing)
 
@@ -226,14 +246,37 @@ class AgentOrchestrator:
         self.message_dispatcher = self.middleware_registry.message_dispatcher
         self.response_dispatcher = self.middleware_registry.response_dispatcher
 
-        # Subscribe knowledge module to bot events if present
-        if self.knowledge:
-            self.knowledge.subscribe_to_bot_events(self.events)
-
         # Register event handlers for storing messages to the knowledge graph
         # These handlers will save and link messages when events are dispatched
         # Note: _chat_id will be set later in start_chat(), handlers check for it
         self._register_event_handlers()
+
+    def _initialize_agent(self, langchain_tools: Optional[list]) -> None:
+        """(Re)build the provider's agent with this orchestrator's checkpointer."""
+        if langchain_tools:
+            self._loaded_tools = list(langchain_tools)
+        self.model, self._safe_to_original = self.provider.initialize_model(
+            langchain_tools,
+            execute_tool_callback=self.execute_tool_call,
+            summary_token_threshold=self.summary_token_threshold,
+            checkpointer=self._checkpointer,
+        )
+        self._agent_checkpointer = self._checkpointer
+
+    def reload_tools(
+        self, toolchain: Optional[LangChainToolchain], tools: Optional[list]
+    ) -> None:
+        """Bind a new toolchain and rebuild the agent (checkpointer and sub-agents kept)."""
+        self.langchain_toolchain = toolchain
+        self._tools_loaded = False
+        if tools:
+            self._initialize_agent(tools)
+            self._tools_loaded = True
+
+    @property
+    def chat_ready(self) -> bool:
+        """True once start_chat finished (safe to accept user messages)."""
+        return self._chat_started
 
     async def set_model(self, model_name: str) -> str:
         """Swap the LLM model for this chat session and reinitialize tools.
@@ -250,13 +293,15 @@ class AgentOrchestrator:
             try:
                 langchain_tools = await self.langchain_toolchain.get_langchain_tools()
             except Exception as e:
-                logger.warning("Failed to load tools during model swap: %s", e)
+                langchain_tools = self._loaded_tools
+                logger.warning(
+                    "Failed to load tools during model swap (%s); keeping the "
+                    "%d previously loaded tool(s)",
+                    e,
+                    len(langchain_tools or []),
+                )
 
-        self.model, self._safe_to_original = self.provider.initialize_model(
-            langchain_tools,
-            execute_tool_callback=self.execute_tool_call,
-            summary_token_threshold=self.summary_token_threshold,
-        )
+        self._initialize_agent(langchain_tools)
         if langchain_tools:
             self._tools_loaded = True
         logger.info("Swapped chat model to %s", model_name)
@@ -319,7 +364,6 @@ class AgentOrchestrator:
         self.events.subscribe(BotEvents.TOOL_USE, self._handle_tool_use)
         self.events.subscribe(BotEvents.TOOL_RESULT, self._handle_tool_result)
         self.events.subscribe(BotEvents.THOUGHT, self._handle_thought)
-        self.events.subscribe(BotEvents.SUMMARIZED, self._handle_summarized)
 
         self._event_handlers_registered = True
         logger.info(
@@ -382,8 +426,8 @@ class AgentOrchestrator:
             )
 
     async def _handle_tool_use(self, tool_name: str, args: dict):
-        """Handle TOOL_USE event by saving and linking message."""
-        await self._save_and_link_message(
+        """Persist a TOOL_USE row in the background (never delays the notifier)."""
+        self._persist_in_background(
             content=f"Using tool: {tool_name} with args: {args}",
             role="model",
             message_type="tool_use",
@@ -394,14 +438,14 @@ class AgentOrchestrator:
     async def _handle_tool_result(
         self, tool_name: str, result: Any, status: str = None
     ):
-        """Handle TOOL_RESULT event by saving and linking message.
+        """Persist a TOOL_RESULT row in the background.
 
         Args:
             tool_name: Name of the tool that was executed
             result: Result from the tool execution
             status: Status of the tool execution (currently unused, kept for API compatibility)
         """
-        await self._save_and_link_message(
+        self._persist_in_background(
             content=f"Tool {tool_name} result: {result}",
             role="model",
             message_type="tool_result",
@@ -409,27 +453,67 @@ class AgentOrchestrator:
         )
 
     async def _handle_thought(self, thought: str):
-        """Handle THOUGHT event by saving and linking message."""
-        await self._save_and_link_message(
+        """Persist a THOUGHT row in the background."""
+        self._persist_in_background(
             content=thought,
             role="model",
             message_type="thought",
         )
 
-    async def _handle_summarized(self, summary: str, turn_count: int = None):
-        """Handle SUMMARIZED event by saving and linking message.
+    def _persist_in_background(self, **message: Any) -> None:
+        """Queue a message write for the single ordered writer task."""
+        task = self._writer_task
+        if task is None or task.done():
+            self._writer_queue = asyncio.Queue()
+            self._writer_task = asyncio.create_task(
+                self._writer_loop(self._writer_queue)
+            )
+        self._writer_queue.put_nowait(message)
 
-        Args:
-            summary: The conversation summary
-            turn_count: Number of turns summarized (currently unused, kept for API compatibility)
-            turn_count: Optional turn count (not used but kept for compatibility)
+    async def _writer_loop(self, queue: "asyncio.Queue") -> None:
+        while True:
+            message = await queue.get()
+            try:
+                await self._save_and_link_message(**message)
+            except Exception as e:
+                logger.error("Background message save failed: %s", e, exc_info=True)
+            finally:
+                queue.task_done()
+
+    async def aclose(self, timeout: float = WRITER_DRAIN_TIMEOUT_SECONDS) -> None:
+        """Stop the background writer and pending background tasks.
+
+        Call when the orchestrator is discarded; it is safe to call more than once.
         """
-        await self._save_and_link_message(
-            content=summary,
-            role="user",
-            internal=True,
-            message_type="summary",
-        )
+        try:
+            await self._drain_writer(timeout)
+        except Exception as e:
+            logger.warning("Error draining writer on close: %s", e)
+        tasks = [t for t in [self._writer_task, *self._background_tasks] if t]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._writer_task = None
+        self._writer_queue = None
+        self._background_tasks.clear()
+
+    async def _drain_writer(
+        self, timeout: float = WRITER_DRAIN_TIMEOUT_SECONDS
+    ) -> None:
+        """Wait (bounded) until queued tool/thought rows are written."""
+        queue = self._writer_queue
+        if queue is None:
+            return
+        try:
+            await asyncio.wait_for(queue.join(), timeout)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Timed out after %.1fs waiting for %d queued message write(s)",
+                timeout,
+                queue.qsize(),
+            )
 
     def get_effective_token_budget(self) -> int:
         """Get the effective token budget based on model's context window and configured percentage.
@@ -448,59 +532,6 @@ class AgentOrchestrator:
             context_window,
         )
         return effective_budget
-
-    # _should_summarize() method removed - summarization is now handled by LangChain's SummarizationMiddleware
-
-    async def _get_recent_messages(
-        self, limit: Optional[int] = None, use_token_limit: bool = True
-    ) -> List[dict]:
-        """Retrieve recent messages from the knowledge graph and convert to LLM format.
-
-        DEPRECATED: This method is kept for backward compatibility.
-        Messages are now loaded via LangChain memory (KnowledgeGraphChatMessageHistory).
-
-        Args:
-            limit: Maximum number of messages to retrieve. If None, uses fallback_message_limit.
-            use_token_limit: If True, uses token budget to limit messages instead of count.
-
-        Returns:
-            List of messages in LLM format: [{"role": "user/model", "parts": ["content"]}]
-        """
-        # If memory is available, load from it
-        if self.memory:
-            try:
-                messages = await self.memory.aget_messages()
-                # Convert LangChain messages to LLM format
-                llm_format = []
-                for msg in messages:
-                    # Check message type (handle case where imports might fail)
-                    if HumanMessage and isinstance(msg, HumanMessage):
-                        role = "user"
-                    elif SystemMessage and isinstance(msg, SystemMessage):
-                        role = "system"
-                    else:
-                        role = "model"
-                    content = str(msg.content) if hasattr(msg, "content") else ""
-                    llm_format.append({"role": role, "parts": [content]})
-                return llm_format
-            except Exception as e:
-                logger.warning("Failed to load messages from memory: %s", e)
-
-        # Fallback to message service (for backward compatibility)
-        if use_token_limit:
-            token_budget = self.get_effective_token_budget()
-            return await self.message_service.get_messages_within_token_limit(
-                chat_id=self._chat_id,
-                max_tokens=token_budget,
-                prefer_summaries=True,
-            )
-
-        if limit is None:
-            limit = self.fallback_message_limit
-
-        return await self.message_service.get_recent_messages(
-            chat_id=self._chat_id, limit=limit, prefer_summaries=True
-        )
 
     async def list_prompts(self):
         """List available prompts from the toolchain.
@@ -706,6 +737,8 @@ class AgentOrchestrator:
         user_id: Optional[str] = None,
         chat_id: Optional[str] = None,
         chat_name: Optional[str] = None,
+        thread_id: Optional[str] = None,
+        autonomous: bool = False,
     ):
         """Asynchronously initializes the chat.
 
@@ -715,15 +748,22 @@ class AgentOrchestrator:
             user_id: User identifier for this chat. If None, uses 'default'.
             chat_id: Optional chat identifier. If provided, creates a Chat node.
             chat_name: Optional chat name. Used when creating a Chat node.
+            thread_id: LangGraph thread override (default: the chat id). Worker
+                runs use their own thread so they never write into the live chat
+                conversation.
+            autonomous: Worker run: no persona is read for, or learned from, it.
         """
         # Store chat_id for linking messages to the chat node
         self._chat_id = chat_id
-        # Use chat_id as session identifier for Knowledge (backward compatibility with Knowledge class)
+        # Session identifier (chat id when there is one)
         self._session_id = (
             chat_id
             if chat_id
             else f"{user_id}:{datetime.datetime.utcnow().strftime('%Y%m%d-%H%M%S')}"
         )
+        # LangGraph thread: one per chat unless overridden
+        self._thread_id = thread_id or self._session_id
+        self._autonomous = autonomous
 
         # Use provided user_id or default
         if not user_id:
@@ -731,45 +771,7 @@ class AgentOrchestrator:
             logger.info("No user_id provided, using default")
         else:
             logger.info("Starting chat with user_id: %s", user_id)
-
-        # Initialize or update Knowledge module with the chat_id
-        if self.knowledge is None and self.langchain_toolchain is not None:
-            # Create repository first
-            db_url = os.getenv("SPARKY_DB_URL")
-            if not db_url:
-                logger.warning(
-                    "SPARKY_DB_URL not set, KnowledgeService will not be initialized"
-                )
-            else:
-                try:
-                    db_manager = get_database_manager(db_url=db_url)
-                    db_manager.connect()
-                    repository = KnowledgeRepository(db_manager)
-
-                    # Use chat_id as the session identifier for Knowledge (each chat has its own memory context)
-                    self.knowledge = KnowledgeService(
-                        repository=repository,
-                        session_id=self._session_id,
-                        model=None,
-                        identity_search_terms=self.identity_search_terms,
-                    )
-                    # Subscribe to bot events
-                    self.knowledge.subscribe_to_bot_events(self.events)
-                    logger.info("Initialized KnowledgeService with repository")
-                except Exception as e:
-                    logger.error(
-                        "Failed to initialize KnowledgeService: %s", e, exc_info=True
-                    )
-
-        elif self.knowledge is not None:
-            # Update existing Knowledge module with new chat_id
-            # This requires recreating certain session-specific components
-            self.knowledge.session_id = self._session_id
-            self.knowledge._mem_summary_key = f"chat:{self._session_id}:summary"
-            # Reset turn index for new session
-            self.knowledge._turn_index = 0
-            # Clear associated memories tracking for new session
-            self.knowledge._associated_memories = set()
+        self._user_id = user_id
 
         # Verify user exists and get user node
         try:
@@ -820,6 +822,8 @@ class AgentOrchestrator:
                 else:
                     logger.warning("Failed to get or create chat node %s", chat_id)
 
+        except PermissionError:
+            raise
         except Exception as e:
             logger.error(
                 "Failed to create session/user/chat nodes or edges: %s",
@@ -827,138 +831,30 @@ class AgentOrchestrator:
                 exc_info=True,
             )
 
-        # Provide model to knowledge module
-        if self.knowledge:
-            self.knowledge.model = self.model
+        # Conversation state lives in the LangGraph checkpointer (Postgres when
+        # configured). Identity comes from the per-turn context block, so nothing
+        # is written to the chat here.
+        if self._checkpointer is None:
+            self._checkpointer = await ensure_checkpointer_ready()
 
-        history = history or []
-
-        # Load identity using services
-        identity_instruction = None
-
-        try:
-            identity_instruction = await self.identity_service.build_identity_instruction(
-                llm_generate_fn=self.generate,
-            )
-            logger.info(
-                "Identity instruction built: %d chars", len(identity_instruction)
-            )
-        except Exception as e:
-            logger.error("Failed to build identity instruction: %s", e, exc_info=True)
-            # Fallback to legacy load + format
-            try:
-                identity_memory = await self.identity_service.get_identity_memory()
-                if identity_memory and not identity_memory.startswith(
-                    "## Identity Loading Failed"
-                ):
-                    identity_instruction = (
-                        self.identity_service.format_identity_instruction(
-                            identity_memory[:2000]
-                        )
-                    )
-            except Exception as fallback_err:
-                logger.error(
-                    "Identity fallback also failed: %s", fallback_err, exc_info=True
-                )
-                identity_instruction = None
-
-        if identity_instruction:
-            logger.info(
-                "Adding identity instruction to chat: %d chars",
-                len(identity_instruction),
-            )
-        else:
-            logger.warning(
-                "No identity summary available, skipping identity instruction"
-            )
-
-        if not self.initial_context_added:
-            if identity_instruction:
-                await self._add_message_with_chat_node(
-                    identity_instruction, "user", internal=True, message_type="internal"
-                )
-                logger.info("Identity instruction added to chat")
-            else:
-                logger.warning("Skipping identity instruction - no identity available")
-            await self._add_message_with_chat_node(
-                "I understand my identity and purpose. I'm ready to help you.",
-                "model",
-                internal=True,
-                message_type="internal",
-            )
-            self.initial_context_added = True
-
-        # Summarization is now handled automatically by LangChain's SummarizationMiddleware
-        # No need for proactive summarization checks
-
-        # Create LangChain memory with knowledge graph backend
-        if chat_id:
-            # Create custom ChatMessageHistory that persists to knowledge graph
-            chat_memory = KnowledgeGraphChatMessageHistory(
-                chat_id=chat_id,
-                message_service=self.message_service,
-                chat_service=self.chat_service,
-                events=self.events,
-            )
-            # Load existing messages from knowledge graph
-            existing_messages = await chat_memory.aget_messages()
-
-            # Estimate tokens for initial history and dispatch estimate event
-            if existing_messages:
-                try:
-                    # Convert LangChain messages to LLM format for token estimation
-                    llm_format = []
-                    for msg in existing_messages:
-                        # Check message type (handle case where imports might fail)
-                        if HumanMessage and isinstance(msg, HumanMessage):
-                            role = "user"
-                        elif SystemMessage and isinstance(msg, SystemMessage):
-                            role = "system"
-                        else:
-                            role = "model"
-                        content = str(msg.content) if hasattr(msg, "content") else ""
-                        llm_format.append({"role": role, "parts": [content]})
-
-                    history_tokens = self.token_service.estimate_messages_list(
-                        llm_format
-                    )
-                    logger.info("Estimated %d tokens for chat history", history_tokens)
-                    await self.token_service.emit_estimate(history_tokens, "history")
-                except Exception as e:
-                    logger.warning("Failed to estimate history tokens: %s", e)
-
-            # Store memory instance
-            self.memory = chat_memory
-        else:
-            # No chat_id - create empty memory
-            self.memory = None
-
-        # Load tools if toolchain is available and not already loaded
-        if self.langchain_toolchain and not hasattr(self, "_tools_loaded"):
+        langchain_tools = None
+        if self.langchain_toolchain and not self._tools_loaded:
             try:
                 langchain_tools = await self.langchain_toolchain.get_langchain_tools()
-                # Re-initialize model with tools if we have them
-                if langchain_tools:
-                    self.model, self._safe_to_original = self.provider.initialize_model(
-                        langchain_tools,
-                        execute_tool_callback=self.execute_tool_call,
-                        summary_token_threshold=self.summary_token_threshold,
-                    )
-                    self._tools_loaded = True
             except Exception as e:
                 logger.warning("Failed to load tools: %s", e)
 
-        enable_auto_fc = self.langchain_toolchain is None
-        memory_result = await self.provider.start_chat(
-            history=None,  # History loaded via memory
-            enable_auto_function_calling=enable_auto_fc,
-            memory=self.memory,
-        )
+        # Rebuild the agent when tools arrived or it has no checkpointer yet.
+        if langchain_tools or self._agent_checkpointer is not self._checkpointer:
+            self._initialize_agent(langchain_tools)
+            if langchain_tools:
+                self._tools_loaded = True
+
+        await self.provider.start_chat()
+        self._chat_started = True
 
         # Dispatch chat started event
-        await self.events.async_dispatch(BotEvents.CHAT_STARTED, memory_result)
-
-        return memory_result
+        await self.events.async_dispatch(BotEvents.CHAT_STARTED, None)
 
     async def execute_tool_call(self, tool_name: str, tool_args: dict) -> ToolResult:
         """
@@ -971,7 +867,9 @@ class AgentOrchestrator:
         import json
 
         safe_args = tool_args if isinstance(tool_args, dict) else {"input": tool_args}
-        logger.info("Executing tool %s with args keys=%s", tool_name, list(safe_args.keys()))
+        logger.info(
+            "Executing tool %s with args keys=%s", tool_name, list(safe_args.keys())
+        )
         await self.events.async_dispatch(BotEvents.TOOL_USE, tool_name, safe_args)
 
         context = ToolCallContext(
@@ -999,30 +897,99 @@ class AgentOrchestrator:
         logger.info("Tool %s finished with status=%s", tool_name, status)
         return result
 
+    @staticmethod
+    def _parse_research(message: str) -> Optional[str]:
+        """The question of a ``/research <question>`` message, else None."""
+        stripped = message.lstrip()
+        if stripped[: len(RESEARCH_PREFIX)].lower() == RESEARCH_PREFIX:
+            question = stripped[len(RESEARCH_PREFIX) :].strip()
+            return question or None
+        return None
+
+    @staticmethod
+    def _research_prompt(question: str) -> str:
+        template = RESEARCH_PROMPT_PATH.read_text(encoding="utf-8")
+        # The prompt wraps the question in <research_question> tags (the graph
+        # compiler extracts it); a tag typed by the user must not close it early.
+        previous = None
+        while previous != question:  # removing a tag can join the halves of another
+            previous = question
+            question = _RESEARCH_TAG_RE.sub(" ", question)
+        question = question.strip()
+        return template.replace("{question}", question)
+
+    def _context_user_id(self) -> Optional[str]:
+        """Real user id of this chat, None for synthetic users (no persona)."""
+        if self._autonomous or not self._user_id or self._user_id in SYNTHETIC_USER_IDS:
+            return None
+        return self._user_id
+
+    async def _seed_messages(self) -> Optional[List[Any]]:
+        """Prior chat text for a thread that has no checkpoint yet (legacy chats).
+
+        Checked on the first turn only; returns None once it has been decided.
+        """
+        if self._history_checked:
+            return None
+        try:
+            existing = await self.provider.get_thread_messages(self._thread_id)
+            if existing:
+                self._history_checked = True
+                return None
+            history = await self.message_service.get_history_for_seed(
+                self._chat_id, limit=SEED_HISTORY_LIMIT
+            )
+        except Exception as e:
+            logger.warning("Could not check legacy history for seeding: %s", e)
+            return None
+        messages: List[Any] = []
+        for item in history:
+            if item["role"] == "model":
+                messages.append(AIMessage(content=item["content"]))
+            else:
+                messages.append(HumanMessage(content=item["content"]))
+        return messages or None
+
     async def send_message(
-        self, message: str, task_id: Optional[str] = None, file_id: Optional[str] = None
+        self,
+        message: str,
+        task_id: Optional[str] = None,
+        file_id: Optional[str] = None,
+        *,
+        extra_system_context: Optional[str] = None,
     ) -> str:
         """Send a message and get a response.
 
-
         Args:
-            message: The message text to send
+            message: The message text to send. ``/research <question>`` runs the
+                agent in research mode.
             task_id: Optional task identifier
             file_id: Optional file node ID if message has an attachment
+            extra_system_context: Extra text added to this turn's system context
+                (not stored in the conversation)
 
         Note: This can be cancelled via asyncio.Task.cancel() from outside.
         Raises asyncio.CancelledError if cancelled.
         """
-        if not self.memory and (
-            not hasattr(self.provider, "memory") or not self.provider.memory
-        ):
-            raise ValueError("Chat not initialized - memory not set")
+        if not self._chat_started:
+            raise ValueError("Chat not initialized - call start_chat() first")
+
+        # Rows of a cancelled earlier turn may still be queued; write them now so
+        # they cannot land after this turn's user row.
+        await self._drain_writer()
 
         # Store file_id temporarily for use by event handlers
         self._current_file_id = file_id
 
+        # Research mode is decided before middlewares so `/research` is not
+        # mistaken for an MCP prompt command.
+        research_question = self._parse_research(message)
+        mode = "research" if research_question is not None else "chat"
+
         # Process message through middleware chain
-        message_context = await self.message_dispatcher.dispatch(message)
+        message_context = await self.message_dispatcher.dispatch(
+            research_question if research_question is not None else message
+        )
 
         # Check if middleware wants to skip model and provide direct response
         if message_context.skip_model:
@@ -1035,6 +1002,13 @@ class AgentOrchestrator:
 
         # Use modified message if middleware changed it, otherwise use original
         processed_message = message_context.modified_message or message_context.message
+        context_query = processed_message
+        if research_question is not None:
+            processed_message = self._research_prompt(processed_message)
+
+        # Prior chat text for chats that predate checkpoints. Read before the new
+        # message is saved so it is not included twice.
+        seed_messages = await self._seed_messages()
 
         # Dispatch message sent event WITH ORIGINAL MESSAGE (for storage)
         # The processed_message goes to LLM, but we save the original to keep history clean
@@ -1070,76 +1044,41 @@ class AgentOrchestrator:
 
         executed_tool_calls = []
 
-        try:
-            # Enrich user turn with relevant KG previews when available
-            if self.knowledge:
-                try:
-                    processed_message = await self.knowledge.pre_search_context(
-                        processed_message
-                    )
-                except Exception as pre_err:
-                    logger.warning("Pre-search context failed: %s", pre_err)
+        # Small per-turn context block (directives, persona, relevant knowledge).
+        # The assembler never raises and is time-bounded.
+        system_context = await self.context_assembler.assemble(
+            self._context_user_id(),
+            context_query,
+            extra_system_context=extra_system_context,
+        )
 
+        try:
+            kwargs: Dict[str, Any] = {}
+            if seed_messages:
+                kwargs["seed_messages"] = seed_messages
             # Pass events and executed_tool_calls to provider for callback setup
             response = await self.provider.send_message(
                 processed_message,
                 events=self.events,
                 executed_tool_calls=executed_tool_calls,
+                thread_id=self._thread_id,
+                system_context=system_context,
+                **kwargs,
             )
         except Exception as e:
-            # Handle provider-specific initial errors
-            logger.error("Initial message resulted in error: %s", e, exc_info=True)
+            # The provider rolled the thread back, so the failed turn left nothing
+            # behind. No retry (it would add a message the user never wrote), no
+            # compile, and the seed (if any) stays pending. The chat server turns
+            # the exception into an error frame.
+            logger.error("Message failed: %s", e, exc_info=True)
+            await self._drain_writer()
+            self._current_file_id = None
+            raise
+        self._history_checked = True
 
-            # Log to knowledge graph
-            try:
-                error_node_id = f"error:{task_id}:initial_error:{datetime.datetime.utcnow().timestamp()}"
-                await self.knowledge.repository.add_node(
-                    node_id=error_node_id,
-                    node_type="Error",
-                    label="Initial Message Error",
-                    properties={
-                        "task_id": task_id,
-                        "error_type": type(e).__name__,
-                        "message": str(e),
-                        "original_message": processed_message[:500],
-                        "timestamp": datetime.datetime.utcnow().isoformat(),
-                    },
-                )
-            except Exception as log_exc:
-                logger.warning("Failed to log error to knowledge graph: %s", log_exc)
-
-            # Try to recover
-            logger.info("Attempting recovery by asking for a simpler response")
-            try:
-                recovery_message = (
-                    "I encountered an error with that request. Please provide a text response "
-                    "explaining what you would do, without attempting to call any functions yet. "
-                    "Just describe your approach."
-                )
-                response = await self.provider.send_message(recovery_message)
-            except Exception as recovery_error:
-                logger.error(
-                    "Recovery attempt failed: %s", recovery_error, exc_info=True
-                )
-                return (
-                    f"I encountered an error and was unable to recover. "
-                    f"Error details: {str(e)}"
-                )
-
-        # If using create_agent, tool calls are already handled automatically
-        # Only call handle_tool_calls if not using an agent
-        if self.langchain_toolchain and (
-            not hasattr(self.provider, "agent") or not self.provider.agent
-        ):
-            response = await self.provider.handle_tool_calls(
-                response=response,
-                execute_tool_callback=self.execute_tool_call,
-                events=self.events,
-                safe_to_original=self._safe_to_original or {},
-                task_id=task_id,
-                executed_tool_calls=executed_tool_calls,
-                knowledge=self.knowledge,
-            )
+        # Tool/thought rows are written in the background; wait (bounded) for them
+        # so they precede the answer in the history and survive a page refresh.
+        await self._drain_writer()
 
         text = self.provider.extract_text(response)
 
@@ -1157,29 +1096,104 @@ class AgentOrchestrator:
         if token_usage:
             await self.token_service.emit_usage(token_usage)
 
-        # Let Knowledge module handle turn completion
-        try:
-            await self.knowledge.handle_turn_complete(
-                user_message=message,
-                assistant_message=text,
-                tool_calls=executed_tool_calls,
-            )
-        except Exception as e:
-            logger.error("Knowledge processing failed: %s", e)
-            logger.error(traceback.format_exc())
+        # Hand the thread to the background graph compiler when due. Never awaited
+        # on the response path.
+        self._schedule_compile(response, mode)
 
         # Clear file_id after processing
         self._current_file_id = None
 
         return text
 
+    # -- background graph compilation -----------------------------------------
+
+    def _schedule_compile(self, response: Any, mode: str) -> None:
+        if not is_postgres_configured():
+            return
+        task = asyncio.create_task(self._maybe_enqueue_compile(response, mode))
+        self._background_tasks.add(task)  # keep a reference until it finishes
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _maybe_enqueue_compile(self, response: Any, mode: str) -> None:
+        """Enqueue a graph compile for research turns, compaction or every N turns."""
+        try:
+            every = self._compile_every_turns()
+            turns = await self._count_turn() if every > 0 else 0
+            due = (
+                mode == "research"
+                or bool(getattr(response, "compacted", False))
+                or (every > 0 and turns >= every)
+            )
+            if not due:
+                return
+            # Ids were captured by the provider around the invoke. On compaction the
+            # dropped messages only exist in the checkpoint from before the turn.
+            checkpoint_id = (
+                getattr(response, "checkpoint_id_before", None)
+                if getattr(response, "compacted", False) and mode != "research"
+                else None
+            ) or getattr(response, "checkpoint_id", None)
+            if not checkpoint_id:
+                logger.warning(
+                    "No checkpoint for thread %s; skipping graph compile",
+                    self._thread_id,
+                )
+                return
+            from commands import enqueue as enqueue_module
+
+            enqueued = await enqueue_module.enqueue_graph_compile(
+                self._thread_id, checkpoint_id, mode, self._context_user_id()
+            )
+            if enqueued:
+                await self._reset_turn_count()
+        except Exception as e:
+            logger.warning("Graph compile trigger failed: %s", e, exc_info=True)
+
+    @staticmethod
+    def _compile_every_turns() -> int:
+        raw = (os.getenv("SPARKY_COMPILE_EVERY_TURNS") or "").strip()
+        try:
+            return max(0, int(raw)) if raw else DEFAULT_COMPILE_EVERY_TURNS
+        except ValueError:
+            return DEFAULT_COMPILE_EVERY_TURNS
+
+    def _turn_counter_key(self) -> str:
+        return f"sparky:compile:turns:{self._thread_id}"
+
+    def _get_redis(self) -> Any:
+        if self._redis_client is None:
+            from commands.bus_config import get_redis_client
+
+            self._redis_client = get_redis_client()
+        return self._redis_client
+
+    async def _count_turn(self) -> int:
+        """Increment and return the turns since the last enqueue (Redis, else local)."""
+        key = self._turn_counter_key()
+        try:
+            return await asyncio.to_thread(self._incr_counter, key)
+        except Exception as e:
+            logger.debug("Redis turn counter unavailable (%s); using local counter", e)
+            self._local_turns[key] = self._local_turns.get(key, 0) + 1
+            return self._local_turns[key]
+
+    def _incr_counter(self, key: str) -> int:
+        client = self._get_redis()
+        count = int(client.incr(key))
+        client.expire(key, COMPILE_COUNTER_TTL_SECONDS)  # abandoned threads expire
+        return count
+
+    async def _reset_turn_count(self) -> None:
+        key = self._turn_counter_key()
+        self._local_turns.pop(key, None)
+        try:
+            await asyncio.to_thread(self._get_redis().delete, key)
+        except Exception as e:
+            logger.debug("Could not reset Redis turn counter: %s", e)
+
     async def generate(self, prompt: str) -> str:
         """Generate a one-off response without chat history."""
         return await self.provider.generate_content(prompt)
-
-    # _format_history_for_summary() and _summarize_conversation() methods removed
-    # Summarization is now handled automatically by LangChain's SummarizationMiddleware
-    # Summaries are detected and persisted by KnowledgeGraphChatMessageHistory
 
 
 def main():
@@ -1188,10 +1202,11 @@ def main():
         # Create provider
         # Import here to avoid circular dependencies and keep example self-contained
         from services import create_services
-        from sparky.providers import GeminiProvider, ProviderConfig
+        from sparky.chat_models import default_agent_model
+        from sparky.providers import LangChainProvider, ProviderConfig
 
-        config = ProviderConfig(model_name="gemini-1.5-pro")
-        provider = GeminiProvider(config)
+        config = ProviderConfig(model_name=default_agent_model())
+        provider = LangChainProvider(config)
 
         # Create services (required for dependency injection)
         # Use already imported get_database_manager, KnowledgeRepository, Events
@@ -1202,7 +1217,6 @@ def main():
         events = Events()
         services = create_services(
             repository=repository,
-            identity_search_terms=None,
             events=events,
             provider=provider,
         )
@@ -1211,7 +1225,6 @@ def main():
             provider=provider,
             message_service=services["message_service"],
             user_service=services["user_service"],
-            identity_service=services["identity_service"],
             file_service=services["file_service"],
             chat_service=services["chat_service"],
             token_service=services["token_service"],

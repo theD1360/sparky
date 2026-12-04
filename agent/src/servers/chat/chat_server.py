@@ -7,18 +7,19 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from logging import getLogger
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiofiles
-
-# Import the necessary components for the agent orchestrator
-from database.database import get_database_manager
-from database.repository import KnowledgeRepository
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+# Import the necessary components for the agent orchestrator
+from database.database import get_database_manager
+from database.repository import KnowledgeRepository
 from models import (
     ChatMessagePayload,
     ChatReadyPayload,
@@ -36,7 +37,6 @@ from models import (
     ToolUsePayload,
     WSMessage,
 )
-from pydantic import BaseModel
 
 # Import routers
 from servers.chat.routes import (
@@ -50,7 +50,6 @@ from servers.chat.routes import (
     user_management_router,
     user_router,
 )
-from services import KnowledgeService
 from sparky import AgentOrchestrator
 from sparky.constants import SPARKY_CHAT_PID_FILE
 from sparky.langchain_toolchain import LangChainToolchain
@@ -61,7 +60,7 @@ from sparky.middleware import (
     ResourceFetchingMiddleware,
     SelfModificationGuard,
 )
-from sparky.providers import GeminiProvider, ProviderConfig
+from sparky.providers import LangChainProvider, ProviderConfig
 
 
 class ToolUsageData(BaseModel):
@@ -77,7 +76,6 @@ load_dotenv()
 setup_logging()
 
 # Shared resources loaded once at server startup
-_app_knowledge: KnowledgeService | None = None
 _startup_error: str | None = None
 _connection_manager: "ConnectionManager | None" = None
 _task_events_subscriber_task = None
@@ -96,8 +94,8 @@ class ConnectionManager:
         """
         # user_id -> chat_id -> agent orchestrator instance
         self.bot_sessions: Dict[str, Dict[str, AgentOrchestrator]] = {}
-        # user_id -> chat_id -> Knowledge instance (isolated per chat)
-        self.knowledge_instances: Dict[str, Dict[str, KnowledgeService]] = {}
+        # user_id -> chat_id -> repository used by that chat's services
+        self.repositories: Dict[str, Dict[str, KnowledgeRepository]] = {}
         # user_id -> current active chat_id
         self.current_chat: Dict[str, str] = {}
         # user_id -> last activity timestamp
@@ -125,11 +123,8 @@ class ConnectionManager:
 
     @staticmethod
     def _bot_chat_ready(bot: AgentOrchestrator) -> bool:
-        """True when provider memory is set (safe to accept user messages)."""
-        if getattr(bot, "memory", None):
-            return True
-        provider = getattr(bot, "provider", None)
-        return bool(provider and getattr(provider, "memory", None))
+        """True once start_chat finished (safe to accept user messages)."""
+        return bool(getattr(bot, "chat_ready", False))
 
     async def initialize_tools_for_user(
         self, user_id: str, websocket: WebSocket
@@ -344,16 +339,8 @@ class ConnectionManager:
         bots = self.bot_sessions.get(user_id, {})
         for chat_id, bot in list(bots.items()):
             try:
-                bot.langchain_toolchain = toolchain
-                if hasattr(bot, "_tools_loaded"):
-                    delattr(bot, "_tools_loaded")
-                if tools:
-                    bot.model, bot._safe_to_original = bot.provider.initialize_model(
-                        tools,
-                        execute_tool_callback=bot.execute_tool_call,
-                        summary_token_threshold=bot.summary_token_threshold,
-                    )
-                    bot._tools_loaded = True
+                # Rebuilds the agent with the bot's checkpointer and sub-agents.
+                bot.reload_tools(toolchain, tools)
             except Exception as e:
                 logger.warning(
                     f"[{user_id}:{chat_id}] Failed to rebind tools after reload: {e}"
@@ -381,51 +368,30 @@ class ConnectionManager:
         )
         return
 
-    async def load_identity(
-        self,
-        user_id: str,
-        knowledge: KnowledgeService,
-        generate_fn: Any,
-    ) -> Tuple[str, str]:
-        """Load identity for a user.
-
-        Args:
-            user_id: User identifier
-            knowledge: Knowledge instance to load identity from
-            generate_fn: LLM generate function for identity summarization
-
-        Returns:
-            Tuple of (identity_memory, identity_summary)
-        """
-        logger.info(f"[{user_id}] Loading identity for user")
-
-        # Load identity using the identity service
-        from services import IdentityService
-
-        identity_service = IdentityService(
-            repository=knowledge.repository if knowledge else None,
-        )
-
-        # Load identity
+    async def _start_chat_or_discard(
+        self, bot: AgentOrchestrator, user_id: str, chat_id: str, **kwargs
+    ) -> None:
+        """Run ``bot.start_chat``; if it fails, unregister and close the bot."""
         try:
-            identity_memory = await identity_service.get_identity_memory()
-        except Exception as e:
-            logger.error(f"Failed to load identity: {e}")
-            identity_memory = "## Identity Loading Failed\n\nCannot load identity."
-
-        # Summarize identity
-        try:
-            identity_summary = await identity_service.summarize_identity(
-                identity_memory, generate_fn
-            )
-        except Exception as e:
-            logger.error(f"Failed to summarize identity: {e}")
-            identity_summary_prompt = f"Summarize the following identity document into a concise paragraph, retaining the core concepts, purpose, and values:\n\n{identity_memory}"
-            identity_summary = await generate_fn(identity_summary_prompt)
-
-        logger.info(f"[{user_id}] Identity loaded successfully")
-
-        return identity_memory, identity_summary
+            await bot.start_chat(user_id=user_id, chat_id=chat_id, **kwargs)
+        except BaseException as exc:
+            sessions = self.bot_sessions.get(user_id)
+            if sessions and sessions.get(chat_id) is bot:
+                del sessions[chat_id]
+            if self.repositories.get(user_id):
+                self.repositories[user_id].pop(chat_id, None)
+            if isinstance(exc, PermissionError):
+                logger.warning(
+                    f"[{user_id}:{chat_id}] start_chat refused, dropping bot: {exc}"
+                )
+            try:
+                await bot.aclose()
+            except Exception:
+                logger.warning(
+                    f"[{user_id}:{chat_id}] Failed to close bot after failed start_chat",
+                    exc_info=True,
+                )
+            raise
 
     async def create_bot_for_chat(
         self,
@@ -462,9 +428,10 @@ class ConnectionManager:
                 logger.info(
                     f"[{user_id}:{chat_id}] Existing bot not ready, finishing start_chat"
                 )
-                await bot.start_chat(
-                    user_id=user_id,
-                    chat_id=chat_id,
+                await self._start_chat_or_discard(
+                    bot,
+                    user_id,
+                    chat_id,
                     chat_name=chat_name or f"Chat {chat_id[:8]}",
                 )
             else:
@@ -477,41 +444,18 @@ class ConnectionManager:
         # Ensure user exists in our data structures
         if user_id not in self.bot_sessions:
             self.bot_sessions[user_id] = {}
-            self.knowledge_instances[user_id] = {}
+            self.repositories[user_id] = {}
 
-        # Create isolated Knowledge instance for this chat
-        logger.info(f"[{user_id}:{chat_id}] Creating isolated Knowledge instance")
-
-        # Create repository first
+        # Repository for this chat's services
         db_url = os.getenv("SPARKY_DB_URL")
         if not db_url:
-            logger.warning(
-                f"[{user_id}:{chat_id}] SPARKY_DB_URL not set, KnowledgeService will not be initialized"
+            raise ValueError(
+                f"[{user_id}:{chat_id}] SPARKY_DB_URL not set; cannot create chat services"
             )
-            knowledge = None
-        else:
-            try:
-                db_manager = get_database_manager(db_url=db_url)
-                await db_manager.connect()
-                repository = KnowledgeRepository(db_manager)
-
-                # Use chat_id as the session identifier for Knowledge (each chat has its own memory context)
-                knowledge = KnowledgeService(
-                    repository=repository,
-                    session_id=chat_id,
-                    model=None,
-                )
-                logger.info(
-                    f"[{user_id}:{chat_id}] Initialized KnowledgeService with repository"
-                )
-            except Exception as e:
-                logger.error(
-                    f"[{user_id}:{chat_id}] Failed to initialize KnowledgeService: {e}",
-                    exc_info=True,
-                )
-                knowledge = None
-
-        self.knowledge_instances[user_id][chat_id] = knowledge
+        db_manager = get_database_manager(db_url=db_url)
+        await db_manager.connect()
+        repository = KnowledgeRepository(db_manager)
+        self.repositories.setdefault(user_id, {})[chat_id] = repository
 
         # Create bot with user-specific callbacks
         logger.info(f"[{user_id}:{chat_id}] Creating bot instance with callbacks")
@@ -695,9 +639,9 @@ class ConnectionManager:
         from services.model_catalog import resolve_chat_model
 
         chat_model_override = None
-        if knowledge and knowledge.repository:
+        if repository:
             try:
-                chat_node = await knowledge.repository.get_chat(chat_id)
+                chat_node = await repository.get_chat(chat_id)
                 if chat_node and chat_node.properties:
                     chat_model_override = chat_node.properties.get("model")
             except Exception as e:
@@ -706,15 +650,10 @@ class ConnectionManager:
                 )
         model_name = resolve_chat_model(chat_model_override)
         config = ProviderConfig(model_name=model_name)
-        provider = GeminiProvider(config)
+        provider = LangChainProvider(config)
         logger.info(f"[{user_id}:{chat_id}] Using model: {model_name}")
 
         # Create services for dependency injection (required)
-        if not knowledge or not knowledge.repository:
-            raise ValueError(
-                f"[{user_id}:{chat_id}] Knowledge repository must be available to create services"
-            )
-
         from services import create_services
         from utils.events import Events
 
@@ -722,8 +661,7 @@ class ConnectionManager:
         events = Events()
 
         services = create_services(
-            repository=knowledge.repository,
-            identity_search_terms=None,
+            repository=repository,
             events=events,
             provider=provider,
         )
@@ -741,7 +679,6 @@ class ConnectionManager:
             provider=provider,
             message_service=services["message_service"],
             user_service=services["user_service"],
-            identity_service=services["identity_service"],
             file_service=services["file_service"],
             chat_service=services["chat_service"],
             token_service=services["token_service"],
@@ -752,11 +689,7 @@ class ConnectionManager:
                 CommandPromptMiddleware(),
             ],
             langchain_toolchain=langchain_toolchain,
-            knowledge=knowledge,
         )
-
-        # Sync token service with bot's events
-        services["token_service"].events = bot.events
 
         # Subscribe to all bot events using consistent event subscription pattern
         from events import BotEvents
@@ -775,10 +708,11 @@ class ConnectionManager:
         # Store bot instance for this chat
         self.bot_sessions[user_id][chat_id] = bot
 
-        # Start the chat for this bot (identity will be loaded during start_chat)
-        await bot.start_chat(
-            user_id=user_id,
-            chat_id=chat_id,
+        # Start the chat for this bot
+        await self._start_chat_or_discard(
+            bot,
+            user_id,
+            chat_id,
             chat_name=chat_name or f"Chat {chat_id[:8]}",
         )
 
@@ -802,29 +736,43 @@ class ConnectionManager:
 
         # Serialize with create/start so we never emit chat_ready before memory exists.
         async with self._chat_init_lock(user_id, chat_id):
-            # Update current chat tracking
+            # Update current chat tracking; restored if the switch is refused
+            had_previous = user_id in self.current_chat
+            previous_chat = self.current_chat.get(user_id)
             self.current_chat[user_id] = chat_id
             self.last_activity[user_id] = datetime.utcnow()
 
-            # Get or create bot for this chat
-            if user_id in self.bot_sessions and chat_id in self.bot_sessions[user_id]:
-                bot = self.bot_sessions[user_id][chat_id]
-                # `_chat_id` is set at the start of start_chat; memory is the real ready signal.
-                if not self._bot_chat_ready(bot):
-                    logger.info(
-                        f"[{user_id}:{chat_id}] Bot exists but memory not set, initializing..."
-                    )
-                    await bot.start_chat(
-                        user_id=user_id,
-                        chat_id=chat_id,
-                        chat_name=None,  # Will use existing chat name
-                    )
-                logger.info(f"[{user_id}:{chat_id}] Reusing existing bot for chat")
-                return bot
+            try:
+                # Get or create bot for this chat
+                if (
+                    user_id in self.bot_sessions
+                    and chat_id in self.bot_sessions[user_id]
+                ):
+                    bot = self.bot_sessions[user_id][chat_id]
+                    # `_chat_id` is set at the start of start_chat; memory is the real ready signal.
+                    if not self._bot_chat_ready(bot):
+                        logger.info(
+                            f"[{user_id}:{chat_id}] Bot exists but memory not set, initializing..."
+                        )
+                        await self._start_chat_or_discard(
+                            bot,
+                            user_id,
+                            chat_id,
+                            chat_name=None,  # Will use existing chat name
+                        )
+                    logger.info(f"[{user_id}:{chat_id}] Reusing existing bot for chat")
+                    return bot
 
-            # Create new bot for this chat (already holding the lock)
-            logger.info(f"[{user_id}:{chat_id}] Creating new bot for chat")
-            return await self._create_bot_for_chat_unlocked(user_id, chat_id)
+                # Create new bot for this chat (already holding the lock)
+                logger.info(f"[{user_id}:{chat_id}] Creating new bot for chat")
+                return await self._create_bot_for_chat_unlocked(user_id, chat_id)
+            except BaseException:
+                if self.current_chat.get(user_id) == chat_id:
+                    if had_previous:
+                        self.current_chat[user_id] = previous_chat
+                    else:
+                        self.current_chat.pop(user_id, None)
+                raise
 
     def connect(self, user_id: str, websocket: WebSocket):
         """Register active websocket connection for a user.
@@ -875,24 +823,37 @@ class ConnectionManager:
         logger.debug(f"No active connection found for user {user_id}")
         return None
 
-    def cleanup_expired_sessions(self):
-        """Remove bot sessions that have been inactive too long."""
+    def cleanup_expired_sessions(self) -> List[AgentOrchestrator]:
+        """Remove bot sessions that have been inactive too long.
+
+        Returns the dropped bots; the caller must ``aclose()`` them (see
+        ``acleanup_expired_sessions``).
+        """
         now = datetime.utcnow()
         expired = [
             sid
             for sid, last_active in self.last_activity.items()
             if now - last_active > self.session_timeout
         ]
+        dropped_bots: List[AgentOrchestrator] = []
         for sid in expired:
             logger.info(f"[{sid}] Cleaning up expired session")
-            self.bot_sessions.pop(sid, None)
-            self.knowledge_instances.pop(sid, None)
+            dropped_bots.extend((self.bot_sessions.pop(sid, None) or {}).values())
+            self.repositories.pop(sid, None)
             self.current_chat.pop(sid, None)
             self.tools_initialized.pop(sid, None)
             self.last_activity.pop(sid, None)
             self.active_connections.pop(sid, None)
             self.langchain_toolchains.pop(sid, None)
-            self.session_to_user.pop(sid, None)
+        return dropped_bots
+
+    async def acleanup_expired_sessions(self) -> None:
+        """Clean up expired sessions and stop the background tasks of their bots."""
+        for bot in self.cleanup_expired_sessions():
+            try:
+                await bot.aclose()
+            except Exception as e:
+                logger.warning(f"Error closing bot of an expired session: {e}")
 
     def get_session_info(self) -> dict:
         """Get info about all sessions (for future admin endpoints).
@@ -923,7 +884,7 @@ async def _periodic_cleanup():
         await asyncio.sleep(300)  # Every 5 minutes
         if _connection_manager:
             logger.debug("Running periodic session cleanup")
-            _connection_manager.cleanup_expired_sessions()
+            await _connection_manager.acleanup_expired_sessions()
 
 
 def _create_pid_file():
@@ -964,7 +925,7 @@ async def cleanup_server(app: FastAPI):
     cleanup_task = None
     events_task = None
     try:
-        global _app_toolchain, _app_knowledge, _startup_error, _connection_manager
+        global _app_toolchain, _startup_error, _connection_manager
         global _task_events_subscriber_task
 
         # Create PID file and setup signal handlers
@@ -974,6 +935,15 @@ async def cleanup_server(app: FastAPI):
         # Initialize connection manager
         _connection_manager = ConnectionManager(session_timeout_minutes=60)
         logger.info("Connection manager initialized")
+
+        # Durable LangGraph checkpoints (Postgres only); never block startup
+        try:
+            from sparky.checkpointing import is_postgres_configured, setup_checkpointer
+
+            if is_postgres_configured():
+                await setup_checkpointer(timeout=10)
+        except Exception as e:
+            logger.warning("LangGraph checkpoint setup failed: %s", e, exc_info=True)
 
         # Subscribe to worker task events for WebSocket fan-out
         from servers.chat.task_events_subscriber import run_task_events_subscriber
@@ -995,6 +965,13 @@ async def cleanup_server(app: FastAPI):
         yield
 
         # Cleanup on shutdown
+        try:
+            from sparky.checkpointing import close_checkpointer
+
+            await close_checkpointer()
+        except Exception as e:
+            logger.warning("Closing checkpointer failed: %s", e)
+
         if events_task:
             events_task.cancel()
             try:
@@ -1079,11 +1056,12 @@ async def _analyze_file(
 ) -> str:
     """Analyze file content using AI and return a description."""
     try:
-        from sparky.providers import GeminiProvider, ProviderConfig
+        from sparky.chat_models import default_agent_model
+        from sparky.providers import LangChainProvider, ProviderConfig
 
         # Use lightweight model for analysis
-        config = ProviderConfig(model_name=os.getenv("AGENT_MODEL", "gemini-2.5-flash"))
-        provider = GeminiProvider(config)
+        config = ProviderConfig(model_name=default_agent_model())
+        provider = LangChainProvider(config)
         provider.initialize_model()  # Initialize the model
 
         file_ext = filename.split(".")[-1].lower() if "." in filename else ""
@@ -1344,24 +1322,24 @@ async def upload_file(chat_id: str, user_id: str, file: UploadFile = File(...)):
         # Get the knowledge repository
         if (
             not _connection_manager
-            or not _connection_manager.knowledge_instances
-            or user_id not in _connection_manager.knowledge_instances
-            or chat_id not in _connection_manager.knowledge_instances[user_id]
+            or not _connection_manager.repositories
+            or user_id not in _connection_manager.repositories
+            or chat_id not in _connection_manager.repositories[user_id]
         ):
             raise HTTPException(
                 status_code=404,
                 detail=f"No knowledge graph found for user {user_id} and chat {chat_id}",
             )
 
-        knowledge = _connection_manager.knowledge_instances[user_id][chat_id]
+        repository = _connection_manager.repositories[user_id][chat_id]
 
-        if not knowledge or not knowledge.repository:
+        if not repository:
             raise HTTPException(
                 status_code=500, detail="Knowledge repository not initialized"
             )
 
         try:
-            await knowledge.repository.add_node(
+            await repository.add_node(
                 node_id=file_node_id,
                 node_type="File",
                 label=safe_original_name,
@@ -1371,14 +1349,14 @@ async def upload_file(chat_id: str, user_id: str, file: UploadFile = File(...)):
 
             # 5. Associate the file node with user and chat
             user_node_id = f"user:{user_id}"
-            await knowledge.repository.add_edge(
+            await repository.add_edge(
                 source_id=user_node_id, target_id=file_node_id, edge_type="UPLOADED"
             )
             chat_node_id = f"chat:{chat_id}"
-            await knowledge.repository.add_edge(
+            await repository.add_edge(
                 source_id=chat_node_id, target_id=file_node_id, edge_type="CONTAINS"
             )
-            await knowledge.repository.add_edge(
+            await repository.add_edge(
                 source_id=f"chat:{chat_id}",
                 target_id=file_node_id,
                 edge_type="HAS_FILE",
@@ -1392,7 +1370,7 @@ async def upload_file(chat_id: str, user_id: str, file: UploadFile = File(...)):
             if file_description:
                 # Update node with description
                 file_node_properties["ai_description"] = file_description
-                await knowledge.repository.add_node(
+                await repository.add_node(
                     node_id=file_node_id,
                     node_type="File",
                     label=safe_original_name,
@@ -1825,13 +1803,18 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         )
                 except Exception as e:
                     logger.error(f"[{user_id}] Error starting chat: {e}")
+                    error_text = (
+                        "Chat not found or not accessible"
+                        if isinstance(e, PermissionError)
+                        else f"Error starting chat: {e}"
+                    )
                     active = _connection_manager.active_connections.get(user_id)
                     send_ws = active or websocket
                     try:
                         await send_ws.send_text(
                             WSMessage(
                                 type=MessageType.error,
-                                data=ErrorPayload(message=f"Error starting chat: {e}"),
+                                data=ErrorPayload(message=error_text),
                                 user_id=user_id,
                                 chat_id=current_chat_id,
                             ).to_text()
@@ -1884,13 +1867,18 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         )
                 except Exception as e:
                     logger.error(f"[{user_id}] Error switching chat: {e}")
+                    error_text = (
+                        "Chat not found or not accessible"
+                        if isinstance(e, PermissionError)
+                        else f"Error switching chat: {e}"
+                    )
                     active = _connection_manager.active_connections.get(user_id)
                     send_ws = active or websocket
                     try:
                         await send_ws.send_text(
                             WSMessage(
                                 type=MessageType.error,
-                                data=ErrorPayload(message=f"Error switching chat: {e}"),
+                                data=ErrorPayload(message=error_text),
                                 user_id=user_id,
                                 chat_id=current_chat_id,
                             ).to_text()

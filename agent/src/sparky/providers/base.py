@@ -56,7 +56,6 @@ class LLMProvider(ABC):
         """
         self.config = config
         self.model = None
-        self.memory = None  # LangChain memory for conversation state
 
     @abstractmethod
     def configure(self) -> None:
@@ -76,6 +75,8 @@ class LLMProvider(ABC):
         langchain_tools: Optional[List[BaseTool]] = None,
         execute_tool_callback: Optional[Any] = None,
         summary_token_threshold: Optional[float] = None,
+        checkpointer: Optional[Any] = None,
+        subagents: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[Any, Optional[Dict[str, str]]]:
         """Initialize the LLM model with optional tool support.
 
@@ -83,6 +84,8 @@ class LLMProvider(ABC):
             langchain_tools: Optional list of LangChain BaseTool instances
             execute_tool_callback: Optional callback for tool execution (for middleware routing)
             summary_token_threshold: Optional token threshold for summarization (0.0-1.0)
+            checkpointer: Optional LangGraph checkpointer holding per-thread conversation state
+            subagents: Optional sub-agent specs (Deep Agents format)
 
         Returns:
             Tuple of (model_instance, safe_to_original_mapping)
@@ -95,24 +98,17 @@ class LLMProvider(ABC):
         """
         pass
 
-    @abstractmethod
     async def start_chat(
         self,
         history: Optional[List[Dict[str, Any]]] = None,
         enable_auto_function_calling: bool = False,
         memory: Optional[Any] = None,
     ) -> Any:
-        """Start a chat session with optional history or memory.
+        """Compatibility hook; conversation state lives in the checkpointer.
 
-        Args:
-            history: Optional conversation history (deprecated - use memory instead)
-            enable_auto_function_calling: Whether to enable automatic function calling
-            memory: Optional ChatMessageHistory instance for conversation state
-
-        Returns:
-            Memory instance or chat session object
+        Providers that need per-chat setup may override this.
         """
-        pass
+        return None
 
     @abstractmethod
     async def send_message(
@@ -120,13 +116,20 @@ class LLMProvider(ABC):
         message: str,
         events: Optional[Any] = None,
         executed_tool_calls: Optional[List[Dict[str, Any]]] = None,
+        *,
+        thread_id: str,
+        system_context: Optional[str] = None,
+        seed_messages: Optional[List[Any]] = None,
     ) -> Any:
-        """Send a message in the current chat session.
+        """Send a message in the conversation thread ``thread_id``.
 
         Args:
             message: Message to send
             events: Optional events system for dispatching events
             executed_tool_calls: Optional list to append executed tool calls to
+            thread_id: Conversation thread (the chat id); state is checkpointed per thread
+            system_context: Text added to the system prompt for this turn only
+            seed_messages: Prior messages for a thread without a checkpoint
 
         Returns:
             Provider-specific response object

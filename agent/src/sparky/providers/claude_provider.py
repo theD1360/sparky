@@ -53,7 +53,7 @@ class ClaudeProvider(LLMProvider):
 
         raise NotImplementedError(
             "ClaudeProvider is not yet implemented. "
-            "Please use GeminiProvider or contribute a Claude implementation."
+            "Please use LangChainProvider or contribute a Claude implementation."
         )
 
     def initialize_model(
