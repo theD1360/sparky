@@ -9,7 +9,6 @@ import {
 } from '@mui/material';
 import {
   VolumeUp as VolumeUpIcon,
-  VolumeOff as VolumeOffIcon,
   Stop as StopIcon,
 } from '@mui/icons-material';
 import { useVitsTTS } from '../../hooks/useVitsTTS';
@@ -54,7 +53,6 @@ function SpeechOutput({
     isSpeaking,
     isSupported,
     isDownloading,
-    isModelReady,
     error,
     speak,
     cancel,
@@ -81,7 +79,6 @@ function SpeechOutput({
 
     // Only speak if enabled, has text, and it's different from last spoken
     if (enabled && textToSpeak && textToSpeak.trim() !== '' && textToSpeak !== lastSpokenTextRef.current) {
-      console.log('Speaking new message:', textToSpeak.substring(0, 50));
       lastSpokenTextRef.current = textToSpeak;
       
       // Notify that speech is starting
@@ -134,11 +131,14 @@ function SpeechOutput({
       >
         <span>
           <IconButton
+            aria-label={isSpeaking ? 'Stop speaking' : 'Speak text'}
             onClick={handleToggle}
             size="small"
             disabled={(!textToSpeak && !isSpeaking) || isDownloading}
             sx={{
-              color: isSpeaking ? 'primary.main' : 'inherit',
+              // The accent is too pale on a light background; use the text colour there (as SparkMark does).
+              color: (t) =>
+                isSpeaking ? (t.palette.mode === 'dark' ? t.palette.primary.main : t.palette.text.primary) : 'inherit',
               animation: isSpeaking ? 'speaking 0.5s ease-in-out infinite' : 'none',
               '@keyframes speaking': {
                 '0%, 100%': {

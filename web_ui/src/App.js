@@ -1,79 +1,50 @@
 import React, { useState, useEffect, useRef, useCallback, startTransition } from 'react';
-import { Routes, Route, useNavigate, useParams, useLocation } from 'react-router-dom';
+import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import ReconnectingWebSocket from 'reconnecting-websocket';
 import { apiUrl, getChatWsUrl } from './config';
-import {
-  Box,
-  TextField,
-  IconButton,
-  Drawer,
-  Typography,
-  Stack,
-  List,
-  ListItem,
-  ListItemButton,
-  ListItemIcon,
-  ListItemText,
-  Divider,
-  Avatar,
-  Toolbar,
-  AppBar,
-  InputAdornment,
-  Chip,
-  CircularProgress,
-  useMediaQuery,
-  useTheme,
-  Select,
-  MenuItem,
-  FormControl,
-  Menu,
-  Collapse,
-} from '@mui/material';
-import {
-  Help as HelpIcon,
-  Close as CloseIcon,
-  Chat as ChatIcon,
-  Settings as SettingsIcon,
-  Person as PersonIcon,
-  Send as SendIcon,
-  Delete as DeleteIcon,
-  Edit as EditIcon,
-  AttachFile as AttachFileIcon,
-  Error as ErrorIcon,
-  InsertDriveFile as FileIcon,
-  Menu as MenuIcon,
-  MoreVert as MoreVertIcon,
-  Archive as ArchiveIcon,
-  Unarchive as UnarchiveIcon,
-  ExpandMore as ExpandMoreIcon,
-  ChevronRight as ChevronRightIcon,
-} from '@mui/icons-material';
-import ChatMessage from './components/chat/ChatMessage';
-import AutocompleteDropdown from './components/chat/AutocompleteDropdown';
-import SpeechInput from './components/chat/SpeechInput';
+import { Box, CircularProgress, Drawer, useMediaQuery, useTheme } from '@mui/material';
+import { alpha } from '@mui/material/styles';
+import { Composer, ChatHeader, MessageList, EmptyHeading, Suggestions } from './components/chat';
+import { buildMessagesFromHistory } from './components/chat/chatHistory';
 import SpeechOutput from './components/chat/SpeechOutput';
+import { Sidebar, ChatActionsMenu } from './components/layout';
 import { HelpModal, UserModal, SettingsModal } from './components/modals';
-import SplashScreen from './components/common/SplashScreen';
+import { SplashScreen, ConfirmDialog } from './components/common';
 import Home from './pages/Home';
 import { useSettings } from './hooks';
 import { useAuth } from './components/auth/AuthProvider';
 import { stripMarkdown } from './utils/textUtils';
-import { fetchModels, updateChatModel } from './services/api';
+import { fetchModels, updateChatModel, deleteChat } from './services/api';
+import { DEFAULT_CHAT_NAME, provisionalTitle } from './components/chat/chatTitle';
 
-const SIDEBAR_WIDTH = 280;
+const SIDEBAR_WIDTH = 268;
+const MAX_TOKENS = 1000000; // 1M token context window
+const START_TIMEOUT_MS = 30000; // give up on a start_chat that is never acknowledged
+const START_TIMEOUT_MESSAGE = "Couldn't start the chat. Check your connection and try again.";
+const START_ERROR_FALLBACK = "Couldn't start the chat. Please try again.";
+const DRAFT_STORAGE_KEY = 'sparky_draft_chat_id';
+const EMPTY_USAGE = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
 
-function App({ onThemeChange }) {
+/** Client-side chat id (UUID v4 shape), generated when the first message is sent. */
+const generateChatId = () =>
+  'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+
+function App({ onAppearanceChange }) {
   // Router hooks
   const navigate = useNavigate();
   const location = useLocation();
   const { chatId: urlChatId } = useParams();
-  
+
   // Settings hook
   const { settings, showNotification, playSound } = useSettings();
-  
+
   // Auth hook
   const { user, token, logout, getAuthHeaders, refreshAccessToken } = useAuth();
-  
+
   // Responsive design
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md')); // md = 900px
@@ -84,25 +55,35 @@ function App({ onThemeChange }) {
   // Chat state
   const [chatMessages, setChatMessages] = useState([]);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
-  const [pendingMessage, setPendingMessage] = useState(null);
-  
+  const [isTyping, setIsTyping] = useState(false);
+  const [currentChatId, setCurrentChatId] = useState(null); // null = new-chat state, nothing exists on the server
+  const [localChatName, setLocalChatName] = useState('');
+  // Id of a chat created by attaching a file before any message was sent (hidden from the sidebar).
+  const [draftChatId, setDraftChatId] = useState(null);
+  // Provisional display titles of chats created in this session: { [chatId]: { title, at } }.
+  // Drives the optimistic sidebar row and the title shown while the server name is still "New Chat".
+  const [localChats, setLocalChats] = useState({});
+  // Inline error above the composer (refused or timed-out chat start, not-connected send).
+  const [composerNotice, setComposerNotice] = useState(null);
+
   // Tool loading state
   const [toolsLoading, setToolsLoading] = useState([]);
   const [toolsReady, setToolsReady] = useState(false);
   const [totalTools, setTotalTools] = useState(0);
-  
-  // Chat readiness state - prevents message loss
+
+  // Chat readiness - prevents message loss
   const [chatReady, setChatReady] = useState(false);
-  const [messageQueue, setMessageQueue] = useState([]);
-  
+  const [startPending, setStartPending] = useState(false); // start_chat not yet acknowledged by chat_ready
+
   // Input state
   const [inputValue, setInputValue] = useState('');
   const [cursorPosition, setCursorPosition] = useState(0);
-  
+  const [researchMode, setResearchMode] = useState(false);
+
   // Speech state
   const [lastBotMessage, setLastBotMessage] = useState('');
   const [isAssistantSpeaking, setIsAssistantSpeaking] = useState(false);
-  
+
   // Data from server
   const [resources, setResources] = useState([]);
   const [prompts, setPrompts] = useState([]);
@@ -111,16 +92,17 @@ function App({ onThemeChange }) {
   const [userChats, setUserChats] = useState([]);
   const [archivedChats, setArchivedChats] = useState([]);
   const [showArchivedChats, setShowArchivedChats] = useState(false);
-  const [currentChatId, setCurrentChatId] = useState(null);
   const [currentModel, setCurrentModel] = useState('');
+  const [draftModel, setDraftModel] = useState(null); // model picked before the chat exists
   const [availableModels, setAvailableModels] = useState([]);
   // Filled from GET /api/models; no hard-coded provider default.
   const [defaultModel, setDefaultModel] = useState('');
   const [modelUpdating, setModelUpdating] = useState(false);
   const [renamingChatId, setRenamingChatId] = useState(null);
   const [renameValue, setRenameValue] = useState('');
-  const [actionMenuAnchor, setActionMenuAnchor] = useState(null);
-  const [actionMenuChatId, setActionMenuChatId] = useState(null);
+  const [chatMenu, setChatMenu] = useState({ anchor: null, chatId: null });
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   // UI state - Modals
   const [showHelpModal, setShowHelpModal] = useState(false);
@@ -128,75 +110,332 @@ function App({ onThemeChange }) {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState([]);
   const [isDragging, setIsDragging] = useState(false);
-  
+
   // Token usage state
-  const [tokenUsage, setTokenUsage] = useState({ input_tokens: 0, output_tokens: 0, total_tokens: 0 });
+  const [tokenUsage, setTokenUsage] = useState(EMPTY_USAGE);
   const [estimatedTokens, setEstimatedTokens] = useState(0); // Cumulative estimated tokens
-  const [maxTokens] = useState(1000000); // 1M token context window
+
+  // Autocomplete state
+  const [autocompleteType, setAutocompleteType] = useState(null);
+  const [autocompleteItems, setAutocompleteItems] = useState([]);
+  const [autocompleteSelectedIndex, setAutocompleteSelectedIndex] = useState(0);
+
+  // Connection state
+  const [connectionStatus, setConnectionStatus] = useState('Connecting...');
+  const [reconnectionAttempts, setReconnectionAttempts] = useState(0);
+  const [reconnectionError, setReconnectionError] = useState(null);
+
+  // Refs (read by WebSocket handlers, which would otherwise close over stale state)
+  const socket = useRef(null);
+  const toolsReadyRef = useRef(false);
+  const currentChatIdRef = useRef(null);
+  const chatReadyRef = useRef(false);
+  const messageQueueRef = useRef([]); // [{ chatId, data, draftText, research, userMessage }] waiting for chat_ready
+  const pendingStartRef = useRef(null); // { chatId, chatName, sent, everSent } until chat_ready
+  const pendingStartTimerRef = useRef(null);
+  const abandonedStartsRef = useRef(new Set()); // chats whose start we gave up on; deleted if the server still creates them
+  const draftChatIdRef = useRef(null); // chat created by attaching a file, no message sent yet
+  const draftSweepDoneRef = useRef(false);
+  const namePendingRef = useRef(null); // chat id waiting for its server-generated title
+  const listRefreshTimersRef = useRef([]);
+  const failStartRef = useRef(null);
+  const userIdRef = useRef(null);
+  const pendingModelRef = useRef(null); // { chatId, model, promise } applied right after chat_ready
+  const draftModelRef = useRef(null);
+  const readyWaitersRef = useRef([]); // [{ chatId, resolve }] for uploads waiting on a new chat
+  const expectedUrlChatRef = useRef(null); // chat id we just navigated to ourselves
+  const chatScrollRef = useRef(null);
+  const inputRef = useRef(null);
+  const autocompleteDebounceRef = useRef(null);
+
+  // Get user ID from authenticated user
+  const getUserId = () => {
+    if (user && user.id) {
+      return user.id;
+    }
+    // Fallback (should not happen if auth is working)
+    console.warn('No authenticated user, cannot get user ID');
+    return null;
+  };
+
+  const setChatReadyState = useCallback((value) => {
+    chatReadyRef.current = value;
+    setChatReady(value);
+  }, []);
+
+  /**
+   * Send the pending start_chat if the socket is open and tools are loaded.
+   * Safe to call repeatedly; each pending chat is sent at most once per connection.
+   */
+  const trySendPendingStart = useCallback(() => {
+    const pending = pendingStartRef.current;
+    const sock = socket.current;
+    if (!pending || pending.sent || !sock || sock.readyState !== WebSocket.OPEN || !toolsReadyRef.current) {
+      return false;
+    }
+    pending.sent = true;
+    pending.everSent = true;
+    sock.send(
+      JSON.stringify({
+        type: 'start_chat',
+        data: { chat_id: pending.chatId, chat_name: pending.chatName },
+      })
+    );
+    return true;
+  }, []);
+
+  const clearStartTimer = useCallback(() => {
+    if (pendingStartTimerRef.current) {
+      clearTimeout(pendingStartTimerRef.current);
+      pendingStartTimerRef.current = null;
+    }
+  }, []);
+
+  const setDraft = useCallback((id) => {
+    draftChatIdRef.current = id;
+    setDraftChatId(id);
+    try {
+      if (id) sessionStorage.setItem(DRAFT_STORAGE_KEY, id);
+      else sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch (e) {
+      // sessionStorage unavailable: the draft just cannot be cleaned up after a reload
+    }
+  }, []);
+
+  /**
+   * Give up on the start that is waiting for chat_ready. Drops its queued message and hands back
+   * what the user typed so the caller can put it back in the composer. Returns null if nothing was pending.
+   * `maybeCreated`: the server may still create the chat (we sent start_chat); it is deleted when
+   * its late chat_ready arrives.
+   */
+  const cancelPendingStart = useCallback(
+    ({ maybeCreated = true } = {}) => {
+      const pending = pendingStartRef.current;
+      if (!pending) return null;
+      clearStartTimer();
+      const queued = messageQueueRef.current.filter((q) => q.chatId === pending.chatId);
+      messageQueueRef.current = messageQueueRef.current.filter((q) => q.chatId !== pending.chatId);
+      if (pending.everSent && maybeCreated) abandonedStartsRef.current.add(pending.chatId);
+      pendingStartRef.current = null;
+      const pm = pendingModelRef.current;
+      const model = pm && pm.chatId === pending.chatId ? pm.model : null;
+      readyWaitersRef.current.filter((w) => w.chatId === pending.chatId).forEach((w) => w.resolve(false));
+      readyWaitersRef.current = readyWaitersRef.current.filter((w) => w.chatId !== pending.chatId);
+      setLocalChats((prev) => {
+        if (!prev[pending.chatId]) return prev;
+        const next = { ...prev };
+        delete next[pending.chatId];
+        return next;
+      });
+      if (namePendingRef.current === pending.chatId) namePendingRef.current = null;
+      const first = queued[0];
+      return { chatId: pending.chatId, text: first ? first.draftText : '', research: first ? first.research : false, model };
+    },
+    [clearStartTimer]
+  );
+
+  /** Put what the user typed back in the composer after a start was cancelled. */
+  const restoreComposer = useCallback((info) => {
+    if (!info) return;
+    if (info.text) {
+      setInputValue((prev) => (prev.trim() ? `${info.text}\n${prev}` : info.text));
+      setCursorPosition(info.text.length);
+    }
+    if (info.research) setResearchMode(true);
+    if (info.model) {
+      draftModelRef.current = info.model;
+      setDraftModel(info.model);
+    }
+  }, []);
+
+  /** Delete a chat that only exists because a file was attached, if no message was ever sent in it. */
+  const discardDraft = useCallback(
+    (chatId) => {
+      if (!chatId || draftChatIdRef.current !== chatId) return;
+      setDraft(null);
+      const pending = pendingStartRef.current;
+      if (pending && pending.chatId === chatId) {
+        cancelPendingStart(); // deleted on its late chat_ready if the server did create it
+        return;
+      }
+      const userId = userIdRef.current;
+      if (userId) deleteChat(userId, chatId).catch(() => {});
+    },
+    [cancelPendingStart, setDraft]
+  );
+
+  /** Reset every piece of per-chat state to the empty "new chat" state. Does not navigate. */
+  const resetChatState = useCallback(() => {
+    discardDraft(draftChatIdRef.current);
+    clearStartTimer();
+    currentChatIdRef.current = null;
+    expectedUrlChatRef.current = null;
+    pendingStartRef.current = null;
+    pendingModelRef.current = null;
+    draftModelRef.current = null;
+    messageQueueRef.current = [];
+    setCurrentChatId(null);
+    setLocalChatName('');
+    setDraftModel(null);
+    setChatMessages([]);
+    setChatReady(false);
+    chatReadyRef.current = false;
+    setStartPending(false);
+    setIsTyping(false);
+    setIsLoadingChat(false);
+    setEstimatedTokens(0);
+    setTokenUsage(EMPTY_USAGE);
+    setResearchMode(false);
+    setAttachedFiles([]);
+    setRenamingChatId(null);
+    setRenameValue('');
+  }, [discardDraft, clearStartTimer]);
+
+  /**
+   * A chat start failed (error frame or timeout): back to the empty state at /chat, the user's text
+   * back in the composer, and the reason shown in the inline notice.
+   */
+  const failPendingStart = useCallback(
+    (message, { maybeCreated = true } = {}) => {
+      const info = cancelPendingStart({ maybeCreated });
+      if (!info) return false;
+      resetChatState();
+      restoreComposer(info);
+      setComposerNotice(message);
+      navigate('/chat', { replace: true });
+      setTimeout(() => inputRef.current && inputRef.current.focus(), 0);
+      return true;
+    },
+    [cancelPendingStart, resetChatState, restoreComposer, navigate]
+  );
+
+  /**
+   * Create a chat: generate its id, replace the URL with it and send start_chat as soon as the
+   * connection allows. Only called when the user commits to the chat (first message or first attached
+   * file). The URL is replaced rather than pushed so Back never lands on a half-created chat.
+   * The name is always the server default; the server titles the chat after the first exchange.
+   */
+  const startChat = useCallback(
+    ({ draft = false } = {}) => {
+      const chatId = generateChatId();
+      currentChatIdRef.current = chatId;
+      expectedUrlChatRef.current = chatId;
+      pendingStartRef.current = { chatId, chatName: DEFAULT_CHAT_NAME, sent: false, everSent: false };
+      clearStartTimer();
+      pendingStartTimerRef.current = setTimeout(() => {
+        if (failStartRef.current) failStartRef.current(START_TIMEOUT_MESSAGE, { maybeCreated: true });
+      }, START_TIMEOUT_MS);
+      if (draftModelRef.current) {
+        pendingModelRef.current = { chatId, model: draftModelRef.current, promise: null };
+        setCurrentModel(draftModelRef.current);
+      }
+      draftModelRef.current = null;
+      setDraftModel(null);
+      setComposerNotice(null);
+      setCurrentChatId(chatId);
+      setLocalChatName(DEFAULT_CHAT_NAME);
+      setDraft(draft ? chatId : null);
+      setChatReadyState(false);
+      setStartPending(true);
+      setEstimatedTokens(0);
+      setTokenUsage(EMPTY_USAGE);
+      navigate(`/chat/${chatId}`, { replace: true });
+      trySendPendingStart();
+      return chatId;
+    },
+    [navigate, trySendPendingStart, clearStartTimer, setDraft, setChatReadyState]
+  );
+
+  const waitForChatReady = (chatId, timeoutMs) =>
+    new Promise((resolve) => {
+      const waiter = { chatId };
+      const timer = setTimeout(() => {
+        readyWaitersRef.current = readyWaitersRef.current.filter((w) => w !== waiter);
+        resolve(false);
+      }, timeoutMs);
+      waiter.resolve = (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      };
+      readyWaitersRef.current.push(waiter);
+    });
 
   const uploadFile = async (file) => {
-    console.log('Uploading file immediately:', file.name, 'type:', file.type, 'size:', file.size);
-    
     // Add file to list with uploading status
     const fileId = `temp-${Date.now()}-${Math.random()}`;
     const fileEntry = { id: fileId, name: file.name, size: file.size, uploading: true, error: null, file_id: null };
     setAttachedFiles(prev => [...prev, fileEntry]);
 
+    const fail = (message) =>
+      setAttachedFiles(prev => prev.map(f => (f.id === fileId ? { ...f, uploading: false, error: message } : f)));
+
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      
       const userId = getUserId();
       if (!userId) {
         console.error('Cannot upload file: user not authenticated');
+        fail('Not signed in');
         return;
       }
-      const uploadUrl = apiUrl(`/upload_file?chat_id=${currentChatId}&user_id=${userId}`);
-      console.log('Upload URL:', uploadUrl);
-      
-      const uploadResponse = await fetch(uploadUrl, {
-        method: 'POST',
-        body: formData
-      });
-      
-      console.log('Upload response status:', uploadResponse.status);
-      
+
+      // Uploads need a chat id. Attaching a file is the user committing to a chat, so create it now.
+      let chatId = currentChatIdRef.current;
+      if (!chatId) {
+        if (connectionStatus !== 'Connected') {
+          fail('Not connected');
+          setComposerNotice('Not connected. Reconnect to attach files.');
+          return;
+        }
+        chatId = startChat({ draft: true });
+      }
+      const pending = pendingStartRef.current;
+      if (pending && pending.chatId === chatId) {
+        const ready = await waitForChatReady(chatId, 20000);
+        if (!ready) {
+          fail('Could not start the chat. Check your connection and try again.');
+          return;
+        }
+        if (currentChatIdRef.current !== chatId) {
+          fail('Cancelled');
+          return;
+        }
+      }
+
+      const formData = new FormData();
+      formData.append('file', file);
+      // The server takes the uploader from the token, not from the URL.
+      const uploadResponse = await fetch(
+        apiUrl(`/upload_file?chat_id=${encodeURIComponent(chatId)}`),
+        {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: formData,
+        }
+      );
+
       if (!uploadResponse.ok) {
         const error = await uploadResponse.json();
         console.error('File upload failed:', error);
-        // Update file entry with error
-        setAttachedFiles(prev => prev.map(f => 
-          f.id === fileId ? { ...f, uploading: false, error: error.error || error.detail || 'Upload failed' } : f
-        ));
+        fail(error.error || error.detail || 'Upload failed');
         return;
       }
-      
+
       const uploadResult = await uploadResponse.json();
-      console.log('File uploaded successfully:', uploadResult);
-      
-      // Update file entry with success
-      setAttachedFiles(prev => prev.map(f => 
-        f.id === fileId ? { 
-          ...f, 
-          uploading: false, 
+      setAttachedFiles(prev => prev.map(f =>
+        f.id === fileId ? {
+          ...f,
+          uploading: false,
           file_id: uploadResult.file_id,
           description: uploadResult.description
         } : f
       ));
     } catch (error) {
       console.error('Error uploading file:', error);
-      setAttachedFiles(prev => prev.map(f => 
-        f.id === fileId ? { ...f, uploading: false, error: error.message } : f
-      ));
+      fail(error.message);
     }
   };
 
   const handleFileChange = (event) => {
-    const files = Array.from(event.target.files);
-    files.forEach(file => {
-      console.log('File selected via button:', file.name, 'type:', file.type, 'size:', file.size);
-      uploadFile(file);
-    });
+    Array.from(event.target.files).forEach(uploadFile);
     // Clear input so same file can be selected again
     event.target.value = '';
   };
@@ -204,11 +443,7 @@ function App({ onThemeChange }) {
   const handleDrop = (event) => {
     event.preventDefault();
     setIsDragging(false);
-    const files = Array.from(event.dataTransfer.files);
-    files.forEach(file => {
-      console.log('File dropped:', file.name, 'type:', file.type, 'size:', file.size);
-      uploadFile(file);
-    });
+    Array.from(event.dataTransfer.files).forEach(uploadFile);
   };
 
   const handleDragOver = (event) => {
@@ -218,11 +453,20 @@ function App({ onThemeChange }) {
 
   const handleDragLeave = (event) => {
     event.preventDefault();
+    // Ignore leave events fired when moving between children of the composer.
+    if (event.currentTarget.contains(event.relatedTarget)) return;
     setIsDragging(false);
   };
 
   const removeAttachment = (fileId) => {
-    setAttachedFiles(prev => prev.filter(f => f.id !== fileId));
+    const remaining = attachedFiles.filter(f => f.id !== fileId);
+    setAttachedFiles(remaining);
+    // Removing the last attachment of a file-first draft abandons it: delete the empty chat.
+    const draft = draftChatIdRef.current;
+    if (draft && remaining.length === 0 && currentChatIdRef.current === draft) {
+      resetChatState();
+      navigate('/chat', { replace: true });
+    }
   };
 
   const fetchUserChats = useCallback(async (userId) => {
@@ -238,7 +482,6 @@ function App({ onThemeChange }) {
       // Filter out any archived chats on client side as extra safety
       const activeChats = (data.chats || []).filter(chat => !chat.archived);
       setUserChats(activeChats);
-      console.log('Fetched active chats:', activeChats.length);
     } catch (error) {
       console.error("Error fetching user chats:", error);
     }
@@ -257,56 +500,30 @@ function App({ onThemeChange }) {
       // Filter to only get archived chats
       const archived = (data.chats || []).filter(chat => chat.archived);
       setArchivedChats(archived);
-      console.log('Fetched archived chats:', archived.length);
     } catch (error) {
       console.error("Error fetching archived chats:", error);
     }
   }, []);
 
-  const handleNewChat = async () => {
-    console.log('Creating new chat - generating chat_id');
-    
-    // Generate a new chat_id on the client side
-    const newChatId = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-      const r = Math.random() * 16 | 0;
-      const v = c === 'x' ? r : (r & 0x3 | 0x8);
-      return v.toString(16);
-    });
-    
-    console.log('Generated new chat_id:', newChatId);
-    
-    // Clear current chat state
-    setChatMessages([]);
-    setChatReady(false); // Mark chat as NOT ready until server confirms
-    setMessageQueue([]); // Clear message queue for new chat
-    setEstimatedTokens(0); // Reset estimated tokens for new chat
-    
-    // Set the new chat ID immediately (optimistic)
-    setCurrentChatId(newChatId);
-    
-    // Navigate to the new chat URL immediately (optimistic)
-    navigate(`/chat/${newChatId}`);
-    
-    // Close mobile drawer after creating new chat
+  /**
+   * "New chat": cancel a start that is still waiting for the server (its text goes back to the
+   * composer), reset local state and show the empty state at /chat. Always works.
+   * Nothing is sent to the server; the chat is created when the first message is sent.
+   */
+  const handleNewChat = useCallback(({ skipNavigate = false } = {}) => {
+    const info = cancelPendingStart();
+    resetChatState();
+    restoreComposer(info);
+    setComposerNotice(null);
+    if (!skipNavigate) navigate('/chat');
     if (isMobile) {
       setMobileLeftDrawerOpen(false);
     }
-    
-    // Send start_chat message to server
-    if (socket.current && socket.current.readyState === WebSocket.OPEN && toolsReady) {
-      const startChatMessage = {
-        type: 'start_chat',
-        data: {
-          chat_id: newChatId,
-          chat_name: `Chat ${newChatId.substring(0, 8)}`
-        },
-      };
-      console.log('Sending start_chat message:', startChatMessage);
-      socket.current.send(JSON.stringify(startChatMessage));
-    }
-  };
+    setTimeout(() => inputRef.current && inputRef.current.focus(), 0);
+  }, [navigate, isMobile, cancelPendingStart, resetChatState, restoreComposer]);
 
   const loadChatHistory = async (chatId) => {
+    let loaded = false;
     try {
       setIsLoadingChat(true);
       
@@ -319,151 +536,19 @@ function App({ onThemeChange }) {
       });
       clearTimeout(timeout);
       
+      if (currentChatIdRef.current !== chatId) return; // user moved on while this was loading
       if (response.ok) {
         const data = await response.json();
-        console.log('Loaded chat history:', data);
+        if (currentChatIdRef.current !== chatId) return;
         
         // Transform backend messages to UI format
         // Use startTransition to prevent blocking the UI when loading many messages
-        const messageCount = data.messages.length;
+        loaded = true;
         startTransition(() => {
-          const loadedMessages = [];
-          
-          // First pass: collect all messages
-          const tempMessages = [];
-          data.messages.forEach(msg => {
-            const message_type = msg.message_type || 'message';
-            // Identity / system scaffolding should not appear in the chat transcript.
-            if (msg.internal || message_type === 'internal') {
-              return;
-            }
-            
-            // Handle different message types
-            if (message_type === 'tool_use') {
-              // Format tool use text consistently
-              const toolUseText = msg.tool_name && msg.tool_args 
-                ? `${msg.tool_name}(${JSON.stringify(msg.tool_args)})`
-                : msg.text;
-              // Add to temp messages with special role
-              tempMessages.push({
-                role: 'tool_use',
-                text: toolUseText,
-                toolData: { name: msg.tool_name || 'unknown', args: msg.tool_args || {} },
-                toolName: msg.tool_name || 'unknown',
-                args: msg.tool_args || {}
-              });
-            } else if (message_type === 'tool_result') {
-              // Add to temp messages with special role
-              // Extract structured data if available (from new format)
-              const resultData = typeof msg.text === 'string' ? (() => {
-                try {
-                  const parsed = JSON.parse(msg.text);
-                  return parsed;
-                } catch {
-                  return null;
-                }
-              })() : msg.text;
-              
-              tempMessages.push({
-                role: 'tool_result',
-                text: msg.text || '',
-                toolData: { 
-                  result: msg.text || '', 
-                  name: msg.tool_name || 'unknown', 
-                  status: msg.status,
-                  result_content: msg.result_content || (resultData && (resultData.result || resultData.content || resultData)),
-                  messages: msg.messages || (resultData && (resultData.messages || (resultData.message ? [resultData.message] : null)))
-                },
-                toolName: msg.tool_name || 'unknown',
-                status: msg.status,
-                result_content: msg.result_content,
-                messages: msg.messages
-              });
-            } else if (message_type === 'thought') {
-              // Skip thought bubbles in history reload (noisy / often echo the user turn).
-              return;
-            } else {
-              // Regular messages (user or model). Normalize model → bot for UI.
-              const role = msg.role === 'model' ? 'bot' : msg.role;
-              tempMessages.push({
-                role,
-                text: msg.text,
-                attachments: msg.attachments || null
-              });
-            }
-          });
-
-          // Drop duplicate user/bot messages from dual-persist bugs (not only consecutive).
-          const seen = new Set();
-          const deduped = [];
-          for (const msg of tempMessages) {
-            const isTranscript = msg.role === 'user' || msg.role === 'bot' || msg.role === 'model';
-            if (isTranscript) {
-              const key = `${msg.role}|${msg.text}`;
-              if (seen.has(key)) {
-                continue;
-              }
-              seen.add(key);
-            }
-            deduped.push(msg);
-          }
-          tempMessages.length = 0;
-          tempMessages.push(...deduped);
-          
-          // Second pass: pair tool_use and tool_result messages
-          const pairedMessages = [];
-          const toolUseMap = new Map(); // Map tool name to tool_use message index
-          
-          tempMessages.forEach((msg, index) => {
-            if (msg.role === 'tool_use') {
-              // Store tool_use for potential pairing
-              if (msg.toolName) {
-                toolUseMap.set(msg.toolName, pairedMessages.length);
-              }
-              pairedMessages.push(msg);
-            } else if (msg.role === 'tool_result') {
-              // Try to find matching tool_use
-              if (msg.toolName) {
-                const toolUseIndex = toolUseMap.get(msg.toolName);
-                if (toolUseIndex !== undefined && toolUseIndex !== null && pairedMessages[toolUseIndex]) {
-                  // Replace the tool_use message with unified tool message
-                  const toolUseMsg = pairedMessages[toolUseIndex];
-                  if (toolUseMsg && toolUseMsg.role === 'tool_use') {
-                    pairedMessages[toolUseIndex] = {
-                      role: 'tool',
-                      toolName: msg.toolName || toolUseMsg.toolName,
-                      args: (toolUseMsg.toolData && toolUseMsg.toolData.args) || toolUseMsg.args || {},
-                      result: msg.text || '',
-                      status: (msg.toolData && msg.toolData.status) || msg.status || 'success',
-                      toolData: {
-                        use: toolUseMsg.toolData || { name: toolUseMsg.toolName, args: toolUseMsg.args },
-                        result: {
-                          ...(msg.toolData || { result: msg.text, name: msg.toolName }),
-                          result_content: (msg.toolData && msg.toolData.result_content) || msg.result_content,
-                          content_type: (msg.toolData && msg.toolData.content_type) || msg.content_type,
-                          messages: (msg.toolData && msg.toolData.messages) || msg.messages
-                        }
-                      }
-                    };
-                    toolUseMap.delete(msg.toolName); // Remove from map
-                    // Don't add separate tool_result message
-                    return; // Skip adding this message
-                  }
-                }
-              }
-              // No matching tool_use found, add as separate tool_result
-              pairedMessages.push(msg);
-            } else {
-              // Regular message, add as-is
-              pairedMessages.push(msg);
-            }
-          });
-          
-          setChatMessages(pairedMessages);
-          console.log(`Loaded ${loadedMessages.length} messages`);
+          setChatMessages(buildMessagesFromHistory(data.messages));
+          setIsLoadingChat(false); // same commit as the messages, so aria-busy covers the swap
         });
       } else {
-        console.log('No history found for chat, starting fresh');
         setChatMessages([]);
       }
     } catch (error) {
@@ -478,44 +563,57 @@ function App({ onThemeChange }) {
       }
       setChatMessages([]);
     } finally {
-      setIsLoadingChat(false);
+      // On success the transition above clears the flag together with the messages.
+      if (currentChatIdRef.current === chatId && !loaded) setIsLoadingChat(false);
     }
   };
 
   const handleSwitchChat = async (chatId) => {
     // Don't switch if already on this chat
     if (currentChatId === chatId) {
-      console.log('Already on this chat');
       return;
     }
-    
-    console.log('Switching to chat:', chatId);
+
+    // Leaving a chat whose start is still pending cancels it (text back in the composer);
+    // leaving an empty file-first draft deletes it.
+    const info = cancelPendingStart();
+    if (draftChatIdRef.current && draftChatIdRef.current !== chatId) discardDraft(draftChatIdRef.current);
+    restoreComposer(info);
+    setComposerNotice(null);
+    clearStartTimer();
+
+    currentChatIdRef.current = chatId;
+    expectedUrlChatRef.current = chatId;
+    pendingStartRef.current = null;
+    pendingModelRef.current = null;
+    messageQueueRef.current = [];
     setCurrentChatId(chatId);
-    setChatReady(false); // Mark chat as NOT ready until server confirms
-    setMessageQueue([]); // Clear message queue when switching chats
+    setLocalChatName('');
+    setStartPending(false);
+    setIsTyping(false);
+    setChatReadyState(false); // Mark chat as NOT ready until server confirms
     setEstimatedTokens(0); // Reset estimated tokens (will be set by history estimate)
-    
+    setTokenUsage(EMPTY_USAGE);
+    setAttachedFiles([]);
+    setRenamingChatId(null);
+
     // Navigate to the chat URL
     navigate(`/chat/${chatId}`);
-    
+
     // Load chat history for existing chat
     await loadChatHistory(chatId);
-    
+
     // Close mobile drawer after switching chat
     if (isMobile) {
       setMobileLeftDrawerOpen(false);
     }
-    
+
     // Send switch_chat message to server
     if (socket.current && socket.current.readyState === WebSocket.OPEN && toolsReady) {
-      const switchChatMessage = {
+      socket.current.send(JSON.stringify({
         type: 'switch_chat',
-        data: {
-          chat_id: chatId
-        },
-      };
-      console.log('Sending switch_chat message:', switchChatMessage);
-      socket.current.send(JSON.stringify(switchChatMessage));
+        data: { chat_id: chatId },
+      }));
     }
   };
 
@@ -549,38 +647,50 @@ function App({ onThemeChange }) {
     }
   };
 
+  const forgetLocalChat = (chatId) =>
+    setLocalChats((prev) => {
+      if (!prev[chatId]) return prev;
+      const next = { ...prev };
+      delete next[chatId];
+      return next;
+    });
+
   const handleDeleteChat = async (chatId) => {
     const userId = getUserId();
-    
-    if (!window.confirm('Are you sure you want to delete this chat? This action cannot be undone.')) {
-      return;
-    }
-    
+
     try {
       const response = await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}`), {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      
+
       if (response.ok) {
+        forgetLocalChat(chatId);
         // Refresh both lists from server
         await fetchUserChats(userId);
         if (showArchivedChats) {
           await fetchArchivedChats(userId);
         }
-        
-        // If we deleted the current chat, start a new one
+
+        // If we deleted the current chat, go back to the empty new-chat state (nothing is created)
         if (currentChatId === chatId) {
           handleNewChat();
         }
-        
-        console.log('Chat deleted successfully');
       } else {
         console.error('Failed to delete chat');
       }
     } catch (error) {
       console.error('Error deleting chat:', error);
     }
+  };
+
+  const confirmDeleteChat = async () => {
+    const chatId = deleteTarget;
+    if (!chatId) return;
+    setDeleting(true);
+    await handleDeleteChat(chatId);
+    setDeleting(false);
+    setDeleteTarget(null);
   };
 
   const handleArchiveChat = async (chatId) => {
@@ -593,18 +703,18 @@ function App({ onThemeChange }) {
       });
       
       if (response.ok) {
+        forgetLocalChat(chatId);
         // Refresh both lists from server to ensure consistency
         await fetchUserChats(userId);
         if (showArchivedChats) {
           await fetchArchivedChats(userId);
         }
         
-        // If we archived the current chat, start a new one
+        // If we archived the current chat, go back to the empty new-chat state
         if (currentChatId === chatId) {
           handleNewChat();
         }
         
-        console.log('Chat archived successfully');
       } else {
         console.error('Failed to archive chat');
       }
@@ -627,7 +737,6 @@ function App({ onThemeChange }) {
         await fetchUserChats(userId);
         await fetchArchivedChats(userId);
         
-        console.log('Chat unarchived successfully');
       } else {
         console.error('Failed to unarchive chat');
       }
@@ -635,24 +744,6 @@ function App({ onThemeChange }) {
       console.error('Error unarchiving chat:', error);
     }
   };
-
-  const [isTyping, setIsTyping] = useState(false);
-  const [autocompleteType, setAutocompleteType] = useState(null);
-  const [autocompleteItems, setAutocompleteItems] = useState([]);
-  const [autocompleteSelectedIndex, setAutocompleteSelectedIndex] = useState(0);
-  const [autocompletePosition, setAutocompletePosition] = useState(null);
-  
-  // Refs
-  const socket = useRef(null);
-  const toolsReadyRef = useRef(false);
-  const currentChatIdRef = useRef(null);
-  const pendingMessageRef = useRef(null);
-  const [connectionStatus, setConnectionStatus] = useState('Connecting...');
-  const [reconnectionAttempts, setReconnectionAttempts] = useState(0);
-  const [reconnectionError, setReconnectionError] = useState(null);
-  const chatScrollRef = useRef(null);
-  const inputRef = useRef(null);
-  const autocompleteDebounceRef = useRef(null);
 
   // True while on any /chat route — used so chat-id URL changes do not reconnect WS.
   const isOnChatRoute = location.pathname.startsWith('/chat');
@@ -665,8 +756,57 @@ function App({ onThemeChange }) {
     currentChatIdRef.current = currentChatId;
   }, [currentChatId]);
   useEffect(() => {
-    pendingMessageRef.current = pendingMessage;
-  }, [pendingMessage]);
+    userIdRef.current = (user && user.id) || null;
+  }, [user]);
+  useEffect(() => {
+    failStartRef.current = failPendingStart;
+  }, [failPendingStart]);
+
+  // Unmount: drop timers; an empty file-first draft is deleted.
+  useEffect(
+    () => () => {
+      clearStartTimer();
+      listRefreshTimersRef.current.forEach(clearTimeout);
+      listRefreshTimersRef.current = [];
+      if (draftChatIdRef.current) discardDraft(draftChatIdRef.current);
+    },
+    [clearStartTimer, discardDraft]
+  );
+
+  // After a reload: delete a file-first draft left over from the previous page load if it is still empty.
+  useEffect(() => {
+    const userId = user && user.id;
+    if (!userId || draftSweepDoneRef.current) return;
+    draftSweepDoneRef.current = true;
+    let stored = null;
+    try {
+      stored = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    } catch (e) {
+      return;
+    }
+    if (!stored || stored === draftChatIdRef.current) return;
+    const forget = () => {
+      try {
+        if (sessionStorage.getItem(DRAFT_STORAGE_KEY) === stored) sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch (e) {
+        // ignore
+      }
+    };
+    if (urlChatId === stored) navigate('/chat', { replace: true });
+    (async () => {
+      try {
+        const response = await fetch(apiUrl(`/api/chats/${stored}/messages`), { headers: getAuthHeaders() });
+        if (response.ok) {
+          const data = await response.json();
+          const visible = (data.messages || []).filter((m) => !(m.internal || m.message_type === 'internal'));
+          if (visible.length === 0) await deleteChat(userId, stored);
+        }
+        forget();
+      } catch (error) {
+        console.warn('Could not check the leftover draft chat:', error);
+      }
+    })();
+  }, [user]); // eslint-disable-line react-hooks/exhaustive-deps -- runs once per page load
 
   // Scroll chat to bottom - optimized with debouncing to avoid blocking UI
   const scrollToBottom = useCallback(() => {
@@ -688,41 +828,24 @@ function App({ onThemeChange }) {
     return () => clearTimeout(scrollTimer);
   }, [chatMessages.length, scrollToBottom]); // Only re-run when message count changes
 
-  // Get user ID from authenticated user
-  const getUserId = () => {
-    if (user && user.id) {
-      return user.id;
-    }
-    // Fallback (should not happen if auth is working)
-    console.warn('No authenticated user, cannot get user ID');
-    return null;
-  };
-
   // Fetch resources and prompts early (not just on chat route)
   useEffect(() => {
-    console.log('useEffect running for resources/prompts fetch');
     const fetchResourcesAndPrompts = async () => {
       try {
-        console.log('Fetching resources and prompts...');
         const resourcesResponse = await fetch(apiUrl('/api/resources'));
-        console.log('Resources response status:', resourcesResponse.status);
-        console.log('Resources content-type:', resourcesResponse.headers.get('content-type'));
         if (!resourcesResponse.ok) {
           console.error('Resources API failed:', resourcesResponse.status);
           return;
         }
         const resourcesData = await resourcesResponse.json();
-        console.log('Resources fetched:', resourcesData);
         setResources(resourcesData);
 
         const promptsResponse = await fetch(apiUrl('/api/prompts'));
-        console.log('Prompts response status:', promptsResponse.status);
         if (!promptsResponse.ok) {
           console.error('Prompts API failed:', promptsResponse.status);
           return;
         }
         const promptsData = await promptsResponse.json();
-        console.log('Prompts fetched:', promptsData);
         setPrompts(promptsData);
       } catch (error) {
         console.error('Error fetching resources/prompts:', error);
@@ -738,7 +861,6 @@ function App({ onThemeChange }) {
     // not the full pathname — otherwise every new/switched chat_id reconnects WS,
     // races start_chat with switch_chat, and surfaces "memory not set".
     if (!isOnChatRoute) {
-      console.log('Not on chat route, skipping WebSocket connection');
       return;
     }
 
@@ -756,15 +878,17 @@ function App({ onThemeChange }) {
     // Connect when entering chat route (direct to API host — no CRA proxy)
     const wsUrl = getChatWsUrl(latestToken);
     
-    console.log('Connecting to WebSocket for chat route:', wsUrl);
     socket.current = new ReconnectingWebSocket(wsUrl, null, {reconnectInterval: 3000});
     let authRefreshInFlight = false;
 
     socket.current.onopen = () => {
-      console.log('WebSocket connected');
       setConnectionStatus('Connected');
       setReconnectionAttempts(0);
       setReconnectionError(null);
+      // A start_chat that was not acknowledged on the previous connection is sent again.
+      if (pendingStartRef.current) {
+        pendingStartRef.current.sent = false;
+      }
 
       // Send connect with the freshest token (may have been refreshed since socket creation)
       const connectToken = getLatestToken();
@@ -774,21 +898,23 @@ function App({ onThemeChange }) {
           token: connectToken, // JWT token for authentication
         },
       };
-      console.log('Sending connect message with token');
       socket.current.send(JSON.stringify(connectMessage));
       
       // If we have a current chat ID when reconnecting, re-establish after tools are ready.
       // Use refs — the onopen closure would otherwise freeze stale toolsReady=false.
       const activeChatId = currentChatIdRef.current;
       if (activeChatId) {
-        console.log('Reconnected with active chat, will re-establish chat:', activeChatId);
         const recheckInterval = setInterval(() => {
           if (toolsReadyRef.current && socket.current?.readyState === WebSocket.OPEN) {
             clearInterval(recheckInterval);
             const chatId = currentChatIdRef.current;
             if (!chatId) return;
-            console.log('Tools ready after reconnect, re-establishing chat:', chatId);
-            setChatReady(false);
+            setChatReadyState(false);
+            if (pendingStartRef.current && pendingStartRef.current.chatId === chatId) {
+              // Chat does not exist on the server yet: create it instead of switching to it.
+              trySendPendingStart();
+              return;
+            }
             socket.current.send(JSON.stringify({
               type: 'switch_chat',
               data: { chat_id: chatId },
@@ -800,18 +926,15 @@ function App({ onThemeChange }) {
     };
 
     socket.current.onclose = () => {
-      console.log('WebSocket disconnected');
       setConnectionStatus('Disconnected');
     };
 
     socket.current.onconnecting = () => {
-      console.log('WebSocket connecting');
       setConnectionStatus('Connecting...');
     };
 
     socket.current.onmessage = (event) => {
       const data = JSON.parse(event.data);
-      console.log("Received message:", data);
       
       // Validate message metadata for chat-specific messages
       const messageChatId = data.chat_id;
@@ -820,7 +943,11 @@ function App({ onThemeChange }) {
       // Use ref — onmessage closes over the chat id from socket connect time, so after
       // New Chat the stale id would drop replies and leave "Sparky is thinking..." stuck.
       const activeChatId = currentChatIdRef.current;
-      if (messageChatId && activeChatId && messageChatId !== activeChatId && !isGlobalMessage) {
+      // With no active chat (new-chat state) replies for a chat we left are dropped too.
+      // An error for a refused/failed start_chat must reach the handler whatever chat id it carries.
+      const startErrorPending =
+        data.type === 'error' && pendingStartRef.current && pendingStartRef.current.everSent;
+      if (messageChatId && messageChatId !== activeChatId && !isGlobalMessage && !startErrorPending) {
         console.warn(`Ignoring message for chat ${messageChatId}, current chat is ${activeChatId}`);
         return;
       }
@@ -832,7 +959,6 @@ function App({ onThemeChange }) {
         
         case 'tool_loading_progress':
           // Update tool loading progress
-          console.log('Tool loading progress:', data.data);
           setToolsLoading(prev => {
             const existing = prev.find(t => t.tool_name === data.data.tool_name);
             if (existing) {
@@ -849,7 +975,6 @@ function App({ onThemeChange }) {
         
         case 'ready':
           // Tools are ready, hide splash screen
-          console.log('Tools ready, session ready for chats');
           setToolsReady(true);
           toolsReadyRef.current = true;
           setTotalTools(data.data.tools_loaded);
@@ -857,18 +982,15 @@ function App({ onThemeChange }) {
           // Refetch resources and prompts now that tools are loaded
           const refetchResourcesAndPrompts = async () => {
             try {
-              console.log('Refetching resources and prompts after tools loaded...');
               const resourcesResponse = await fetch(apiUrl('/api/resources'));
               if (resourcesResponse.ok) {
                 const resourcesData = await resourcesResponse.json();
-                console.log('Resources refetched:', resourcesData.length, 'items');
                 setResources(resourcesData);
               }
 
               const promptsResponse = await fetch(apiUrl('/api/prompts'));
               if (promptsResponse.ok) {
                 const promptsData = await promptsResponse.json();
-                console.log('Prompts refetched:', promptsData.length, 'items');
                 setPrompts(promptsData);
               }
             } catch (error) {
@@ -879,62 +1001,103 @@ function App({ onThemeChange }) {
 
           // Reconnect re-bind is handled by the onopen interval (avoids dual switch_chat).
           
-          // If there's a pending message, create a chat and send it
-          if (pendingMessageRef.current && !currentChatIdRef.current) {
-            console.log('Tools ready, creating chat for pending message');
-            handleNewChat();
-          }
+          // A chat created before the connection was usable (first message sent while connecting).
+          trySendPendingStart();
           break;
         
-        case 'chat_ready':
+        case 'chat_ready': {
           // Chat is ready for messages
-          console.log('Chat ready:', data.data.chat_id);
-          setChatReady(true); // Mark chat as ready - messages can now be sent
+          const readyChatId = data.data.chat_id;
+          // A chat whose start we gave up on was still created by the server: remove the empty chat.
+          if (readyChatId && abandonedStartsRef.current.has(readyChatId)) {
+            abandonedStartsRef.current.delete(readyChatId);
+            const abandonedUserId = getUserId();
+            if (abandonedUserId) deleteChat(abandonedUserId, readyChatId).catch(() => {});
+            break;
+          }
+          // Only act on the chat we are in (or are starting). A late chat_ready for a chat we have
+          // left, or one that arrives when there is no current chat, is ignored.
+          if (!readyChatId || readyChatId !== currentChatIdRef.current) {
+            break;
+          }
+          if (pendingStartRef.current && pendingStartRef.current.chatId === readyChatId) {
+            clearStartTimer();
+            pendingStartRef.current = null;
+            setStartPending(false);
+          }
+          setChatReadyState(true); // Mark chat as ready - messages can now be sent
           setIsLoadingChat(false); // Clear loading state
           if (data.data.model) {
             setCurrentModel(data.data.model);
             setUserChats((prev) =>
               prev.map((chat) =>
-                chat.chat_id === data.data.chat_id
+                chat.chat_id === readyChatId
                   ? { ...chat, model: data.data.model }
                   : chat
               )
             );
           }
-          
+
           // Refresh chat list to show the new/updated chat
           const userId = getUserId();
           setTimeout(() => fetchUserChats(userId), 1000);
-          
-          // Use ref so duplicate chat_ready (start_chat + switch_chat race) cannot
-          // resend the same pending message after setPendingMessage(null).
-          const pending = pendingMessageRef.current;
-          if (pending) {
-            pendingMessageRef.current = null;
-            setPendingMessage(null);
-            console.log('Sending pending message:', pending);
-            setChatMessages(prev => [...prev, { role: 'user', text: pending }]);
-            socket.current.send(JSON.stringify({ type: 'message', data: { text: pending } }));
-            setIsTyping(true);
-          }
-          
-          // Process any queued messages
-          if (messageQueue.length > 0) {
-            console.log('Processing queued messages:', messageQueue.length);
-            messageQueue.forEach((queuedMsg) => {
-              console.log('Sending queued message:', queuedMsg.text.substring(0, 50));
-              setChatMessages(prev => [...prev, { role: 'user', text: queuedMsg.text, attachments: queuedMsg.attachments }]);
+
+          // Uploads waiting for a freshly created chat can proceed.
+          readyWaitersRef.current.filter((w) => w.chatId === readyChatId).forEach((w) => w.resolve(true));
+          readyWaitersRef.current = readyWaitersRef.current.filter((w) => w.chatId !== readyChatId);
+
+          // Apply the model picked before the chat existed, then flush queued messages.
+          // The queue is a ref and entries are removed before sending, so a duplicate chat_ready
+          // (start_chat + switch_chat race) can never send a message twice.
+          (async () => {
+            const pm = pendingModelRef.current;
+            if (pm && pm.chatId === readyChatId) {
+              if (!pm.promise) {
+                pm.promise = (async () => {
+                  try {
+                    await updateChatModel(getUserId(), readyChatId, pm.model);
+                    setCurrentModel(pm.model);
+                    setUserChats((prev) =>
+                      prev.map((chat) => (chat.chat_id === readyChatId ? { ...chat, model: pm.model } : chat))
+                    );
+                  } catch (error) {
+                    console.error('Failed to apply selected model:', error);
+                    setChatMessages((prev) => [
+                      ...prev,
+                      { role: 'status', text: 'Could not switch to the selected model. Using the default.' },
+                    ]);
+                  }
+                })();
+              }
+              await pm.promise;
+              if (pendingModelRef.current === pm) pendingModelRef.current = null;
+            }
+            if (currentChatIdRef.current !== readyChatId) return;
+            const queued = messageQueueRef.current.filter((q) => q.chatId === readyChatId);
+            if (queued.length === 0) return;
+            messageQueueRef.current = messageQueueRef.current.filter((q) => q.chatId !== readyChatId);
+            queued.forEach((queuedMsg) => {
               socket.current.send(JSON.stringify({ type: 'message', data: queuedMsg.data }));
             });
-            setMessageQueue([]); // Clear the queue
             setIsTyping(true);
-          }
+          })();
           break;
-          
+        }
+
         case 'message':
           setIsTyping(false); // Stop typing on actual message
           {
             const replyText = (data.data && data.data.text) || '';
+            // The server titles a new chat after the first reply, asynchronously: refresh the list
+            // shortly after, and once more in case the rename lands later.
+            if (namePendingRef.current && namePendingRef.current === currentChatIdRef.current) {
+              namePendingRef.current = null;
+              const refreshUserId = getUserId();
+              listRefreshTimersRef.current.push(
+                setTimeout(() => fetchUserChats(refreshUserId), 800),
+                setTimeout(() => fetchUserChats(refreshUserId), 5800)
+              );
+            }
             // Empty model replies still clear thinking; show a visible placeholder.
             setChatMessages(prev => [...prev, {
               role: 'bot',
@@ -947,7 +1110,6 @@ function App({ onThemeChange }) {
             // Use startTransition to prevent blocking the UI for long messages
             startTransition(() => {
               const textForSpeech = stripMarkdown(replyText);
-              console.log('Preparing text for speech:', textForSpeech.substring(0, 100));
               setLastBotMessage(textForSpeech);
             });
           
@@ -1023,7 +1185,6 @@ function App({ onThemeChange }) {
               toolData: data.data 
             });
             return newMessages;
-            return newMessages;
           });
           setToolResults(prev => [...prev, data.data]);
           break;
@@ -1072,6 +1233,13 @@ function App({ onThemeChange }) {
               })();
               break;
             }
+            // The server answered a start_chat with an error instead of chat_ready: that start failed.
+            const failedPending = pendingStartRef.current;
+            if (failedPending && failedPending.everSent) {
+              failStartRef.current(errMsg || START_ERROR_FALLBACK, { maybeCreated: false });
+              playSound('error');
+              break;
+            }
           }
           setChatMessages(prev => [...prev, { role: 'error', text: data.data.message }]);
           playSound('error');
@@ -1079,7 +1247,6 @@ function App({ onThemeChange }) {
         
         case 'token_usage':
           // Update token usage display
-          console.log('Received token usage:', data.data);
           setTokenUsage({
             input_tokens: data.data.input_tokens || 0,
             output_tokens: data.data.output_tokens || 0,
@@ -1090,7 +1257,6 @@ function App({ onThemeChange }) {
         
         case 'token_estimate':
           // Accumulate estimated tokens
-          console.log('Received token estimate:', data.data);
           const { estimated_tokens, source } = data.data;
           
           if (source === 'history') {
@@ -1103,7 +1269,6 @@ function App({ onThemeChange }) {
           break;
           
         default:
-          console.log("Unknown message type:", data.type);
           setChatMessages(prev => [...prev, { role: 'status', text: `Unknown: ${JSON.stringify(data)}` }]);
           break;
       }
@@ -1123,13 +1288,13 @@ function App({ onThemeChange }) {
         socket.current.close();
       }
     };
-  }, [isOnChatRoute, token, refreshAccessToken, logout]); // Reconnect on chat-route enter/leave or auth change
+  }, [isOnChatRoute, token, refreshAccessToken, logout]); // eslint-disable-line react-hooks/exhaustive-deps -- Reconnect on chat-route enter/leave or auth change
 
   // Fetch chats on mount
   useEffect(() => {
     const userId = getUserId();
     fetchUserChats(userId);
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load available LLM models for the chat header picker
   useEffect(() => {
@@ -1167,9 +1332,25 @@ function App({ onThemeChange }) {
     }
   }, [currentChatId, userChats, defaultModel]);
 
-  const handleModelChange = useCallback(async (event) => {
-    const nextModel = event.target.value;
-    if (!currentChatId || !nextModel || nextModel === currentModel) {
+  const handleModelSelect = useCallback(async (nextModel) => {
+    if (!nextModel) {
+      return;
+    }
+    const chatId = currentChatIdRef.current;
+    // New-chat state: remember the pick; it is applied right after the chat is created.
+    if (!chatId) {
+      const value = nextModel === defaultModel ? null : nextModel;
+      draftModelRef.current = value;
+      setDraftModel(value);
+      return;
+    }
+    if (nextModel === currentModel) {
+      return;
+    }
+    // Chat created but start_chat not acknowledged yet: apply after chat_ready.
+    if (pendingStartRef.current && pendingStartRef.current.chatId === chatId) {
+      pendingModelRef.current = { chatId, model: nextModel, promise: null };
+      setCurrentModel(nextModel);
       return;
     }
     const previous = currentModel;
@@ -1177,10 +1358,10 @@ function App({ onThemeChange }) {
     setModelUpdating(true);
     try {
       const userId = getUserId();
-      await updateChatModel(userId, currentChatId, nextModel);
+      await updateChatModel(userId, chatId, nextModel);
       setUserChats((prev) =>
         prev.map((chat) =>
-          chat.chat_id === currentChatId ? { ...chat, model: nextModel } : chat
+          chat.chat_id === chatId ? { ...chat, model: nextModel } : chat
         )
       );
       playSound?.('success');
@@ -1188,34 +1369,27 @@ function App({ onThemeChange }) {
       console.error('Failed to update chat model:', error);
       setCurrentModel(previous);
       playSound?.('error');
-      alert(error.message || 'Failed to switch model');
+      setChatMessages((prev) => [...prev, { role: 'error', text: error.message || 'Failed to switch model' }]);
     } finally {
       setModelUpdating(false);
     }
-  }, [currentChatId, currentModel, playSound]);
-  
-  // Handle URL changes - load chat from URL if different from current.
-  // Include currentChatId so handleNewChat's optimistic set+navigate does not
-  // also fire switch_chat for the same id mid-start_chat.
+  }, [currentModel, defaultModel, playSound]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Handle URL changes: load the chat in the URL, or reset to the new-chat state on /chat.
+  // expectedUrlChatRef marks ids we navigated to ourselves (startChat / handleSwitchChat)
+  // so the state change and the URL change landing in different renders cannot clash.
   useEffect(() => {
-    if (urlChatId && urlChatId !== currentChatId && toolsReady) {
-      console.log('URL chat ID changed, loading chat:', urlChatId);
-      handleSwitchChat(urlChatId);
+    if (urlChatId) {
+      if (expectedUrlChatRef.current === urlChatId) {
+        expectedUrlChatRef.current = null;
+      }
+      if (urlChatId !== currentChatId && toolsReady) {
+        handleSwitchChat(urlChatId);
+      }
+    } else if (isOnChatRoute && currentChatId && expectedUrlChatRef.current !== currentChatId) {
+      handleNewChat({ skipNavigate: true });
     }
   }, [urlChatId, currentChatId, toolsReady]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Refresh chats after sending a message (to get auto-named chats)
-  // Only trigger on first few messages to avoid constant refetching
-  useEffect(() => {
-    if (chatMessages.length > 0 && chatMessages.length <= 5 && currentChatId) {
-      const userId = getUserId();
-      // Debounce the fetch to avoid too many requests
-      const timer = setTimeout(() => {
-        fetchUserChats(userId);
-      }, 3000); // Increased delay
-      return () => clearTimeout(timer);
-    }
-  }, [chatMessages.length, currentChatId, fetchUserChats]);
 
   // Autocomplete logic - memoized to prevent re-creation
   const updateAutocomplete = useCallback((text, cursorPos) => {
@@ -1228,7 +1402,6 @@ function App({ onThemeChange }) {
     
     if (text.startsWith('/')) {
       const query = text.substring(1).toLowerCase();
-      console.log('Prompt autocomplete - query:', query, 'prompts available:', prompts?.length || 0);
       const filtered = (prompts || []).filter(p => 
         p && p.name && (
           p.name.toLowerCase().includes(query) || 
@@ -1266,33 +1439,15 @@ function App({ onThemeChange }) {
     const cursor = event.target.selectionStart || 0;
     setInputValue(value);
     setCursorPosition(cursor);
-    
+
     // Debounce autocomplete to reduce lag
     if (autocompleteDebounceRef.current) {
       clearTimeout(autocompleteDebounceRef.current);
     }
-    
+
     autocompleteDebounceRef.current = setTimeout(() => {
       try {
         updateAutocomplete(value, cursor);
-        
-        if (inputRef.current) {
-          const rect = inputRef.current.getBoundingClientRect();
-          const spaceBelow = window.innerHeight - rect.bottom;
-          const spaceAbove = rect.top;
-          
-          if (spaceBelow < 320 && spaceAbove > spaceBelow) {
-            setAutocompletePosition({ 
-              bottom: window.innerHeight - rect.top + 8,
-              showAbove: true 
-            });
-          } else {
-            setAutocompletePosition({ 
-              bottom: null,
-              showAbove: false 
-            });
-          }
-        }
       } catch (error) {
         console.error('Error updating autocomplete:', error);
       }
@@ -1319,160 +1474,129 @@ function App({ onThemeChange }) {
     }
   };
 
-  const sendMessage = useCallback(async () => {
-    const messageToSend = inputValue.trim();
-    
-    // Get successfully uploaded files
-    const uploadedFiles = attachedFiles.filter(f => !f.uploading && !f.error && f.file_id);
-    
-    // Require either a message or successfully uploaded files
-    if (!messageToSend && uploadedFiles.length === 0) return;
+  /** Apply the Research toggle: "/research <text>" unless the user typed a slash command. */
+  const withResearch = (text) =>
+    researchMode && text && !text.startsWith('/') ? `/research ${text}` : text;
 
-    // Check if any files are still uploading
-    const stillUploading = attachedFiles.some(f => f.uploading);
-    if (stillUploading) {
-      console.log('Waiting for files to finish uploading...');
-      setChatMessages(prev => [...prev, { 
-        role: 'system', 
-        text: 'Please wait for files to finish uploading...' 
-      }]);
+  /**
+   * Single path for every outgoing user message (typed or spoken).
+   * - No chat yet: create it now (start_chat is sent once the connection allows) and queue the message.
+   * - Chat not ready (or socket not open): queue the message; it is flushed exactly once on chat_ready.
+   * - Otherwise send immediately.
+   * `draftText` / `research` are what the user typed, kept so a failed start can put it back.
+   */
+  const dispatchUserMessage = (messageData, userMessage, { draftText = '', research = false } = {}) => {
+    let chatId = currentChatIdRef.current;
+    let firstMessage = false;
+    if (!chatId) {
+      chatId = startChat();
+      firstMessage = true;
+    } else if (draftChatIdRef.current === chatId) {
+      setDraft(null); // the draft now has content: it must never be deleted
+      firstMessage = true;
+    }
+    if (firstMessage) {
+      namePendingRef.current = chatId;
+      setLocalChats((prev) => ({
+        ...prev,
+        [chatId]: { title: provisionalTitle(messageData.text), at: new Date().toISOString() },
+      }));
+    }
+    setComposerNotice(null);
+
+    setChatMessages(prev => [...prev, userMessage]);
+
+    const sock = socket.current;
+    if (!chatReadyRef.current || !sock || sock.readyState !== WebSocket.OPEN) {
+      messageQueueRef.current.push({ chatId, data: messageData, draftText, research, userMessage });
       return;
     }
 
-    // If no chat is selected, create a new chat first
-    if (!currentChatId) {
-      console.log('No chat selected, creating new chat with first message');
-      setPendingMessage(messageToSend);
-      setInputValue('');
-      
-      // Check if tools are ready before creating chat
-      if (toolsReady) {
-        handleNewChat();
-      } else {
-        console.log('Waiting for tools to be ready...');
+    // Reset estimated tokens to current actual usage (starting point for new estimates)
+    setEstimatedTokens(tokenUsage.total_tokens);
+    sock.send(JSON.stringify({ type: 'message', data: messageData }));
+    playSound('notification');
+    setIsTyping(true);
+  };
+
+  const hasSendableContent =
+    inputValue.trim().length > 0 || attachedFiles.some(f => f.file_id && !f.error);
+  const isUploading = attachedFiles.some(f => f.uploading);
+  const isConnected = connectionStatus === 'Connected';
+  // Sending needs a live connection, also from the empty state: a first message with no socket
+  // would otherwise sit in a chat that can never start.
+  const canSend = hasSendableContent && !isUploading && isConnected;
+  const sendBlockedReason =
+    hasSendableContent && !isConnected ? 'Not connected. Reconnect to send your message.' : '';
+
+  const sendMessage = () => {
+    if (!canSend) {
+      if (!isConnected && hasSendableContent) {
+        setComposerNotice('Not connected. Your message is kept; send it once the connection is back.');
+      } else if (isUploading) {
+        setChatMessages(prev => [...prev, { role: 'status', text: 'Please wait for files to finish uploading.' }]);
       }
       return;
     }
+    const messageToSend = inputValue.trim();
+    const uploadedFiles = attachedFiles.filter(f => !f.uploading && !f.error && f.file_id);
 
     // Build message text - include file names if no text provided
     let finalText = messageToSend;
     if (!finalText && uploadedFiles.length > 0) {
       finalText = `[Attached ${uploadedFiles.length} file${uploadedFiles.length > 1 ? 's' : ''}: ${uploadedFiles.map(f => f.name).join(', ')}]`;
+    } else {
+      finalText = withResearch(finalText);
     }
 
-    let messageData = { text: finalText };
-
-    // Add file IDs if we have uploaded files
+    const messageData = { text: finalText };
     if (uploadedFiles.length > 0) {
       // For now, send the first file_id (backend currently supports one)
-      // TODO: Update backend to support multiple file_ids
       messageData.file_id = uploadedFiles[0].file_id;
-      console.log('Sending message with file attachments:', uploadedFiles.map(f => f.file_id));
     }
 
-    // Store message with attachment info
-    const userMessage = { 
-      role: 'user', 
-      text: finalText,
-      attachments: uploadedFiles.map(f => ({ 
-        name: f.name, 
-        file_id: f.file_id,
-        description: f.description,
-        size: f.size
-      }))
-    };
-
-    // CRITICAL FIX: Check if chat is ready before sending
-    if (!chatReady) {
-      console.log('Chat not ready yet, queuing message:', finalText.substring(0, 50));
-      // Queue the message to be sent when chat_ready is received
-      setMessageQueue(prev => [...prev, { text: finalText, data: messageData, attachments: userMessage.attachments }]);
-      // Still show the message in the UI optimistically
-      setChatMessages(prev => [...prev, userMessage]);
-      
-      // Clear input and attachments
-      setInputValue('');
-      setAutocompleteType(null);
-      setAutocompleteItems([]);
-      setAttachedFiles([]);
-      return;
-    }
-
-    // Chat is ready, send immediately
-    setChatMessages(prev => [...prev, userMessage]);
-    
-    // Reset estimated tokens to current actual usage (starting point for new estimates)
-    setEstimatedTokens(tokenUsage.total_tokens);
-    
-    socket.current.send(JSON.stringify({ type: 'message', data: messageData }));
-    
-    // Play send sound
-    playSound('notification');
-    
-    // Show typing indicator
-    setIsTyping(true);
+    dispatchUserMessage(
+      messageData,
+      {
+        role: 'user',
+        text: finalText,
+        attachments: uploadedFiles.map(f => ({
+          name: f.name,
+          file_id: f.file_id,
+          description: f.description,
+          size: f.size
+        }))
+      },
+      { draftText: messageToSend, research: researchMode }
+    );
 
     setInputValue('');
     setAutocompleteType(null);
     setAutocompleteItems([]);
     setAttachedFiles([]);  // Clear attachments after sending
-  }, [inputValue, attachedFiles, currentChatId, chatReady, messageQueue, tokenUsage, toolsReady, socket, playSound]);
+  };
 
-  // Handle speech transcript (sends directly via WebSocket)
-  const handleSpeechTranscript = useCallback((transcript) => {
-    console.log('[App] ===== handleSpeechTranscript CALLED =====');
-    console.log('[App] Speech transcript received:', transcript);
-    console.log('[App] Socket state:', socket.current?.readyState);
-    console.log('[App] Current chat ID:', currentChatId);
-    console.log('[App] Chat ready:', chatReady);
-    console.log('[App] Tools ready:', toolsReady);
-    
-    if (!transcript || !transcript.trim()) {
-      console.log('[App] Empty transcript, skipping');
+  // Handle speech transcript (sends directly via WebSocket, without touching the input field)
+  const handleSpeechTranscript = (transcript) => {
+    const text = transcript && transcript.trim();
+    if (!text) {
       return;
     }
-    
-    // Send directly to WebSocket without touching input field
-    if (!socket.current) {
-      console.error('[App] Socket is null!');
+    if (!currentChatIdRef.current && !isConnected) {
+      // Nothing to send it through: keep the words in the composer instead of dropping them.
+      setInputValue((prev) => (prev.trim() ? `${prev}\n${text}` : text));
+      setComposerNotice('Not connected. Your dictation was added to the message box.');
       return;
     }
-    
-    if (socket.current.readyState !== WebSocket.OPEN) {
-      console.error('[App] Socket not open, state:', socket.current.readyState);
-      return;
-    }
-    
-    const messageData = { text: transcript.trim() };
-    const userMessage = { role: 'user', text: transcript.trim() };
-    
-    // If no chat is selected, create a new chat first
-    if (!currentChatId) {
-      console.log('[App] No chat, creating one for speech message');
-      setPendingMessage(transcript.trim());
-      if (toolsReady) {
-        handleNewChat();
-      }
-      return;
-    }
-    
-    // Check if chat is ready
-    if (!chatReady) {
-      console.log('[App] Chat not ready, queuing speech message');
-      setMessageQueue(prev => [...prev, { text: transcript.trim(), data: messageData, attachments: [] }]);
-      setChatMessages(prev => [...prev, userMessage]);
-      return;
-    }
-    
-    // Send the message directly
-    console.log('[App] ✅ Sending speech message via WebSocket:', messageData);
-    setChatMessages(prev => [...prev, userMessage]);
-    setEstimatedTokens(tokenUsage.total_tokens);
-    socket.current.send(JSON.stringify({ type: 'message', data: messageData }));
-    playSound('notification');
-    setIsTyping(true);
-    console.log('[App] ===== Message sent successfully =====');
-  }, [socket, currentChatId, chatReady, toolsReady, tokenUsage, playSound, handleNewChat, setChatMessages, setMessageQueue, setEstimatedTokens, setIsTyping, setPendingMessage]);
+    const finalText = withResearch(text);
+    dispatchUserMessage({ text: finalText }, { role: 'user', text: finalText }, { draftText: text, research: researchMode });
+  };
+  // SpeechInput is memoised: hand it a stable callback that always calls the latest handler.
+  const speechHandlerRef = useRef(handleSpeechTranscript);
+  useEffect(() => {
+    speechHandlerRef.current = handleSpeechTranscript;
+  });
+  const onTranscript = useCallback((transcript) => speechHandlerRef.current(transcript), []);
 
   const handleKeyDown = (event) => {
     if (autocompleteType && autocompleteItems.length > 0) {
@@ -1503,7 +1627,7 @@ function App({ onThemeChange }) {
       }
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !(event.nativeEvent && event.nativeEvent.isComposing)) {
       event.preventDefault();
       sendMessage();
       return;
@@ -1531,938 +1655,342 @@ function App({ onThemeChange }) {
   // Check if we're on the home page
   const isHomePage = location.pathname === '/';
 
+  const currentChat = userChats.find((c) => c.chat_id === currentChatId) || null;
+  const archivedCurrent = archivedChats.find((c) => c.chat_id === currentChatId) || null;
+  const titleChat = currentChat || archivedCurrent;
+  // While the server-side name is still "New Chat" show a local title from the first message (display only).
+  const displayChatName = (chat) =>
+    chat.chat_name === DEFAULT_CHAT_NAME
+      ? (localChats[chat.chat_id] && localChats[chat.chat_id].title) || 'New chat'
+      : chat.chat_name;
+  const headerTitle = currentChatId
+    ? titleChat
+      ? displayChatName(titleChat)
+      : displayChatName({ chat_id: currentChatId, chat_name: localChatName || DEFAULT_CHAT_NAME })
+    : '';
+  // A chat whose first message was just sent is not in the server list yet: show it right away.
+  const sidebarChats = (() => {
+    const known = new Set([...userChats, ...archivedChats].map((c) => c.chat_id));
+    const optimistic = Object.entries(localChats)
+      .filter(([id]) => !known.has(id) && id !== draftChatId)
+      .map(([id, local]) => ({
+        chat_id: id,
+        chat_name: DEFAULT_CHAT_NAME,
+        updated_at: local.at,
+        optimistic: true,
+      }));
+    return optimistic.length ? [...optimistic, ...userChats] : userChats;
+  })();
+  const isAdmin = Boolean(user && user.roles && user.roles.includes('admin'));
+
+  // Empty state: no messages and nothing loading. A chat that exists only because a file was attached
+  // (draft) still counts as empty.
+  const isEmptyChat =
+    chatMessages.length === 0 &&
+    !isLoadingChat &&
+    (!currentChatId || chatReady || currentChatId === draftChatId);
+  const showLoader =
+    isLoadingChat || (Boolean(currentChatId) && !chatReady && chatMessages.length === 0);
+
+  const activeModel = currentChatId ? currentModel : draftModel || defaultModel;
+  const modelOptions = availableModels.length
+    ? availableModels
+    : activeModel
+      ? [{ id: activeModel, display_name: activeModel }]
+      : [];
+  const modelDisabled =
+    modelUpdating || (Boolean(currentChatId) && !chatReady && !startPending);
+
+  const openSidebar = () => (isMobile ? setMobileLeftDrawerOpen(true) : setLeftSidebarOpen(true));
+  const closeChatMenu = () => setChatMenu({ anchor: null, chatId: null });
+  const menuChatArchived = archivedChats.some((c) => c.chat_id === chatMenu.chatId);
+
+  const handleSuggestion = (suggestion) => {
+    if (suggestion.id === 'research') {
+      setResearchMode(true);
+    } else {
+      setInputValue(suggestion.text);
+      setCursorPosition(suggestion.text.length);
+    }
+    setTimeout(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        const end = el.value.length;
+        if (el.setSelectionRange) el.setSelectionRange(end, end);
+      }
+    }, 0);
+  };
+
+  const sidebar = (
+    <Sidebar
+      chats={sidebarChats}
+      archivedChats={archivedChats}
+      currentChatId={currentChatId}
+      hiddenChatId={draftChatId}
+      getChatTitle={displayChatName}
+      busy={isLoadingChat}
+      renamingChatId={renamingChatId}
+      renameValue={renameValue}
+      onRenameChange={setRenameValue}
+      onRenameSave={(chatId) => handleRenameChat(chatId, renameValue)}
+      onRenameCancel={() => {
+        setRenamingChatId(null);
+        setRenameValue('');
+      }}
+      showArchived={showArchivedChats}
+      onToggleArchived={() => {
+        setShowArchivedChats(!showArchivedChats);
+        if (!showArchivedChats) {
+          fetchArchivedChats(getUserId());
+        }
+      }}
+      onSelectChat={handleSwitchChat}
+      onNewChat={() => handleNewChat()}
+      onGoHome={() => handleNewChat()}
+      onCollapse={isMobile ? () => setMobileLeftDrawerOpen(false) : () => setLeftSidebarOpen(false)}
+      onOpenChatMenu={(anchor, chatId) => setChatMenu({ anchor, chatId })}
+      user={user}
+      isAdmin={isAdmin}
+      onOpenSettings={() => setShowSettingsModal(true)}
+      onOpenAccount={() => setShowUserModal(true)}
+      onOpenHelp={() => setShowHelpModal(true)}
+      onOpenAdmin={() => navigate('/admin')}
+    />
+  );
+
   return (
     <React.Fragment>
       {isHomePage ? (
         <Home />
       ) : (
-            <Box sx={{ display: 'flex', height: '100vh', bgcolor: 'background.default' }}>
-            {/* Splash Screen - shown while tools are loading */}
-            {!toolsReady && <SplashScreen toolsLoading={toolsLoading} totalTools={totalTools} />}
-
-            {/* Top App Bar */}
-        <AppBar
-        position="fixed"
-        sx={{
-          zIndex: (theme) => theme.zIndex.drawer + 1,
-          bgcolor: '#0f1419',
-          boxShadow: 'none',
-          borderBottom: '1px solid rgba(31, 41, 55, 0.5)',
-        }}
-      >
-        {/* Token Usage Progress Bar */}
         <Box
           sx={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            right: 0,
-            height: '3px',
-            bgcolor: 'rgba(255, 255, 255, 0.05)',
-            cursor: 'pointer',
-            transition: 'height 0.2s',
-            '&:hover': {
-              height: '4px',
-            },
+            display: 'flex',
+            height: '100vh',
+            '@supports (height: 100dvh)': { height: '100dvh' },
+            overflow: 'hidden',
+            bgcolor: 'background.default',
+            color: 'text.primary',
           }}
-          title={`Token Usage: ${tokenUsage.total_tokens.toLocaleString()} / ${maxTokens.toLocaleString()} (${((tokenUsage.total_tokens / maxTokens) * 100).toFixed(2)}%)\nEstimated: ${estimatedTokens.toLocaleString()}\nInput: ${tokenUsage.input_tokens.toLocaleString()} | Output: ${tokenUsage.output_tokens.toLocaleString()}${tokenUsage.cached_tokens ? ` | Cached: ${tokenUsage.cached_tokens.toLocaleString()}` : ''}`}
         >
-          {/* Estimated tokens outline (extends ahead) */}
-          <Box
-            sx={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              height: '100%',
-              width: `${Math.min((estimatedTokens / maxTokens) * 100, 100)}%`,
-              border: '1px solid',
-              borderColor: estimatedTokens / maxTokens > 0.9 ? 'rgba(239, 68, 68, 0.4)' : estimatedTokens / maxTokens > 0.7 ? 'rgba(245, 158, 11, 0.4)' : 'rgba(59, 130, 246, 0.4)',
-              boxSizing: 'border-box',
-              transition: 'width 0.3s ease-in-out, border-color 0.3s',
-              pointerEvents: 'none',
-            }}
-          />
-          {/* Actual tokens filled (solid) */}
-          <Box
-            sx={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              height: '100%',
-              width: `${Math.min((tokenUsage.total_tokens / maxTokens) * 100, 100)}%`,
-              bgcolor: tokenUsage.total_tokens / maxTokens > 0.9 ? '#ef4444' : tokenUsage.total_tokens / maxTokens > 0.7 ? '#f59e0b' : '#3b82f6',
-              transition: 'width 0.3s ease-in-out, background-color 0.3s',
-              boxShadow: tokenUsage.total_tokens > 0 ? '0 0 8px rgba(59, 130, 246, 0.6)' : 'none',
-              pointerEvents: 'none',
-            }}
-          />
-        </Box>
-        <Toolbar>
-          {/* Sidebar toggle button - always visible */}
-          <IconButton
-            color="inherit"
-            aria-label="toggle sidebar"
-            edge="start"
-            onClick={() => isMobile ? setMobileLeftDrawerOpen(!mobileLeftDrawerOpen) : setLeftSidebarOpen(!leftSidebarOpen)}
-            sx={{ mr: 2 }}
-          >
-            <MenuIcon />
-          </IconButton>
-          <Box 
-            sx={{ 
-              display: 'flex', 
-              alignItems: 'center', 
-              flexGrow: 1,
-              cursor: 'pointer',
-              '&:hover': { opacity: 0.8 },
-              transition: 'opacity 0.2s',
-            }}
-            onClick={() => navigate('/chat')}
-          >
+          {/* Splash Screen - shown while tools are loading */}
+          {!toolsReady && <SplashScreen toolsLoading={toolsLoading} totalTools={totalTools} />}
+
+          {/* Sidebar: temporary drawer on mobile, collapsible column on desktop */}
+          {isMobile ? (
+            <Drawer
+              variant="temporary"
+              open={mobileLeftDrawerOpen}
+              onClose={() => setMobileLeftDrawerOpen(false)}
+              ModalProps={{ keepMounted: true }}
+              sx={{ '& .MuiDrawer-paper': { width: SIDEBAR_WIDTH, maxWidth: '85vw', boxSizing: 'border-box' } }}
+            >
+              {sidebar}
+            </Drawer>
+          ) : (
             <Box
-              component="img"
-              src="/robot-logo.svg"
-              alt="Sparky"
+              component="aside"
               sx={{
-                height: 32,
-                width: 32,
-                mr: 2,
-              }}
-            />
-            <Typography 
-              variant={isSmallMobile ? "body1" : "h6"} 
-              noWrap 
-              component="div" 
-              sx={{ fontWeight: 600 }}
-            >
-              {isSmallMobile ? "Sparky" : "Sparky Studio"}
-            </Typography>
-          </Box>
-          {currentChatId && (
-            <FormControl
-              size="small"
-              sx={{
-                minWidth: isSmallMobile ? 120 : 180,
-                mr: 1,
-                '& .MuiOutlinedInput-root': {
-                  color: 'text.primary',
-                  bgcolor: 'rgba(255,255,255,0.04)',
-                  '& fieldset': { borderColor: 'rgba(255,255,255,0.12)' },
-                },
+                width: leftSidebarOpen ? SIDEBAR_WIDTH : 0,
+                flexShrink: 0,
+                overflow: 'hidden',
+                visibility: leftSidebarOpen ? 'visible' : 'hidden',
+                borderRight: leftSidebarOpen ? '1px solid' : 'none',
+                borderColor: 'border.default',
+                bgcolor: 'surface.sidebar',
+                boxSizing: 'content-box',
+                transition: leftSidebarOpen
+                  ? 'width 0.2s ease'
+                  : 'width 0.2s ease, visibility 0s linear 0.2s',
+                '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
               }}
             >
-              <Select
-                value={currentModel || defaultModel}
-                onChange={handleModelChange}
-                disabled={modelUpdating || !chatReady}
-                displayEmpty
-                inputProps={{ 'aria-label': 'Chat model' }}
-              >
-                {(availableModels.length
-                  ? availableModels
-                  : [{ id: defaultModel, display_name: defaultModel }]
-                ).map((model) => (
-                  <MenuItem key={model.id} value={model.id}>
-                    {model.display_name || model.id}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+              <Box sx={{ width: SIDEBAR_WIDTH, height: '100%' }}>{sidebar}</Box>
+            </Box>
           )}
-          <IconButton
-            onClick={() => setShowHelpModal(true)}
-            title="Help (Ctrl+H)"
-            size="small"
-            sx={{ color: 'text.primary' }}
-          >
-            <HelpIcon fontSize={isSmallMobile ? "small" : "medium"} />
-          </IconButton>
-        </Toolbar>
-      </AppBar>
 
-      {/* Left Sidebar */}
-      <Drawer
-        variant={isMobile ? "temporary" : "persistent"}
-        open={isMobile ? mobileLeftDrawerOpen : leftSidebarOpen}
-        onClose={() => setMobileLeftDrawerOpen(false)}
-        ModalProps={{
-          keepMounted: true, // Better open performance on mobile
-        }}
-        sx={{
-          width: SIDEBAR_WIDTH,
-          flexShrink: 0,
-          '& .MuiDrawer-paper': {
-            width: SIDEBAR_WIDTH,
-            boxSizing: 'border-box',
-            bgcolor: '#0f1419',
-            borderRight: '1px solid rgba(31, 41, 55, 0.3)',
-          },
-        }}
-      >
-        <Toolbar /> {/* Spacer for AppBar */}
-        
-        <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-          {/* Chat History (Scrollable) */}
-          <Box sx={{ flex: 1, overflowY: 'auto', px: 2, py: 1 }}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
-              <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                RECENT CHATS
-              </Typography>
-              <IconButton 
-                size="small" 
-                onClick={handleNewChat}
-                title="New Chat"
-                sx={{ color: 'primary.main' }}
-              >
-                <ChatIcon fontSize="small" />
-              </IconButton>
-            </Box>
-            <List dense sx={{ mt: 1 }}>
-                {userChats.map((chat) => (
-                  <ListItem 
-                    key={chat.chat_id} 
-                    disablePadding
-                    secondaryAction={
-                      renamingChatId === chat.chat_id ? (
-                        <Box sx={{ display: 'flex', gap: 0.5 }}>
-                          <IconButton 
-                            size="small"
-                            onClick={() => handleRenameChat(chat.chat_id, renameValue)}
-                            sx={{ color: 'primary.main' }}
-                            title="Save"
-                          >
-                            <SendIcon fontSize="small" />
-                          </IconButton>
-                          <IconButton 
-                            size="small"
-                            onClick={() => {
-                              setRenamingChatId(null);
-                              setRenameValue('');
-                            }}
-                            sx={{ color: 'text.secondary' }}
-                            title="Cancel"
-                          >
-                            <CloseIcon fontSize="small" />
-                          </IconButton>
-                        </Box>
-                      ) : (
-                        <IconButton 
-                          size="small"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActionMenuAnchor(e.currentTarget);
-                            setActionMenuChatId(chat.chat_id);
-                          }}
-                          sx={{ color: 'text.secondary' }}
-                          title="More actions"
-                          disabled={isLoadingChat}
-                        >
-                          <MoreVertIcon fontSize="small" />
-                        </IconButton>
-                      )
-                    }
+          {/* Main column */}
+          <Box component="main" sx={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
+            <ChatHeader
+              title={headerTitle}
+              showSidebarToggle={isMobile || !leftSidebarOpen}
+              onToggleSidebar={openSidebar}
+              onOpenTitleMenu={
+                titleChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
+              }
+              onOpenHelp={() => setShowHelpModal(true)}
+              tokenUsage={tokenUsage}
+              estimatedTokens={estimatedTokens}
+              maxTokens={MAX_TOKENS}
+              isSmallMobile={isSmallMobile}
+            />
+
+            {!isEmptyChat && (
+              <Box sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                <MessageList messages={chatMessages} isTyping={isTyping} scrollRef={chatScrollRef} loading={isLoadingChat} />
+                {showLoader && (
+                  <Box
+                    role="status"
+                    sx={{
+                      position: 'absolute',
+                      inset: 0,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 1.5,
+                      bgcolor: (t) => alpha(t.palette.background.default, 0.92),
+                      zIndex: 2,
+                    }}
                   >
-                    <ListItemButton 
-                      sx={{ borderRadius: 1, fontSize: '0.875rem' }}
-                      selected={currentChatId === chat.chat_id}
-                      onClick={() => handleSwitchChat(chat.chat_id)}
-                      disabled={isLoadingChat}
-                    >
-                      {renamingChatId === chat.chat_id ? (
-                        <TextField
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              handleRenameChat(chat.chat_id, renameValue);
-                            } else if (e.key === 'Escape') {
-                              setRenamingChatId(null);
-                              setRenameValue('');
-                            }
-                          }}
-                          size="small"
-                          fullWidth
-                          autoFocus
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      ) : (
-                        <ListItemText 
-                          primary={chat.chat_name} 
-                          secondary={`Updated: ${new Date(chat.updated_at).toLocaleDateString()}`}
-                          primaryTypographyProps={{ variant: 'body2', noWrap: true }}
-                          secondaryTypographyProps={{ variant: 'caption' }}
-                        />
-                      )}
-                    </ListItemButton>
-                  </ListItem>
-                ))}
-                {userChats.length === 0 && (
-                  <ListItem>
-                    <ListItemText 
-                      primary="No chats yet" 
-                      secondary="Click + to start a new chat"
-                      primaryTypographyProps={{ variant: 'body2', color: 'text.secondary' }}
-                      secondaryTypographyProps={{ variant: 'caption' }}
-                    />
-                  </ListItem>
+                    <CircularProgress size={24} thickness={4} />
+                    <Box sx={{ fontSize: 14, color: 'text.muted' }}>
+                      {isLoadingChat ? 'Loading chat…' : 'Connecting to chat…'}
+                    </Box>
+                  </Box>
                 )}
-              </List>
-
-            {/* Archived Chats Section */}
-            <Box sx={{ mt: 2 }}>
-              <Box 
-                sx={{ 
-                  display: 'flex', 
-                  justifyContent: 'space-between', 
-                  alignItems: 'center', 
-                  mb: 1,
-                  cursor: 'pointer',
-                  '&:hover': { bgcolor: 'rgba(255, 255, 255, 0.05)' },
-                  borderRadius: 1,
-                  px: 1,
-                  py: 0.5,
-                }}
-                onClick={() => {
-                  setShowArchivedChats(!showArchivedChats);
-                  if (!showArchivedChats) {
-                    const userId = getUserId();
-                    fetchArchivedChats(userId);
-                  }
-                }}
-              >
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                  ARCHIVED CHATS
-                </Typography>
-                <IconButton size="small" sx={{ color: 'text.secondary' }}>
-                  {showArchivedChats ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
-                </IconButton>
-              </Box>
-              <Collapse in={showArchivedChats}>
-                <List dense>
-                  {archivedChats.map((chat) => (
-                    <ListItem 
-                      key={chat.chat_id} 
-                      disablePadding
-                      secondaryAction={
-                        <IconButton 
-                          size="small"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActionMenuAnchor(e.currentTarget);
-                            setActionMenuChatId(chat.chat_id);
-                          }}
-                          sx={{ color: 'text.secondary' }}
-                          title="More actions"
-                        >
-                          <MoreVertIcon fontSize="small" />
-                        </IconButton>
-                      }
-                    >
-                      <ListItemButton 
-                        sx={{ borderRadius: 1, fontSize: '0.875rem', opacity: 0.7 }}
-                        selected={currentChatId === chat.chat_id}
-                        onClick={() => handleSwitchChat(chat.chat_id)}
-                      >
-                        <ListItemText 
-                          primary={chat.chat_name} 
-                          secondary={`Archived: ${new Date(chat.updated_at).toLocaleDateString()}`}
-                          primaryTypographyProps={{ variant: 'body2', noWrap: true }}
-                          secondaryTypographyProps={{ variant: 'caption' }}
-                        />
-                      </ListItemButton>
-                    </ListItem>
-                  ))}
-                  {archivedChats.length === 0 && (
-                    <ListItem>
-                      <ListItemText 
-                        primary="No archived chats" 
-                        primaryTypographyProps={{ variant: 'body2', color: 'text.secondary' }}
-                      />
-                    </ListItem>
-                  )}
-                </List>
-              </Collapse>
-            </Box>
-          </Box>
-
-          {/* Bottom Section - Settings & Profile */}
-          <Box sx={{ borderTop: '1px solid', borderColor: 'divider' }}>
-            <List>
-              <ListItem disablePadding>
-                <ListItemButton onClick={() => setShowSettingsModal(true)}>
-                  <ListItemIcon>
-                    <SettingsIcon sx={{ color: 'text.secondary' }} />
-                  </ListItemIcon>
-                  <ListItemText primary="Settings" />
-                </ListItemButton>
-              </ListItem>
-              
-              <ListItem disablePadding>
-                <ListItemButton onClick={() => setShowUserModal(true)}>
-                  <ListItemIcon>
-                    <Avatar sx={{ width: 32, height: 32, bgcolor: 'primary.main', fontSize: '0.875rem' }}>
-                      {user ? (user.username ? user.username.substring(0, 2).toUpperCase() : 'U') : <PersonIcon fontSize="small" />}
-                    </Avatar>
-                  </ListItemIcon>
-                  <ListItemText 
-                    primary={user ? user.username : "User Profile"} 
-                    secondary={user ? user.email : "Not logged in"}
-                    primaryTypographyProps={{ variant: 'body2' }}
-                    secondaryTypographyProps={{ variant: 'caption' }}
-                  />
-                </ListItemButton>
-              </ListItem>
-            </List>
-          </Box>
-        </Box>
-      </Drawer>
-
-      {/* Main Content Area */}
-      <Box
-        component="main"
-        sx={{
-          flexGrow: 1,
-          display: 'flex',
-          flexDirection: 'column',
-          height: '100vh',
-          overflow: 'hidden',
-          position: 'relative',
-          width: isMobile ? '100%' : leftSidebarOpen ? `calc(100% - ${SIDEBAR_WIDTH}px)` : '100%',
-          marginLeft: isMobile ? 0 : leftSidebarOpen ? 0 : 0,
-          transition: theme.transitions.create(['width', 'margin'], {
-            easing: theme.transitions.easing.sharp,
-            duration: theme.transitions.duration.leavingScreen,
-          }),
-        }}
-      >
-        <Toolbar /> {/* Spacer for AppBar */}
-
-        {/* Loading Overlay - covers entire chat panel including prompt */}
-        {(isLoadingChat || (currentChatId && !chatReady)) && (
-          <Box
-            sx={{
-              position: 'absolute',
-              top: 64,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              bgcolor: 'rgba(10, 14, 26, 0.9)',
-              backdropFilter: 'blur(8px)',
-              zIndex: 1500,
-            }}
-          >
-            <Box sx={{ textAlign: 'center' }}>
-              <Box
-                sx={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: '50%',
-                  border: '4px solid rgba(59, 130, 246, 0.2)',
-                  borderTopColor: '#3b82f6',
-                  animation: 'spin 1s linear infinite',
-                  mx: 'auto',
-                  mb: 2,
-                  '@keyframes spin': {
-                    '0%': { transform: 'rotate(0deg)' },
-                    '100%': { transform: 'rotate(360deg)' },
-                  },
-                }}
-              />
-              <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                {isLoadingChat ? 'Loading chat...' : 'Connecting to chat...'}
-              </Typography>
-            </Box>
-          </Box>
-        )}
-
-        {/* Chat Messages */}
-        <Box
-          ref={chatScrollRef}
-          sx={{
-            flex: 1,
-            overflowY: 'auto',
-            p: isSmallMobile ? 1.5 : isMobile ? 2 : 3,
-            pb: isMobile ? '180px' : isSmallMobile ? 1.5 : isMobile ? 2 : 3,
-            maxWidth: '900px',
-            width: '100%',
-            mx: 'auto',
-          }}
-        >
-          <Stack spacing={1.5}>
-            {chatMessages.map((message, index) => (
-              <ChatMessage 
-                key={`msg-${index}-${message.text?.substring(0, 20) || message.toolName || index}`}
-                role={message.role} 
-                text={message.text} 
-                attachments={message.attachments}
-                toolName={message.toolName}
-                args={message.args}
-                result={message.result}
-                status={message.status}
-                toolData={message.toolData}
-              />
-            ))}
-            
-            {/* Typing Indicator */}
-            {isTyping && (
-              <Box
-                sx={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 1,
-                  p: 2,
-                  maxWidth: '200px',
-                }}
-              >
-                <Box
-                  sx={{
-                    display: 'flex',
-                    gap: 0.5,
-                    alignItems: 'center',
-                  }}
-                >
-                  <Box
-                    sx={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      bgcolor: 'primary.main',
-                      animation: 'pulse 1.4s ease-in-out infinite',
-                      '@keyframes pulse': {
-                        '0%, 80%, 100%': {
-                          opacity: 0.3,
-                          transform: 'scale(0.8)',
-                        },
-                        '40%': {
-                          opacity: 1,
-                          transform: 'scale(1)',
-                        },
-                      },
-                    }}
-                  />
-                  <Box
-                    sx={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      bgcolor: 'primary.main',
-                      animation: 'pulse 1.4s ease-in-out 0.2s infinite',
-                      '@keyframes pulse': {
-                        '0%, 80%, 100%': {
-                          opacity: 0.3,
-                          transform: 'scale(0.8)',
-                        },
-                        '40%': {
-                          opacity: 1,
-                          transform: 'scale(1)',
-                        },
-                      },
-                    }}
-                  />
-                  <Box
-                    sx={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      bgcolor: 'primary.main',
-                      animation: 'pulse 1.4s ease-in-out 0.4s infinite',
-                      '@keyframes pulse': {
-                        '0%, 80%, 100%': {
-                          opacity: 0.3,
-                          transform: 'scale(0.8)',
-                        },
-                        '40%': {
-                          opacity: 1,
-                          transform: 'scale(1)',
-                        },
-                      },
-                    }}
-                  />
-                </Box>
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontStyle: 'italic' }}>
-                  {chatMessages.some((m) => m.role === 'tool_use' || m.role === 'tool')
-                    ? 'Running tools...'
-                    : 'Sparky is thinking...'}
-                </Typography>
               </Box>
             )}
-          </Stack>
-        </Box>
 
-        {/* Speech Output - Only render when TTS is enabled to prevent loading VITS module */}
-        {settings.speechEnabled && (
-          <SpeechOutput
-            enabled={settings.speechEnabled}
-            textToSpeak={lastBotMessage}
-            language={settings.speechLanguage}
-            onSpeechEnd={() => {
-              setLastBotMessage('');
-              setIsAssistantSpeaking(false);
-            }}
-            onSpeechStart={() => setIsAssistantSpeaking(true)}
-            showControls={false}
-          />
-        )}
-
-        {/* Input Area - Sleeker design */}
-        <Box
-          sx={{
-            p: isSmallMobile ? 1 : isMobile ? 1.5 : 3,
-            pb: isMobile ? 'max(env(safe-area-inset-bottom), 8px)' : isSmallMobile ? 1 : isMobile ? 1.5 : 3,
-            maxWidth: isMobile ? '100%' : '900px',
-            width: '100%',
-            mx: 'auto',
-            position: isMobile ? 'fixed' : 'relative',
-            bottom: isMobile ? 0 : 'auto',
-            left: isMobile ? 0 : 'auto',
-            right: isMobile ? 0 : 'auto',
-            bgcolor: isMobile ? 'background.default' : 'transparent',
-            zIndex: isMobile ? 1000 : 'auto',
-            borderTop: isMobile ? '1px solid rgba(31, 41, 55, 0.5)' : 'none',
-            boxShadow: isMobile ? '0 -4px 12px rgba(0, 0, 0, 0.3)' : 'none',
-          }}
-        >
-          {/* Connection Status Indicator */}
-          <Box
-            sx={{
-              position: 'absolute',
-              bottom: 'calc(100% + 8px)',
-              right: isSmallMobile ? 4 : 12,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 1,
-              zIndex: 1000,
-              transition: 'all 0.3s ease',
-              '&:hover .status-text': {
-                opacity: isSmallMobile ? 0 : 1,
-                maxWidth: isSmallMobile ? 0 : '200px',
-              }
-            }}
-          >
+            {/* The composer stays mounted; in the empty state it is centred under the heading. */}
             <Box
-              className="status-text"
-              sx={{
-                opacity: 0,
-                maxWidth: 0,
-                overflow: 'hidden',
-                transition: 'all 0.3s ease',
-                whiteSpace: 'nowrap',
-                fontSize: '0.875rem',
-                color: 'text.secondary',
-                bgcolor: 'rgba(15, 20, 25, 0.95)',
-                backdropFilter: 'blur(10px)',
-                px: 2,
-                py: 1,
-                borderRadius: 2,
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-              }}
+              sx={
+                isEmptyChat
+                  ? { flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', justifyContent: 'center', pb: { xs: 4, sm: 10 } }
+                  : { flexShrink: 0 }
+              }
             >
-              {connectionStatus}
-              {reconnectionError && (
-                <Box component="span" sx={{ color: 'error.main', display: 'block', mt: 0.5 }}>
-                  {reconnectionError}
+              {isEmptyChat && (
+                <Box sx={{ width: '100%', maxWidth: 740, mx: 'auto', px: { xs: 2, sm: 3 } }}>
+                  <EmptyHeading />
+                </Box>
+              )}
+              <Composer
+                value={inputValue}
+                onChange={handleInputChange}
+                onKeyDown={handleKeyDown}
+                inputRef={inputRef}
+                placeholder={isEmptyChat ? 'Ask Sparky anything' : 'Ask a follow-up'}
+                isSmallMobile={isSmallMobile}
+                attachedFiles={attachedFiles}
+                onRemoveAttachment={removeAttachment}
+                onFilesSelected={handleFileChange}
+                isDragging={isDragging}
+                onDrop={handleDrop}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                researchMode={researchMode}
+                onToggleResearch={() => setResearchMode((v) => !v)}
+                models={modelOptions}
+                modelValue={activeModel}
+                onModelChange={handleModelSelect}
+                modelDisabled={modelDisabled}
+                onTranscript={onTranscript}
+                speechDisabled={connectionStatus !== 'Connected'}
+                speechLanguage={settings.speechLanguage}
+                pauseWhileAssistantSpeaks={isAssistantSpeaking}
+                onSend={sendMessage}
+                canSend={canSend}
+                connectionStatus={connectionStatus}
+                reconnectionError={reconnectionError}
+                sendBlockedReason={sendBlockedReason}
+                notice={composerNotice}
+                onDismissNotice={() => setComposerNotice(null)}
+                autocomplete={
+                  autocompleteType
+                    ? {
+                        type: autocompleteType,
+                        items: autocompleteItems,
+                        selectedIndex: autocompleteSelectedIndex,
+                        onSelect: insertAutocompleteItem,
+                      }
+                    : null
+                }
+              />
+              {isEmptyChat && (
+                <Box sx={{ width: '100%', maxWidth: 740, mx: 'auto', px: { xs: 2, sm: 3 } }}>
+                  <Suggestions onPick={handleSuggestion} />
                 </Box>
               )}
             </Box>
-            <Box
-              sx={{
-                width: 10,
-                height: 10,
-                borderRadius: '50%',
-                backgroundColor: 
-                  connectionStatus === 'Connected' ? '#10b981' : 
-                  connectionStatus === 'Disconnected' ? '#ef4444' : 
-                  '#f59e0b',
-                boxShadow: connectionStatus === 'Connected' 
-                  ? '0 0 12px rgba(16, 185, 129, 0.8)' 
-                  : connectionStatus === 'Disconnected'
-                  ? '0 0 12px rgba(239, 68, 68, 0.8)'
-                  : '0 0 12px rgba(245, 158, 11, 0.8)',
-                animation: connectionStatus === 'Connecting...' ? 'pulse 2s ease-in-out infinite' : 'none',
-                '@keyframes pulse': {
-                  '0%, 100%': {
-                    opacity: 1,
-                    transform: 'scale(1)',
-                  },
-                  '50%': {
-                    opacity: 0.5,
-                    transform: 'scale(1.2)',
-                  },
-                },
-              }}
-            />
           </Box>
-          
-          <Box sx={{ position: 'relative' }}>
-            {/* File Attachments Display */}
-            {attachedFiles.length > 0 && (
-              <Box sx={{ 
-                mb: 1, 
-                display: 'flex', 
-                flexWrap: 'wrap', 
-                gap: 1,
-                p: 1,
-                bgcolor: 'rgba(17, 24, 39, 0.4)',
-                borderRadius: 2,
-              }}>
-                {attachedFiles.map((file) => (
-                  <Chip
-                    key={file.id}
-                    icon={file.uploading ? <CircularProgress size={16} /> : file.error ? <ErrorIcon /> : <FileIcon />}
-                    label={`${file.name} ${file.error ? '(Failed)' : ''}`}
-                    onDelete={() => removeAttachment(file.id)}
-                    size="small"
-                    color={file.error ? 'error' : file.uploading ? 'default' : 'success'}
-                    variant={file.uploading ? 'outlined' : 'filled'}
-                    sx={{ 
-                      maxWidth: 200,
-                      '& .MuiChip-label': {
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }
-                    }}
-                  />
-                ))}
-              </Box>
-            )}
 
-            <TextField
-              inputRef={inputRef}
-              value={inputValue}
-              onChange={handleInputChange}
-              onKeyDown={handleKeyDown}
-              onDrop={handleDrop}
-              onDragOver={handleDragOver}
-              onDragEnter={handleDragOver}
-              onDragLeave={handleDragLeave}
-              placeholder={
-                isDragging 
-                  ? "Drop files here..." 
-                  : isSmallMobile 
-                    ? "Type a message..." 
-                    : "Start typing a prompt... (/ for commands, @ for resources, Ctrl+H for help)"
-              }
-              multiline
-              minRows={1}
-              maxRows={isSmallMobile ? 4 : 8}
-              fullWidth
-              variant="outlined"
-              size={isSmallMobile ? "small" : "medium"}
-              InputProps={{
-                startAdornment: !isSmallMobile && (
-                  <InputAdornment position="start">
-                    <IconButton
-                      onClick={() => document.getElementById('file-upload').click()}
-                      size="small"
-                      sx={{ color: attachedFiles.length > 0 ? 'success.main' : 'text.secondary' }}
-                      title="Attach files"
-                    >
-                      <AttachFileIcon fontSize="small" />
-                    </IconButton>
-                  </InputAdornment>
-                ),
-                endAdornment: (
-                  <InputAdornment position="end">
-                    {isSmallMobile && (
-                      <IconButton
-                        onClick={() => document.getElementById('file-upload').click()}
-                        size="small"
-                        sx={{ 
-                          color: attachedFiles.length > 0 ? 'success.main' : 'text.secondary',
-                          mr: 0.5
-                        }}
-                        title="Attach files"
-                      >
-                        <AttachFileIcon fontSize="small" />
-                      </IconButton>
-                    )}
-                    {/* Speech Input */}
-                    <SpeechInput
-                      onTranscript={handleSpeechTranscript}
-                      disabled={connectionStatus !== 'Connected'}
-                      language={settings.speechLanguage}
-                      pauseWhileAssistantSpeaks={isAssistantSpeaking}
-                      sx={{ mr: 0.5 }}
-                    />
-                    <IconButton
-                      onClick={sendMessage}
-                      disabled={(!inputValue.trim() && attachedFiles.filter(f => f.file_id).length === 0) || connectionStatus !== 'Connected'}
-                      edge="end"
-                      size={isSmallMobile ? "small" : "medium"}
-                      sx={{
-                        color: (inputValue.trim() || attachedFiles.some(f => f.file_id)) && connectionStatus === 'Connected' ? 'primary.main' : 'text.disabled',
-                        '&:hover': {
-                          bgcolor: 'action.hover',
-                        },
-                      }}
-                    >
-                      <SendIcon fontSize={isSmallMobile ? "small" : "medium"} />
-                    </IconButton>
-                  </InputAdornment>
-                ),
+          {/* Speech Output - Only render when TTS is enabled to prevent loading VITS module */}
+          {settings.speechEnabled && (
+            <SpeechOutput
+              enabled={settings.speechEnabled}
+              textToSpeak={lastBotMessage}
+              language={settings.speechLanguage}
+              onSpeechEnd={() => {
+                setLastBotMessage('');
+                setIsAssistantSpeaking(false);
               }}
-              sx={{
-                '& .MuiOutlinedInput-root': {
-                  bgcolor: isDragging ? 'rgba(59, 130, 246, 0.1)' : 'rgba(17, 24, 39, 0.6)',
-                  backdropFilter: 'blur(10px)',
-                  borderRadius: 4,
-                  border: isDragging 
-                    ? '2px dashed rgba(59, 130, 246, 0.8)' 
-                    : attachedFiles.length > 0 
-                      ? '1px solid rgba(34, 197, 94, 0.5)' 
-                      : '1px solid rgba(255, 255, 255, 0.1)',
-                  transition: 'all 0.2s',
-                  '&:hover': {
-                    border: isDragging 
-                      ? '2px dashed rgba(59, 130, 246, 1)' 
-                      : attachedFiles.length > 0 
-                        ? '1px solid rgba(34, 197, 94, 0.7)' 
-                        : '1px solid rgba(255, 255, 255, 0.2)',
-                  },
-                  '&.Mui-focused': {
-                    border: '1px solid',
-                    borderColor: attachedFiles.length > 0 ? 'success.main' : 'primary.main',
-                    boxShadow: attachedFiles.length > 0 ? '0 0 0 2px rgba(34, 197, 94, 0.1)' : '0 0 0 2px rgba(59, 130, 246, 0.1)',
-                  },
-                },
-                '& .MuiOutlinedInput-notchedOutline': {
-                  border: 'none',
-                },
-              }}
+              onSpeechStart={() => setIsAssistantSpeaking(true)}
+              showControls={false}
             />
-            {autocompleteType && autocompleteItems.length > 0 && (
-              <AutocompleteDropdown
-                items={autocompleteItems}
-                selectedIndex={autocompleteSelectedIndex}
-                onSelect={insertAutocompleteItem}
-                onClose={() => {
-                  setAutocompleteType(null);
-                  setAutocompleteItems([]);
-                }}
-                type={autocompleteType}
-                position={autocompletePosition}
-              />
-            )}
-          </Box>
-          <input
-            type="file"
-            id="file-upload"
-            multiple
-            style={{ display: 'none' }}
-            onChange={handleFileChange}
-          />
-        </Box>
-      </Box>
+          )}
 
-      {/* Action Menu for Chat Actions */}
-      <Menu
-        anchorEl={actionMenuAnchor}
-        open={Boolean(actionMenuAnchor)}
-        onClose={() => {
-          setActionMenuAnchor(null);
-          setActionMenuChatId(null);
-        }}
-        PaperProps={{
-          sx: {
-            bgcolor: '#1e293b',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-          }
-        }}
-      >
-        {/* Show different actions based on whether chat is archived */}
-        {archivedChats.some(chat => chat.chat_id === actionMenuChatId) ? [
-          <MenuItem 
-            key="unarchive"
-            onClick={() => {
-              handleUnarchiveChat(actionMenuChatId);
-              setActionMenuAnchor(null);
-              setActionMenuChatId(null);
-            }}
-            sx={{ gap: 1 }}
-          >
-            <UnarchiveIcon fontSize="small" />
-            Unarchive
-          </MenuItem>,
-          <MenuItem 
-            key="delete"
-            onClick={() => {
-              handleDeleteChat(actionMenuChatId);
-              setActionMenuAnchor(null);
-              setActionMenuChatId(null);
-            }}
-            sx={{ gap: 1, color: 'error.main' }}
-          >
-            <DeleteIcon fontSize="small" />
-            Delete
-          </MenuItem>
-        ] : [
-          <MenuItem 
-            key="rename"
-            onClick={() => {
-              const chat = userChats.find(c => c.chat_id === actionMenuChatId);
+          {/* Chat actions menu (sidebar rows and header title) */}
+          <ChatActionsMenu
+            anchorEl={chatMenu.anchor}
+            archived={menuChatArchived}
+            onClose={closeChatMenu}
+            onRename={() => {
+              const chat = userChats.find((c) => c.chat_id === chatMenu.chatId);
               if (chat) {
                 setRenamingChatId(chat.chat_id);
                 setRenameValue(chat.chat_name);
+                openSidebar();
               }
-              setActionMenuAnchor(null);
-              setActionMenuChatId(null);
+              closeChatMenu();
             }}
-            sx={{ gap: 1 }}
-          >
-            <EditIcon fontSize="small" />
-            Rename
-          </MenuItem>,
-          <MenuItem 
-            key="archive"
-            onClick={() => {
-              handleArchiveChat(actionMenuChatId);
-              setActionMenuAnchor(null);
-              setActionMenuChatId(null);
+            onArchive={() => {
+              handleArchiveChat(chatMenu.chatId);
+              closeChatMenu();
             }}
-            sx={{ gap: 1 }}
-          >
-            <ArchiveIcon fontSize="small" />
-            Archive
-          </MenuItem>,
-          <MenuItem 
-            key="delete"
-            onClick={() => {
-              handleDeleteChat(actionMenuChatId);
-              setActionMenuAnchor(null);
-              setActionMenuChatId(null);
+            onUnarchive={() => {
+              handleUnarchiveChat(chatMenu.chatId);
+              closeChatMenu();
             }}
-            sx={{ gap: 1, color: 'error.main' }}
-          >
-            <DeleteIcon fontSize="small" />
-            Delete
-          </MenuItem>
-        ]}
-      </Menu>
+            onDelete={() => {
+              setDeleteTarget(chatMenu.chatId);
+              closeChatMenu();
+            }}
+          />
 
-      {/* Modals */}
-      <HelpModal
-        isOpen={showHelpModal}
-        onClose={() => setShowHelpModal(false)}
-        resources={resources}
-        prompts={prompts}
-        toolUses={toolUses}
-        toolResults={toolResults}
-      />
-      
-      <UserModal
-        isOpen={showUserModal}
-        onClose={() => setShowUserModal(false)}
-      />
-      
-      <SettingsModal
-        isOpen={showSettingsModal}
-        onClose={() => setShowSettingsModal(false)}
-        onThemeChange={onThemeChange}
-      />
-      </Box>
+          <ConfirmDialog
+            open={Boolean(deleteTarget)}
+            title="Delete this chat?"
+            message="The conversation and its saved state will be removed. This can't be undone."
+            confirmLabel="Delete"
+            destructive
+            busy={deleting}
+            onConfirm={confirmDeleteChat}
+            onClose={() => setDeleteTarget(null)}
+          />
+
+          {/* Modals */}
+          <HelpModal
+            isOpen={showHelpModal}
+            onClose={() => setShowHelpModal(false)}
+            resources={resources}
+            prompts={prompts}
+            toolUses={toolUses}
+            toolResults={toolResults}
+          />
+
+          <UserModal
+            isOpen={showUserModal}
+            onClose={() => setShowUserModal(false)}
+          />
+
+          <SettingsModal
+            isOpen={showSettingsModal}
+            onClose={() => setShowSettingsModal(false)}
+            onAppearanceChange={onAppearanceChange}
+          />
+        </Box>
       )}
     </React.Fragment>
   );

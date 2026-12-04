@@ -1,170 +1,162 @@
-import React, { useState, useEffect, useRef } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import './ToolMessage.css';
+import React, { useMemo, useState } from 'react';
+import { Box, ButtonBase, CircularProgress } from '@mui/material';
+import {
+  Check as CheckIcon,
+  ErrorOutline as ErrorIcon,
+  ExpandMore as ExpandMoreIcon,
+} from '@mui/icons-material';
 
-const ToolMessage = React.memo(({ toolName, args = {}, result = '', status = 'success', toolData }) => {
-  const [paramsExpanded, setParamsExpanded] = useState(true);
-  const [resultExpanded, setResultExpanded] = useState(false);
-  const [messagesExpanded, setMessagesExpanded] = useState(false);
-  const [shouldShowResultToggle, setShouldShowResultToggle] = useState(false);
-  const resultRef = useRef(null);
+/** One line summary of the arguments: first string value, otherwise compact JSON. */
+export function summarizeArgs(args) {
+  if (args === null || args === undefined) return '';
+  if (typeof args !== 'object') return String(args).replace(/\s+/g, ' ');
+  const values = Object.values(args);
+  if (values.length === 0) return '';
+  const firstString = values.find((v) => typeof v === 'string' && v.trim());
+  const raw = firstString !== undefined ? firstString : JSON.stringify(args);
+  return String(raw).replace(/\s+/g, ' ').trim();
+}
 
-  // Extract structured data from toolData
-  // Parse the result to extract just the "result" field from the JSON
-  let resultContent = null;
+/** Extract the displayable result from the raw result string / toolData. */
+export function extractResult(result, toolData) {
   try {
-    // Try to parse the result as JSON
-    const parsedResult = typeof result === 'string' ? JSON.parse(result) : result;
-    if (typeof parsedResult === 'object' && parsedResult !== null) {
-      // Extract just the "result" field if it exists, otherwise use the whole object
-      resultContent = parsedResult.result !== undefined ? parsedResult.result : parsedResult;
-    } else {
-      resultContent = result;
+    const parsed = typeof result === 'string' ? JSON.parse(result) : result;
+    if (typeof parsed === 'object' && parsed !== null) {
+      return parsed.result !== undefined ? parsed.result : parsed;
     }
+    return result;
   } catch {
-    // If parsing fails, check for result_content field or use result as-is
-    resultContent = toolData?.result?.result_content || toolData?.result_content || result;
+    return toolData?.result?.result_content || toolData?.result_content || result;
   }
-  
-  // Get content_type from toolData
-  const contentType = toolData?.result?.content_type || toolData?.content_type || null;
-  
+}
+
+function formatResult(content) {
+  if (content === null || content === undefined || content === '') return 'No result';
+  if (typeof content === 'object') return JSON.stringify(content, null, 2);
+  return String(content);
+}
+
+const codeSx = {
+  m: 0,
+  p: '10px 12px',
+  bgcolor: 'surface.code',
+  border: '1px solid',
+  borderColor: 'border.default',
+  borderRadius: '10px',
+  fontFamily: 'var(--sp-font-mono)',
+  fontSize: 12.5,
+  lineHeight: 1.55,
+  color: 'text.secondary',
+  overflow: 'auto',
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
+};
+
+function StatusSlot({ state }) {
+  if (state === 'running') return <CircularProgress size={14} thickness={5} aria-label="Running" />;
+  if (state === 'error') return <ErrorIcon sx={{ fontSize: 16, color: 'error.main' }} titleAccess="Failed" />;
+  if (state === 'none') return <Box component="span" sx={{ fontSize: 12, color: 'text.muted' }}>No result</Box>;
+  return <CheckIcon sx={{ fontSize: 16, color: 'success.main' }} titleAccess="Done" />;
+}
+
+/**
+ * A single tool step inside a ToolGroup: name, one-line argument summary and status.
+ * Clicking the row reveals the full parameters and result.
+ */
+/** ToolGroup rebuilds step objects when it re-renders; compare their fields, not their identity. */
+const sameStep = (a, b) => {
+  const x = a.step;
+  const y = b.step;
+  return (
+    x === y ||
+    (x.name === y.name && x.args === y.args && x.result === y.result && x.toolData === y.toolData && x.state === y.state)
+  );
+};
+
+const ToolMessage = React.memo(function ToolMessage({ step }) {
+  const [open, setOpen] = useState(false);
+  const { name, args, result, toolData, state } = step;
+  const detailId = React.useId();
+
+  // Parsing and pretty-printing large JSON results is only needed once the step is expanded,
+  // and only again when the step data changes.
+  const hasResult = state !== 'running' && state !== 'none';
+  const resultText = useMemo(
+    () => (open && hasResult ? formatResult(extractResult(result, toolData)) : null),
+    [open, hasResult, result, toolData]
+  );
+  const argsText = useMemo(() => (open ? JSON.stringify(args || {}, null, 2) : null), [open, args]);
   const messages = toolData?.result?.messages || toolData?.messages || null;
-  const statusInfo = toolData?.result?.status || status;
-
-  // Auto-collapse parameters after 1 second
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setParamsExpanded(false);
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, []);
-
-  // Check if result content is tall enough to need collapsing
-  useEffect(() => {
-    if (resultRef.current) {
-      const height = resultRef.current.scrollHeight;
-      setShouldShowResultToggle(height > 100);
-    }
-  }, [resultContent]);
-
-  const statusClass = statusInfo === 'error' ? 'tool-status-error' : 'tool-status-success';
-  const statusText = statusInfo === 'error' ? 'error' : 'success';
-  
-  // Format result content for display with code block if content_type is available
-  const formatResultContent = (content, type) => {
-    if (content === null || content === undefined) return 'No result';
-    
-    // If we have a content type, wrap in markdown code block
-    if (type) {
-      if (typeof content === 'object') {
-        content = JSON.stringify(content, null, 2);
-      }
-      const contentStr = String(content);
-      // Use the type as the language identifier (ReactMarkdown will render it as a code block)
-      // For text/plaintext, still use "text" as language to ensure code block rendering
-      const lang = (type === 'plaintext') ? 'text' : type;
-      return `\`\`\`${lang}\n${contentStr}\n\`\`\``;
-    }
-    
-    // Otherwise format normally (but still wrap in code block for consistency)
-    if (typeof content === 'string') {
-      return `\`\`\`text\n${content}\n\`\`\``;
-    }
-    if (typeof content === 'object') {
-      return `\`\`\`json\n${JSON.stringify(content, null, 2)}\n\`\`\``;
-    }
-    return `\`\`\`text\n${String(content)}\n\`\`\``;
-  };
+  const messagesText = useMemo(
+    () =>
+      open && messages && messages.length > 0
+        ? messages.map((m) => (typeof m === 'string' ? m : JSON.stringify(m, null, 2))).join('\n\n')
+        : null,
+    [open, messages]
+  );
 
   return (
-    <div className="chat-message message-tool">
-      <div className="message-content tool-message-content">
-        {/* Tool name as title */}
-        <div className="tool-message-header">
-          <span className="tool-name">{toolName}</span>
-        </div>
-
-        {/* Parameters section - auto-collapses after 1 second */}
-        <div className="tool-params-section">
-          <button
-            className="tool-params-toggle"
-            onClick={() => setParamsExpanded(!paramsExpanded)}
-            aria-label={paramsExpanded ? "Hide parameters" : "Show parameters"}
+    <Box>
+      <ButtonBase
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-controls={open ? detailId : undefined}
+        sx={{
+          width: '100%',
+          justifyContent: 'space-between',
+          gap: 1.5,
+          minHeight: 36,
+          px: 0.5,
+          borderRadius: '8px',
+          textAlign: 'left',
+          fontSize: 13,
+          '&:hover': { bgcolor: 'surface.hover' },
+        }}
+      >
+        <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0 }}>
+          <Box component="span" sx={{ fontFamily: 'var(--sp-font-mono)', color: 'text.muted', flexShrink: 0 }}>
+            {name}
+          </Box>
+          <Box
+            component="span"
+            sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'text.primary' }}
           >
-            <span className="tool-params-label">Parameters</span>
-            <span className="tool-params-icon">{paramsExpanded ? '▼' : '▶'}</span>
-          </button>
-          {paramsExpanded && (
-            <div className="tool-params-content">
-              <pre className="tool-params-json">
-                {JSON.stringify(args, null, 2)}
-              </pre>
-            </div>
+            {summarizeArgs(args)}
+          </Box>
+        </Box>
+        <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
+          <StatusSlot state={state} />
+          <ExpandMoreIcon
+            sx={{ fontSize: 16, color: 'text.muted', transition: 'transform 0.15s', transform: open ? 'rotate(180deg)' : 'none' }}
+          />
+        </Box>
+      </ButtonBase>
+      {open && (
+        <Box id={detailId} sx={{ display: 'flex', flexDirection: 'column', gap: 1, py: 1, px: 0.5 }}>
+          <Box sx={{ fontSize: 12, color: 'text.muted' }}>Parameters</Box>
+          <Box component="pre" sx={{ ...codeSx, maxHeight: 320 }}>
+            {argsText}
+          </Box>
+          {resultText !== null && (
+            <>
+              <Box sx={{ fontSize: 12, color: 'text.muted' }}>Result</Box>
+              <Box component="pre" sx={{ ...codeSx, maxHeight: 320 }}>
+                {resultText}
+              </Box>
+            </>
           )}
-        </div>
-
-        {/* Results section - collapsible markdown */}
-        <div className="tool-result-section">
-          <div 
-            ref={resultRef}
-            className={`tool-result-content ${!resultExpanded && shouldShowResultToggle ? 'tool-result-collapsed' : ''}`}
-          >
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-              {formatResultContent(resultContent, contentType)}
-            </ReactMarkdown>
-          </div>
-          {shouldShowResultToggle && (
-            <button 
-              className="tool-result-toggle" 
-              onClick={() => setResultExpanded(!resultExpanded)}
-              aria-label={resultExpanded ? "Show less" : "Show more"}
-            >
-              {resultExpanded ? '▲ Show less' : '▼ Show more'}
-            </button>
+          {messagesText !== null && (
+            <>
+              <Box sx={{ fontSize: 12, color: 'text.muted' }}>Messages ({messages.length})</Box>
+              <Box component="pre" sx={{ ...codeSx, maxHeight: 320 }}>
+                {messagesText}
+              </Box>
+            </>
           )}
-        </div>
-
-        {/* Messages section - if available */}
-        {messages && messages.length > 0 && (
-          <div className="tool-messages-section">
-            <button
-              className="tool-messages-toggle"
-              onClick={() => setMessagesExpanded(!messagesExpanded)}
-              aria-label={messagesExpanded ? "Hide messages" : "Show messages"}
-            >
-              <span className="tool-messages-label">Messages ({messages.length})</span>
-              <span className="tool-messages-icon">{messagesExpanded ? '▼' : '▶'}</span>
-            </button>
-            {messagesExpanded && (
-              <div className="tool-messages-content">
-                {messages.map((msg, index) => (
-                  <div key={index} className="tool-message-item">
-                    {typeof msg === 'string' ? (
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg}</ReactMarkdown>
-                    ) : (
-                      <pre className="tool-message-json">
-                        {JSON.stringify(msg, null, 2)}
-                      </pre>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Status tag - bottom right */}
-        <div className={`tool-status-tag ${statusClass}`}>
-          {statusText}
-        </div>
-      </div>
-    </div>
+        </Box>
+      )}
+    </Box>
   );
-});
-
-ToolMessage.displayName = 'ToolMessage';
+}, sameStep);
 
 export default ToolMessage;
-

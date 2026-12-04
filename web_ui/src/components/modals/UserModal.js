@@ -9,24 +9,18 @@ import {
   Box,
   Typography,
   Avatar,
-  Divider,
-  List,
-  ListItem,
-  ListItemText,
   IconButton,
   Chip,
   Alert,
   TextField,
   Collapse,
+  Tooltip,
 } from '@mui/material';
+import { useTheme } from '@mui/material/styles';
 import {
   Close as CloseIcon,
-  Person as PersonIcon,
-  Email as EmailIcon,
-  CalendarToday as CalendarIcon,
+  ContentCopy as CopyIcon,
   Logout as LogoutIcon,
-  Verified as VerifiedIcon,
-  Cancel as CancelIcon,
   Lock as LockIcon,
   ExpandMore as ExpandMoreIcon,
   ExpandLess as ExpandLessIcon,
@@ -40,6 +34,7 @@ import { useNavigate } from 'react-router-dom';
  * @param {function} onClose - Callback to close modal
  */
 function UserModal({ isOpen, onClose }) {
+  const theme = useTheme();
   const { user, logout, isAuthenticated, getAuthHeaders } = useAuth();
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -51,6 +46,8 @@ function UserModal({ isOpen, onClose }) {
   });
   const [passwordError, setPasswordError] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordNotice, setPasswordNotice] = useState('');
+  const [idCopied, setIdCopied] = useState(false);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -88,8 +85,24 @@ function UserModal({ isOpen, onClose }) {
     return username.substring(0, 2).toUpperCase();
   };
 
+  const handleCopyId = async () => {
+    try {
+      await navigator.clipboard.writeText(user.id);
+      setIdCopied(true);
+      setTimeout(() => setIdCopied(false), 1500);
+    } catch (error) {
+      console.error('Could not copy user id:', error);
+    }
+  };
+
+  const resetPasswordForm = () => {
+    setPasswordError('');
+    setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  };
+
   const handlePasswordChange = async () => {
     setPasswordError('');
+    setPasswordNotice('');
     
     // Validation
     if (!passwordForm.currentPassword || !passwordForm.newPassword || !passwordForm.confirmPassword) {
@@ -130,7 +143,7 @@ function UserModal({ isOpen, onClose }) {
         });
         setShowPasswordChange(false);
         setPasswordError('');
-        alert('Password changed successfully');
+        setPasswordNotice('Password updated');
       } else {
         const error = await response.json();
         setPasswordError(error.detail || 'Failed to change password');
@@ -143,180 +156,190 @@ function UserModal({ isOpen, onClose }) {
     }
   };
 
+  const detailLabelSx = { fontSize: 12, color: 'text.muted' };
+  const detailValueSx = { fontSize: 14, color: 'text.primary' };
+
   return (
     <Dialog
       open={isOpen}
       onClose={onClose}
-      maxWidth="sm"
+      maxWidth="xs"
       fullWidth
-      PaperProps={{
-        sx: {
-          bgcolor: '#111827',
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-          borderRadius: 3,
-        },
-      }}
+      aria-labelledby="account-title"
+      PaperProps={{ sx: { maxWidth: 520 } }}
     >
-      <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Typography variant="h6" sx={{ fontWeight: 600 }}>
-          User Profile
-        </Typography>
-        <IconButton onClick={onClose} size="small" sx={{ color: 'text.secondary' }}>
-          <CloseIcon />
+      <DialogTitle
+        id="account-title"
+        sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', pr: 1 }}
+      >
+        Account
+        <IconButton aria-label="Close account" onClick={onClose}>
+          <CloseIcon fontSize="small" />
         </IconButton>
       </DialogTitle>
 
-      <DialogContent>
-        {/* Profile Header */}
-        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', mb: 3, mt: 2 }}>
+      <DialogContent sx={{ px: 0, pb: 0 }}>
+        {/* Profile header */}
+        <Box
+          sx={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 0.5,
+            px: 3,
+            pt: 1,
+            pb: 3,
+            textAlign: 'center',
+          }}
+        >
           <Avatar
             sx={{
-              width: 80,
-              height: 80,
-              bgcolor: 'primary.main',
-              mb: 2,
-              fontSize: '2rem',
+              width: 56,
+              height: 56,
+              mb: 1,
+              fontSize: 20,
+              fontWeight: 600,
+              bgcolor: 'surface.selected',
+              color: 'text.primary',
             }}
           >
             {getInitials(user.username)}
           </Avatar>
-          <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5 }}>
+          <Typography sx={{ fontSize: 20, fontWeight: 600, lineHeight: 1.3 }}>
             {user.username}
           </Typography>
-          <Typography variant="body2" sx={{ color: 'text.secondary', mb: 1 }}>
+          <Typography sx={{ fontSize: 14, color: 'text.muted', overflowWrap: 'anywhere' }}>
             {user.email}
           </Typography>
-          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: 'center' }}>
-            {user.roles && user.roles.map((role) => (
-              <Chip
-                key={role}
-                label={role}
-                size="small"
-                color={role === 'admin' ? 'primary' : 'default'}
-                sx={{ textTransform: 'capitalize' }}
-              />
-            ))}
-            {user.is_verified ? (
-              <Chip
-                icon={<VerifiedIcon />}
-                label="Verified"
-                size="small"
-                color="success"
-              />
-            ) : (
-              <Chip
-                icon={<CancelIcon />}
-                label="Unverified"
-                size="small"
-                color="default"
-              />
-            )}
-            {!user.is_active && (
-              <Chip
-                label="Inactive"
-                size="small"
-                color="error"
-              />
+          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: 'center', pt: 1 }}>
+            {user.roles &&
+              user.roles.map((role) => (
+                <Chip key={role} label={role} size="small" variant="outlined" />
+              ))}
+            {user.is_verified && (
+              <Chip label="Verified" size="small" variant="outlined" color="success" />
             )}
           </Box>
         </Box>
 
-        <Divider sx={{ my: 2 }} />
+        {(!user.is_active || !user.is_verified) && (
+          <Box sx={{ px: 3, pb: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+            {!user.is_active && (
+              <Alert severity="warning">
+                Your account is inactive. Contact an administrator.
+              </Alert>
+            )}
+            {!user.is_verified && (
+              <Alert severity="info">Your email address has not been verified yet.</Alert>
+            )}
+          </Box>
+        )}
 
-        {/* User Information */}
-        <List dense>
-          <ListItem>
-            <PersonIcon sx={{ mr: 2, color: 'text.secondary' }} />
-            <ListItemText
-              primary="User ID"
-              secondary={user.id.substring(0, 8) + '...'}
-              primaryTypographyProps={{ variant: 'body2', color: 'text.secondary' }}
-              secondaryTypographyProps={{ variant: 'body1', fontFamily: 'monospace' }}
-            />
-          </ListItem>
-
-          <ListItem>
-            <EmailIcon sx={{ mr: 2, color: 'text.secondary' }} />
-            <ListItemText
-              primary="Email"
-              secondary={user.email}
-              primaryTypographyProps={{ variant: 'body2', color: 'text.secondary' }}
-              secondaryTypographyProps={{ variant: 'body1' }}
-            />
-          </ListItem>
-
-          <ListItem>
-            <CalendarIcon sx={{ mr: 2, color: 'text.secondary' }} />
-            <ListItemText
-              primary="Member Since"
-              secondary={formatDate(user.created_at)}
-              primaryTypographyProps={{ variant: 'body2', color: 'text.secondary' }}
-              secondaryTypographyProps={{ variant: 'body1' }}
-            />
-          </ListItem>
-
+        {/* Details */}
+        <Box
+          component="dl"
+          sx={{
+            m: 0,
+            px: 3,
+            display: 'grid',
+            gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' },
+            columnGap: 3,
+            borderTop: 1,
+            borderColor: 'border.default',
+          }}
+        >
+          <Box
+            sx={{
+              py: 1.5,
+              borderBottom: 1,
+              borderColor: 'border.default',
+              gridColumn: '1 / -1',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1,
+            }}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Box component="dt" sx={detailLabelSx}>
+                User ID
+              </Box>
+              <Box
+                component="dd"
+                sx={{
+                  m: 0,
+                  fontSize: 13,
+                  fontFamily: theme.typography.fontFamilyMono,
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                {user.id}
+              </Box>
+            </Box>
+            <Tooltip title={idCopied ? 'Copied' : 'Copy user ID'}>
+              <IconButton aria-label="Copy user ID" onClick={handleCopyId}>
+                <CopyIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          </Box>
+          <Box sx={{ py: 1.5, borderBottom: 1, borderColor: 'border.default' }}>
+            <Box component="dt" sx={detailLabelSx}>
+              Member since
+            </Box>
+            <Box component="dd" sx={{ m: 0, ...detailValueSx }}>
+              {formatDate(user.created_at)}
+            </Box>
+          </Box>
           {user.last_login && (
-            <ListItem>
-              <CalendarIcon sx={{ mr: 2, color: 'text.secondary' }} />
-              <ListItemText
-                primary="Last Login"
-                secondary={formatDate(user.last_login)}
-                primaryTypographyProps={{ variant: 'body2', color: 'text.secondary' }}
-                secondaryTypographyProps={{ variant: 'body1' }}
-              />
-            </ListItem>
+            <Box sx={{ py: 1.5, borderBottom: 1, borderColor: 'border.default' }}>
+              <Box component="dt" sx={detailLabelSx}>
+                Last login
+              </Box>
+              <Box component="dd" sx={{ m: 0, ...detailValueSx }}>
+                {formatDate(user.last_login)}
+              </Box>
+            </Box>
           )}
-        </List>
+        </Box>
 
-        <Divider sx={{ my: 2 }} />
-
-        {/* Account Status */}
-        {!user.is_active && (
-          <Alert severity="warning" sx={{ mb: 2 }}>
-            Your account is currently inactive. Please contact an administrator.
-          </Alert>
-        )}
-
-        {!user.is_verified && (
-          <Alert severity="info" sx={{ mb: 2 }}>
-            Your email address has not been verified yet.
-          </Alert>
-        )}
-
-        {/* Password Change Section */}
-        <Divider sx={{ my: 2 }} />
-        <Box>
+        {/* Change password */}
+        <Box sx={{ px: 3, pt: 2.5, pb: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          {passwordNotice && !showPasswordChange && (
+            <Alert severity="success" onClose={() => setPasswordNotice('')}>
+              {passwordNotice}
+            </Alert>
+          )}
           <Button
             fullWidth
             variant="outlined"
-            startIcon={<LockIcon />}
+            startIcon={<LockIcon fontSize="small" />}
             endIcon={showPasswordChange ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+            aria-expanded={showPasswordChange}
+            aria-controls="change-password-panel"
             onClick={() => {
               setShowPasswordChange(!showPasswordChange);
-              setPasswordError('');
-              setPasswordForm({
-                currentPassword: '',
-                newPassword: '',
-                confirmPassword: '',
-              });
+              setPasswordNotice('');
+              resetPasswordForm();
             }}
-            sx={{ mb: 2 }}
+            sx={{
+              justifyContent: 'space-between',
+              borderRadius: '10px',
+              px: 2,
+              '& .MuiButton-startIcon': { mr: 1.25 },
+              '& .MuiButton-endIcon': { ml: 'auto', color: 'text.muted' },
+            }}
           >
-            Change Password
+            Change password
           </Button>
 
-          <Collapse in={showPasswordChange}>
-            <Box sx={{ p: 2, bgcolor: 'rgba(0, 0, 0, 0.1)', borderRadius: 2 }}>
-              {passwordError && (
-                <Alert severity="error" sx={{ mb: 2 }}>
-                  {passwordError}
-                </Alert>
-              )}
+          <Collapse in={showPasswordChange} unmountOnExit id="change-password-panel">
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {passwordError && <Alert severity="error">{passwordError}</Alert>}
               <TextField
                 fullWidth
-                label="Current Password"
+                label="Current password"
                 type="password"
-                margin="normal"
+                autoComplete="current-password"
                 value={passwordForm.currentPassword}
                 onChange={(e) =>
                   setPasswordForm({ ...passwordForm, currentPassword: e.target.value })
@@ -325,9 +348,9 @@ function UserModal({ isOpen, onClose }) {
               />
               <TextField
                 fullWidth
-                label="New Password"
+                label="New password"
                 type="password"
-                margin="normal"
+                autoComplete="new-password"
                 value={passwordForm.newPassword}
                 onChange={(e) =>
                   setPasswordForm({ ...passwordForm, newPassword: e.target.value })
@@ -337,36 +360,31 @@ function UserModal({ isOpen, onClose }) {
               />
               <TextField
                 fullWidth
-                label="Confirm New Password"
+                label="Confirm new password"
                 type="password"
-                margin="normal"
+                autoComplete="new-password"
                 value={passwordForm.confirmPassword}
                 onChange={(e) =>
                   setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })
                 }
                 disabled={changingPassword}
               />
-              <Box sx={{ display: 'flex', gap: 1, mt: 2 }}>
+              <Box sx={{ display: 'flex', gap: 1.25 }}>
                 <Button
                   variant="contained"
                   onClick={handlePasswordChange}
                   disabled={changingPassword}
-                  fullWidth
+                  sx={{ flex: 1 }}
                 >
-                  {changingPassword ? 'Changing...' : 'Change Password'}
+                  {changingPassword ? 'Updating...' : 'Update password'}
                 </Button>
                 <Button
-                  variant="outlined"
                   onClick={() => {
                     setShowPasswordChange(false);
-                    setPasswordError('');
-                    setPasswordForm({
-                      currentPassword: '',
-                      newPassword: '',
-                      confirmPassword: '',
-                    });
+                    resetPasswordForm();
                   }}
                   disabled={changingPassword}
+                  sx={{ flex: 1 }}
                 >
                   Cancel
                 </Button>
@@ -376,18 +394,18 @@ function UserModal({ isOpen, onClose }) {
         </Box>
       </DialogContent>
 
-      <DialogActions sx={{ px: 3, pb: 3, flexDirection: 'column', gap: 1 }}>
+      <DialogActions
+        sx={{ justifyContent: 'space-between', borderTop: 1, borderColor: 'border.default' }}
+      >
         <Button
           onClick={handleLogout}
-          variant="outlined"
           color="error"
-          fullWidth
-          startIcon={<LogoutIcon />}
+          startIcon={<LogoutIcon fontSize="small" />}
           disabled={loggingOut}
         >
-          {loggingOut ? 'Logging out...' : 'Logout'}
+          {loggingOut ? 'Logging out...' : 'Log out'}
         </Button>
-        <Button onClick={onClose} variant="contained" fullWidth>
+        <Button onClick={onClose} variant="outlined">
           Close
         </Button>
       </DialogActions>
@@ -396,4 +414,3 @@ function UserModal({ isOpen, onClose }) {
 }
 
 export default UserModal;
-
