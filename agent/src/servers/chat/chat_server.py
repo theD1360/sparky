@@ -11,10 +11,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import aiofiles
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Query,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from middleware.auth_middleware import get_current_user
 from pydantic import BaseModel
 
 # Import the necessary components for the agent orchestrator
@@ -1174,8 +1183,19 @@ async def get_file_thumbnail(file_id: str, max_size: int = 200):
             logger.error(f"Invalid file ID format: {file_id}")
             raise HTTPException(status_code=400, detail="Invalid file ID")
 
-        # Extract the actual filename
-        filename = file_id.replace("file:", "")
+        # Extract the actual filename. It must be a bare name inside uploads/:
+        # reject path separators and parent references so a crafted id cannot
+        # read files outside the uploads directory.
+        filename = file_id[len("file:"):]
+        if (
+            not filename
+            or filename != os.path.basename(filename)
+            or "\\" in filename
+            or filename in (".", "..")
+            or "\x00" in filename
+        ):
+            logger.error("Rejected thumbnail request with unsafe file id")
+            raise HTTPException(status_code=400, detail="Invalid file ID")
         file_path = f"uploads/{filename}"
 
         logger.info(f"Looking for file at: {file_path}")
@@ -1211,14 +1231,26 @@ async def get_file_thumbnail(file_id: str, max_size: int = 200):
 
 
 @app.post("/upload_file")
-async def upload_file(chat_id: str, user_id: str, file: UploadFile = File(...)):
-    """Upload a file and store it, creating a corresponding node in the knowledge graph."""
+async def upload_file(
+    chat_id: str,
+    user_id: Optional[str] = None,
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_user),
+):
+    """Upload a file and store it, creating a corresponding node in the knowledge graph.
+
+    Requires a logged-in user. The uploader is always the authenticated user:
+    the legacy ``user_id`` query parameter is ignored, so a caller cannot upload
+    into someone else's chat by naming their id. The chat must be one the
+    authenticated user currently has open.
+    """
     import re
 
     from fastapi import HTTPException
 
-    if not chat_id or not user_id:
-        raise HTTPException(status_code=400, detail="chat_id and user_id are required")
+    user_id = str(current_user.id)
+    if not chat_id:
+        raise HTTPException(status_code=400, detail="chat_id is required")
 
     # Security: File size limit (10MB)
     MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB in bytes
@@ -1816,7 +1848,7 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                                 type=MessageType.error,
                                 data=ErrorPayload(message=error_text),
                                 user_id=user_id,
-                                chat_id=current_chat_id,
+                                chat_id=payload.chat_id,
                             ).to_text()
                         )
                     except Exception as send_exc:
@@ -1880,7 +1912,7 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                                 type=MessageType.error,
                                 data=ErrorPayload(message=error_text),
                                 user_id=user_id,
-                                chat_id=current_chat_id,
+                                chat_id=payload.chat_id,
                             ).to_text()
                         )
                     except Exception as send_exc:
@@ -1977,6 +2009,11 @@ if BUILD_DIR:
     async def favicon():
         """Serve favicon."""
         return FileResponse(os.path.join(BUILD_DIR, "favicon.ico"))
+
+    @app.get("/spark.svg")
+    async def spark_logo():
+        """Serve the Sparky mark (favicon and notification icon)."""
+        return FileResponse(os.path.join(BUILD_DIR, "spark.svg"))
 
     @app.get("/robot-logo.svg")
     async def logo():

@@ -9,7 +9,8 @@ const SETTINGS_KEY = 'sparky_settings';
  * Default settings
  */
 const DEFAULT_SETTINGS = {
-  theme: 'blue', // blue, purple, green, orange
+  themeMode: 'system', // 'system' | 'dark' | 'light'
+  accent: 'spark', // see ACCENTS in styles/tokens.js
   notifications: true,
   soundEffects: false,
   autoSave: true,
@@ -26,6 +27,36 @@ const DEFAULT_SETTINGS = {
 };
 
 /**
+ * Migrate legacy stored settings: old colour themes (`themeName` / `theme`)
+ * become themeMode 'dark' and are dropped.
+ */
+function migrateSettings(stored) {
+  const next = { ...stored };
+  const hadLegacy = 'themeName' in next || 'theme' in next;
+  delete next.themeName;
+  delete next.theme;
+  if (hadLegacy && !next.themeMode) next.themeMode = 'dark';
+  return next;
+}
+
+/**
+ * Read just the appearance settings from localStorage (used by the root theme hook).
+ * @returns {{themeMode: string, accent: string}}
+ */
+export function readStoredAppearance() {
+  try {
+    const saved = localStorage.getItem(SETTINGS_KEY);
+    if (saved) {
+      const merged = { ...DEFAULT_SETTINGS, ...migrateSettings(JSON.parse(saved)) };
+      return { themeMode: merged.themeMode, accent: merged.accent };
+    }
+  } catch (error) {
+    console.error('Error loading appearance:', error);
+  }
+  return { themeMode: DEFAULT_SETTINGS.themeMode, accent: DEFAULT_SETTINGS.accent };
+}
+
+/**
  * Custom hook for managing application settings
  * @returns {Object} Settings state and methods
  */
@@ -36,7 +67,7 @@ export const useSettings = () => {
       const saved = localStorage.getItem(SETTINGS_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        return { ...DEFAULT_SETTINGS, ...parsed };
+        return { ...DEFAULT_SETTINGS, ...migrateSettings(parsed) };
       }
     } catch (error) {
       console.error('Error loading settings:', error);
@@ -119,8 +150,8 @@ export const useSettings = () => {
     const hasPermission = await requestNotificationPermission();
     if (hasPermission) {
       new Notification(title, {
-        icon: '/robot-logo.svg',
-        badge: '/robot-logo.svg',
+        icon: '/spark.svg',
+        badge: '/spark.svg',
         ...options,
       });
     }

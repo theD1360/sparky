@@ -1,328 +1,196 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Box,
-  Typography,
-  Button,
-  Container,
-  Stack,
-  Card,
-  CardContent,
-  Grid,
-  useTheme,
-  useMediaQuery,
-} from '@mui/material';
-import {
-  Chat as ChatIcon,
-  Code as CodeIcon,
-  Speed as SpeedIcon,
-  Memory as MemoryIcon,
-  Psychology as PsychologyIcon,
-  AutoAwesome as AutoAwesomeIcon,
-  Login as LoginIcon,
-  PersonAdd as PersonAddIcon,
-} from '@mui/icons-material';
+import { Box, Typography, Button } from '@mui/material';
+import ChatBubbleOutlineIcon from '@mui/icons-material/ChatBubbleOutline';
+import TerminalOutlinedIcon from '@mui/icons-material/TerminalOutlined';
+import HubOutlinedIcon from '@mui/icons-material/HubOutlined';
+import AttachFileOutlinedIcon from '@mui/icons-material/AttachFileOutlined';
 import { useAuth } from '../components/auth/AuthProvider';
+import { SparkMark } from '../components/common';
+
+const FEATURES = [
+  {
+    Icon: ChatBubbleOutlineIcon,
+    title: 'Conversations',
+    description: 'Chat with an agent that keeps the context of each conversation.',
+  },
+  {
+    Icon: TerminalOutlinedIcon,
+    title: 'Tools',
+    description: 'Web fetch, search, files, git and shell through MCP servers.',
+  },
+  {
+    Icon: HubOutlinedIcon,
+    title: 'Memory',
+    description: 'Builds a knowledge graph from past chats and research, in the background.',
+  },
+  {
+    Icon: AttachFileOutlinedIcon,
+    title: 'Files and resources',
+    description: 'Attach files and reference resources with @ while you type.',
+  },
+];
 
 function Home() {
   const navigate = useNavigate();
-  const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const { isAuthenticated } = useAuth();
-
-  const features = [
-    {
-      icon: <ChatIcon sx={{ fontSize: 40, color: 'primary.main' }} />,
-      title: 'Intelligent Conversations',
-      description: 'Engage in natural, context-aware conversations powered by advanced AI.',
-    },
-    {
-      icon: <CodeIcon sx={{ fontSize: 40, color: 'primary.main' }} />,
-      title: 'Tool Integration',
-      description: 'Access a wide range of tools and capabilities through simple commands.',
-    },
-    {
-      icon: <SpeedIcon sx={{ fontSize: 40, color: 'primary.main' }} />,
-      title: 'Fast & Responsive',
-      description: 'Real-time WebSocket connections for instant, seamless interactions.',
-    },
-    {
-      icon: <MemoryIcon sx={{ fontSize: 40, color: 'primary.main' }} />,
-      title: 'Context Awareness',
-      description: 'Maintains conversation history and context across multiple sessions.',
-    },
-    {
-      icon: <PsychologyIcon sx={{ fontSize: 40, color: 'primary.main' }} />,
-      title: 'Smart Assistance',
-      description: 'Get help with tasks, questions, and problem-solving in real-time.',
-    },
-    {
-      icon: <AutoAwesomeIcon sx={{ fontSize: 40, color: 'primary.main' }} />,
-      title: 'Rich Features',
-      description: 'File uploads, autocomplete, prompts, and resources at your fingertips.',
-    },
-  ];
 
   return (
     <Box
       sx={{
         minHeight: '100vh',
         bgcolor: 'background.default',
+        color: 'text.primary',
         display: 'flex',
         flexDirection: 'column',
       }}
     >
-      {/* Hero Section */}
-      <Container maxWidth="lg" sx={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', py: 8 }}>
-        <Stack spacing={6} alignItems="center" textAlign="center">
-          {/* Logo and Title */}
-          <Box>
-            <Box
-              component="img"
-              src="/robot-logo.svg"
-              alt="Sparky"
-              sx={{
-                height: isMobile ? 80 : 120,
-                width: isMobile ? 80 : 120,
-                mb: 3,
-                animation: 'float 3s ease-in-out infinite',
-                '@keyframes float': {
-                  '0%, 100%': {
-                    transform: 'translateY(0px)',
-                  },
-                  '50%': {
-                    transform: 'translateY(-10px)',
-                  },
-                },
-              }}
-            />
-            <Typography
-              variant={isMobile ? 'h3' : 'h2'}
-              sx={{
-                fontWeight: 700,
-                color: 'text.primary',
-                mb: 2,
-                background: 'linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%)',
-                backgroundClip: 'text',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-              }}
-            >
-              Welcome to Sparky Studio
-            </Typography>
-            <Typography
-              variant={isMobile ? 'h6' : 'h5'}
-              sx={{
-                color: 'text.secondary',
-                fontWeight: 300,
-                maxWidth: '800px',
-                mx: 'auto',
-              }}
-            >
-              Your intelligent AI assistant for conversations, problem-solving, and productivity
+      <Box component="header" sx={{ px: 3, borderBottom: 1, borderColor: 'border.default' }}>
+        <Box
+          sx={{
+            maxWidth: 1080,
+            mx: 'auto',
+            minHeight: 72,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 1.5,
+          }}
+        >
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+            <SparkMark size={22} />
+            <Typography component="span" sx={{ fontWeight: 600, fontSize: 16, letterSpacing: '-0.01em' }}>
+              Sparky
             </Typography>
           </Box>
-
-          {/* CTA Buttons */}
-          <Stack direction={isMobile ? 'column' : 'row'} spacing={2} sx={{ mt: 2 }}>
+          <Box component="nav" sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             {isAuthenticated ? (
-              <Button
-                variant="contained"
-                size="large"
-                startIcon={<ChatIcon />}
-                onClick={() => navigate('/chat')}
-                sx={{
-                  px: 6,
-                  py: 2,
-                  fontSize: '1.125rem',
-                  fontWeight: 600,
-                  borderRadius: 3,
-                  bgcolor: 'primary.main',
-                  background: 'linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)',
-                  boxShadow: '0 8px 24px rgba(59, 130, 246, 0.4)',
-                  transition: 'all 0.3s ease',
-                  '&:hover': {
-                    boxShadow: '0 12px 32px rgba(59, 130, 246, 0.6)',
-                    transform: 'translateY(-2px)',
-                    background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                  },
-                }}
-              >
-                Start Chatting
+              <Button variant="outlined" onClick={() => navigate('/chat')}>
+                Open chat
               </Button>
             ) : (
               <>
-                <Button
-                  variant="contained"
-                  size="large"
-                  startIcon={<LoginIcon />}
-                  onClick={() => navigate('/login')}
-                  sx={{
-                    px: 6,
-                    py: 2,
-                    fontSize: '1.125rem',
-                    fontWeight: 600,
-                    borderRadius: 3,
-                    bgcolor: 'primary.main',
-                    background: 'linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)',
-                    boxShadow: '0 8px 24px rgba(59, 130, 246, 0.4)',
-                    transition: 'all 0.3s ease',
-                    '&:hover': {
-                      boxShadow: '0 12px 32px rgba(59, 130, 246, 0.6)',
-                      transform: 'translateY(-2px)',
-                      background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                    },
-                  }}
-                >
-                  Login
+                <Button variant="text" onClick={() => navigate('/login')}>
+                  Log in
                 </Button>
-                <Button
-                  variant="outlined"
-                  size="large"
-                  startIcon={<PersonAddIcon />}
-                  onClick={() => navigate('/register')}
-                  sx={{
-                    px: 6,
-                    py: 2,
-                    fontSize: '1.125rem',
-                    fontWeight: 600,
-                    borderRadius: 3,
-                    borderWidth: 2,
-                    '&:hover': {
-                      borderWidth: 2,
-                      transform: 'translateY(-2px)',
-                    },
-                  }}
-                >
-                  Register
+                <Button variant="outlined" onClick={() => navigate('/register')}>
+                  Sign up
                 </Button>
               </>
             )}
-          </Stack>
-
-          {/* Features Grid */}
-          <Box sx={{ width: '100%', mt: 8 }}>
-            <Typography
-              variant="h4"
-              sx={{
-                fontWeight: 600,
-                color: 'text.primary',
-                mb: 4,
-                textAlign: 'center',
-              }}
-            >
-              What Sparky Can Do
-            </Typography>
-            <Grid container spacing={3} justifyContent="center">
-              {features.map((feature, index) => (
-                <Grid item xs={12} sm={6} md={4} key={index}>
-                  <Card
-                    sx={{
-                      height: '100%',
-                      bgcolor: 'rgba(17, 24, 39, 0.6)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(255, 255, 255, 0.1)',
-                      borderRadius: 3,
-                      transition: 'all 0.3s ease',
-                      '&:hover': {
-                        transform: 'translateY(-4px)',
-                        boxShadow: '0 12px 24px rgba(59, 130, 246, 0.2)',
-                        border: '1px solid rgba(59, 130, 246, 0.3)',
-                      },
-                    }}
-                  >
-                    <CardContent sx={{ p: 3 }}>
-                      <Box sx={{ mb: 2 }}>{feature.icon}</Box>
-                      <Typography
-                        variant="h6"
-                        sx={{
-                          fontWeight: 600,
-                          color: 'text.primary',
-                          mb: 1,
-                        }}
-                      >
-                        {feature.title}
-                      </Typography>
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          color: 'text.secondary',
-                          lineHeight: 1.6,
-                        }}
-                      >
-                        {feature.description}
-                      </Typography>
-                    </CardContent>
-                  </Card>
-                </Grid>
-              ))}
-            </Grid>
           </Box>
+        </Box>
+      </Box>
 
-          {/* Additional CTA */}
+      <Box
+        component="main"
+        sx={{
+          flex: 1,
+          px: 3,
+          pt: { xs: 8, md: 12 },
+          pb: { xs: 8, md: 9 },
+        }}
+      >
+        <Box
+          sx={{
+            maxWidth: 1080,
+            mx: 'auto',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: { xs: 9, md: 12 },
+          }}
+        >
           <Box
+            component="section"
             sx={{
-              mt: 6,
-              p: 4,
-              borderRadius: 3,
-              bgcolor: 'rgba(59, 130, 246, 0.1)',
-              border: '1px solid rgba(59, 130, 246, 0.2)',
-              maxWidth: '700px',
+              maxWidth: 720,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              textAlign: 'center',
+              gap: 3,
             }}
           >
             <Typography
-              variant="h5"
+              variant="h1"
               sx={{
+                m: 0,
+                fontSize: 'clamp(36px, 6vw, 52px)',
                 fontWeight: 600,
-                color: 'text.primary',
-                mb: 2,
+                letterSpacing: '-0.025em',
+                lineHeight: 1.15,
               }}
             >
-              Ready to Get Started?
+              An agent that remembers your work
             </Typography>
-            <Typography
-              variant="body1"
-              sx={{
-                color: 'text.secondary',
-                mb: 3,
-              }}
-            >
-              Start a conversation with Sparky and experience the power of AI-assisted productivity.
+            <Typography sx={{ color: 'text.secondary', fontSize: 18, maxWidth: 560 }}>
+              Chat, research with cited sources, and run tools. Sparky keeps what it learns for next time.
             </Typography>
-            <Button
-              variant="outlined"
-              size="large"
-              startIcon={<ChatIcon />}
-              onClick={() => navigate('/chat')}
-              sx={{
-                px: 4,
-                py: 1.5,
-                borderRadius: 2,
-                borderColor: 'primary.main',
-                color: 'primary.main',
-                fontWeight: 600,
-                '&:hover': {
-                  borderColor: 'primary.light',
-                  bgcolor: 'rgba(59, 130, 246, 0.1)',
-                },
-              }}
-            >
-              Launch Chat Interface
-            </Button>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 1.5, pt: 1 }}>
+              <Button
+                variant="contained"
+                onClick={() => navigate(isAuthenticated ? '/chat' : '/login')}
+              >
+                Start chatting
+              </Button>
+              {!isAuthenticated && (
+                <Button variant="outlined" onClick={() => navigate('/login')}>
+                  Log in
+                </Button>
+              )}
+            </Box>
           </Box>
-        </Stack>
-      </Container>
 
-      {/* Footer */}
+          <Box
+            component="section"
+            aria-labelledby="home-features"
+            sx={{
+              width: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              pt: 5,
+              borderTop: 1,
+              borderColor: 'border.default',
+            }}
+          >
+            <Typography
+              id="home-features"
+              component="h2"
+              sx={{ fontSize: 13, fontWeight: 500, color: 'text.muted', textAlign: 'center' }}
+            >
+              What Sparky can do
+            </Typography>
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gap: '40px 32px',
+              }}
+            >
+              {FEATURES.map(({ Icon, title, description }) => (
+                <Box key={title} sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+                  <Icon aria-hidden="true" sx={{ fontSize: 20, color: 'text.muted' }} />
+                  <Typography component="h3" sx={{ m: 0, fontSize: 15, fontWeight: 600 }}>
+                    {title}
+                  </Typography>
+                  <Typography sx={{ m: 0, fontSize: 14, color: 'text.secondary' }}>
+                    {description}
+                  </Typography>
+                </Box>
+              ))}
+            </Box>
+          </Box>
+        </Box>
+      </Box>
+
       <Box
-        sx={{
-          py: 3,
-          borderTop: '1px solid rgba(255, 255, 255, 0.1)',
-          textAlign: 'center',
-        }}
+        component="footer"
+        sx={{ display: 'flex', justifyContent: 'center', py: 3.5, px: 3, borderTop: 1, borderColor: 'border.default' }}
       >
-        <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-          Sparky Studio - Powered by BadRobot AI
+        <Typography component="span" sx={{ fontSize: 12, color: 'text.muted' }}>
+          Sparky
         </Typography>
       </Box>
     </Box>
@@ -330,4 +198,3 @@ function Home() {
 }
 
 export default Home;
-

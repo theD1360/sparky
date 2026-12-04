@@ -1,67 +1,82 @@
 import React, { useEffect, useRef } from 'react';
-import './AutocompleteDropdown.css';
+import { Box } from '@mui/material';
 
-const AutocompleteDropdown = React.memo(({ items, selectedIndex, onSelect, onClose, type, position }) => {
-  const dropdownRef = useRef(null);
+/**
+ * Slash-command / resource popup, anchored above the composer (the parent must be
+ * `position: relative`). Rendered as a listbox; the input keeps keyboard focus and points at the
+ * active option with aria-activedescendant (combobox pattern, wired in Composer).
+ */
+const AutocompleteDropdown = React.memo(function AutocompleteDropdown({ id, items, selectedIndex, onSelect, type }) {
+  const listRef = useRef(null);
 
   useEffect(() => {
-    // Scroll selected item into view
-    if (dropdownRef.current && selectedIndex >= 0) {
-      const selectedElement = dropdownRef.current.children[selectedIndex];
-      if (selectedElement) {
-        selectedElement.scrollIntoView({ block: 'nearest' });
-      }
+    if (listRef.current && selectedIndex >= 0) {
+      const el = listRef.current.children[selectedIndex];
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
     }
   }, [selectedIndex]);
 
-  if (!items || items.length === 0) {
-    return null;
-  }
+  if (!items || items.length === 0) return null;
 
-  const getItemLabel = (item) => {
-    if (type === 'prompt') {
-      return `/${item.name}`;
-    } else if (type === 'resource') {
-      return `@${item.uri}`;
-    }
-    return item.name || item.uri;
-  };
-
-  const getItemDescription = (item) => {
-    return item.description || '';
-  };
+  const labelOf = (item) => (type === 'prompt' ? `/${item.name}` : type === 'resource' ? `@${item.uri}` : item.name || item.uri);
 
   return (
-    <div 
-      className="autocomplete-dropdown" 
-      ref={dropdownRef}
-      style={{
-        bottom: position?.showAbove ? `${position.bottom}px` : 'auto',
-        top: position?.showAbove ? 'auto' : '100%',
-        left: '0',
-        right: '0',
+    <Box
+      ref={listRef}
+      id={id}
+      role="listbox"
+      aria-label={type === 'prompt' ? 'Commands' : 'Resources'}
+      sx={{
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 'calc(100% + 8px)',
+        maxHeight: 280,
+        overflowY: 'auto',
+        bgcolor: 'surface.paper',
+        border: '1px solid',
+        borderColor: 'border.default',
+        borderRadius: '14px',
+        p: 0.5,
+        zIndex: 20,
       }}
     >
       {items.map((item, index) => (
-        <div
-          key={index}
-          className={`autocomplete-item ${index === selectedIndex ? 'selected' : ''}`}
+        <Box
+          key={`${labelOf(item)}-${index}`}
+          id={`${id}-option-${index}`}
+          role="option"
+          aria-selected={index === selectedIndex}
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => onSelect(item)}
-          onMouseEnter={() => {}}
+          sx={{
+            minHeight: 44,
+            px: 1.5,
+            py: 0.75,
+            borderRadius: '10px',
+            cursor: 'pointer',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+            bgcolor: index === selectedIndex ? 'surface.selected' : 'transparent',
+            '&:hover': { bgcolor: 'surface.hover' },
+          }}
         >
-          <div className="autocomplete-item-label">
-            {getItemLabel(item)}
-          </div>
-          <div className="autocomplete-item-description">
-            {getItemDescription(item)}
-          </div>
-        </div>
+          <Box component="span" sx={{ fontFamily: 'var(--sp-font-mono)', fontSize: 13, color: 'text.primary' }}>
+            {labelOf(item)}
+          </Box>
+          {item.description ? (
+            <Box
+              component="span"
+              sx={{ fontSize: 12, color: 'text.muted', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            >
+              {item.description}
+            </Box>
+          ) : null}
+        </Box>
       ))}
-    </div>
+    </Box>
   );
 });
 
-AutocompleteDropdown.displayName = 'AutocompleteDropdown';
-
 export default AutocompleteDropdown;
-

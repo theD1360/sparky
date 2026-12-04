@@ -8,7 +8,6 @@ import {
   Alert,
   Snackbar,
   CircularProgress,
-  Button,
 } from '@mui/material';
 import {
   Mic as MicIcon,
@@ -41,7 +40,6 @@ function SpeechInput({
 }) {
   const [showError, setShowError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const [forceUpdate, setForceUpdate] = useState(0); // Force re-render for toggle
 
   // Get STT settings
   const { settings } = useSettings();
@@ -243,7 +241,7 @@ function SpeechInput({
     return (
       <Tooltip title="Speech recognition not supported in this browser">
         <span>
-          <IconButton disabled sx={sx}>
+          <IconButton disabled sx={sx} aria-label="Voice input not supported">
             <MicOffIcon />
           </IconButton>
         </span>
@@ -256,7 +254,7 @@ function SpeechInput({
     return (
       <Tooltip title="Loading Whisper model...">
         <span>
-          <IconButton disabled sx={sx}>
+          <IconButton disabled sx={sx} aria-label="Loading voice input">
             <CircularProgress size={20} />
           </IconButton>
         </span>
@@ -280,6 +278,7 @@ function SpeechInput({
       >
         <span>
           <IconButton
+            aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
             onClick={handleToggle}
             disabled={disabled || pauseWhileAssistantSpeaks || !isModelLoaded}
             sx={{
@@ -391,9 +390,9 @@ function SpeechInput({
                 >
                   {transcript}
                   {interimTranscript && (
-                    <span style={{ color: 'rgba(255,255,255,0.5)' }}>
+                    <Box component="span" sx={{ color: 'text.muted' }}>
                       {interimTranscript}
-                    </span>
+                    </Box>
                   )}
                 </Typography>
               ) : (
@@ -451,6 +450,7 @@ function SpeechInput({
             {(transcript && transcript.trim().length > 0 && !isProcessing) && (
               <IconButton
                 size="small"
+                aria-label="Discard transcript"
                 onClick={(e) => {
                   e.stopPropagation();
                   

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { ThemeProvider } from '@mui/material/styles';
@@ -9,7 +9,7 @@ import { AuthProvider } from './components/auth/AuthProvider';
 import Login from './components/auth/Login';
 import Register from './components/auth/Register';
 import ProtectedRoute from './components/auth/ProtectedRoute';
-import { createAppTheme } from './styles/themes';
+import { useAppTheme } from './styles/useAppTheme';
 import reportWebVitals from './reportWebVitals';
 import { configureTransformers } from './utils/transformersConfig';
 import './utils/clearModelCache'; // Import to expose cache utilities globally
@@ -26,45 +26,10 @@ console.log('🧹 Cache utilities loaded. Use window.clearModelCaches() if model
  * Root component with theme switching support
  */
 function Root() {
-  const [currentTheme, setCurrentTheme] = useState(() => {
-    // Load theme from localStorage
-    try {
-      const saved = localStorage.getItem('sparky_settings');
-      if (saved) {
-        const settings = JSON.parse(saved);
-        return createAppTheme(settings.theme || 'blue');
-      }
-    } catch (error) {
-      console.error('Error loading theme:', error);
-    }
-    return createAppTheme('blue');
-  });
-
-  // Listen for theme changes
-  useEffect(() => {
-    const handleStorageChange = (e) => {
-      if (e.key === 'sparky_settings') {
-        try {
-          const settings = JSON.parse(e.newValue);
-          if (settings.theme) {
-            setCurrentTheme(createAppTheme(settings.theme));
-          }
-        } catch (error) {
-          console.error('Error updating theme:', error);
-        }
-      }
-    };
-
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
-  }, []);
-
-  const handleThemeChange = (themeName) => {
-    setCurrentTheme(createAppTheme(themeName));
-  };
+  const { theme, onAppearanceChange } = useAppTheme();
 
   return (
-    <ThemeProvider theme={currentTheme}>
+    <ThemeProvider theme={theme}>
       <CssBaseline />
       <AuthProvider>
         <Routes>
@@ -73,14 +38,14 @@ function Root() {
           {/* Home page is public - no authentication required */}
           <Route
             path="/"
-            element={<App onThemeChange={handleThemeChange} />}
+            element={<App onAppearanceChange={onAppearanceChange} />}
           />
           {/* Chat routes require authentication */}
           <Route
             path="/chat"
             element={
               <ProtectedRoute>
-                <App onThemeChange={handleThemeChange} />
+                <App onAppearanceChange={onAppearanceChange} />
               </ProtectedRoute>
             }
           />
@@ -88,7 +53,7 @@ function Root() {
             path="/chat/:chatId"
             element={
               <ProtectedRoute>
-                <App onThemeChange={handleThemeChange} />
+                <App onAppearanceChange={onAppearanceChange} />
               </ProtectedRoute>
             }
           />

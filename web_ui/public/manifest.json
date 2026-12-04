@@ -1,9 +1,9 @@
 {
   "short_name": "Sparky",
-  "name": "Sparky Studio",
+  "name": "Sparky",
   "icons": [
     {
-      "src": "robot-logo.svg",
+      "src": "spark.svg",
       "type": "image/svg+xml",
       "sizes": "any"
     },
@@ -25,6 +25,6 @@
   ],
   "start_url": ".",
   "display": "standalone",
-  "theme_color": "#0a0e1a",
-  "background_color": "#0a0e1a"
+  "theme_color": "#181818",
+  "background_color": "#181818"
 }

@@ -2,21 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { apiUrl } from '../config';
 import {
   Box,
-  Container,
   Typography,
-  Paper,
-  Grid,
-  Card,
-  CardContent,
   Button,
   IconButton,
-  List,
-  ListItem,
-  ListItemText,
-  ListItemSecondaryAction,
   TextField,
   Chip,
-  Divider,
   Tabs,
   Tab,
   Switch,
@@ -33,11 +23,8 @@ import {
   DialogContent,
   DialogActions,
   Tooltip,
-  FormControl,
-  FormControlLabel,
-  InputLabel,
-  Select,
   MenuItem,
+  useTheme,
 } from '@mui/material';
 import {
   Refresh as RefreshIcon,
@@ -46,15 +33,21 @@ import {
   Delete as DeleteIcon,
   Check as CheckIcon,
   Close as CloseIcon,
-  Memory as MemoryIcon,
-  Storage as StorageIcon,
-  Speed as SpeedIcon,
-  Settings as SettingsIcon,
+  ArrowBack as ArrowBackIcon,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../components/auth/AuthProvider';
+import { ConfirmDialog } from '../components/common';
+
+/** Human-readable text for admin API failures; 401/403 get an explicit permission message. */
+const adminErrorMessage = (status, fallback) =>
+  status === 401 || status === 403
+    ? 'Not authorised: sign in again with an administrator account.'
+    : fallback;
 
 function Admin() {
+  const theme = useTheme();
+  const mono = theme.typography.fontFamilyMono;
   const navigate = useNavigate();
   const { getAuthHeaders } = useAuth();
   const [currentTab, setCurrentTab] = useState(0);
@@ -68,9 +61,6 @@ function Admin() {
   const [systemLoading, setSystemLoading] = useState(false);
   const [editingVar, setEditingVar] = useState(null);
   const [editValue, setEditValue] = useState('');
-  const [showAddVar, setShowAddVar] = useState(false);
-  const [newVarKey, setNewVarKey] = useState('');
-  const [newVarValue, setNewVarValue] = useState('');
   const [showMcpDialog, setShowMcpDialog] = useState(false);
   const [editingMcpServer, setEditingMcpServer] = useState(null);
   const [mcpForm, setMcpForm] = useState({
@@ -83,6 +73,7 @@ function Admin() {
     transport: '',
     bearerToken: '',
     description: '',
+    // eslint-disable-next-line no-template-curly-in-string
     envText: 'PYTHONPATH=${PYTHONPATH:-/app/agent/src}',
     disabled: false,
   });
@@ -101,6 +92,12 @@ function Admin() {
     roles: ['user'],
   });
 
+  // Pending destructive action: { kind: 'server' | 'user', item }
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  // Add-role dialog: { user, value }
+  const [roleDialog, setRoleDialog] = useState(null);
+
   // Load data on mount
   useEffect(() => {
     loadMcpServers();
@@ -110,6 +107,7 @@ function Admin() {
     if (currentTab === 4) {
       loadUsers();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTab]);
 
   const emptyMcpForm = () => ({
@@ -122,6 +120,7 @@ function Admin() {
     transport: '',
     bearerToken: '',
     description: '',
+    // eslint-disable-next-line no-template-curly-in-string
     envText: 'PYTHONPATH=${PYTHONPATH:-/app/agent/src}',
     disabled: false,
   });
@@ -288,10 +287,6 @@ function Admin() {
   };
   
   const handleDeleteUser = async (userId) => {
-    if (!window.confirm('Are you sure you want to delete this user?')) {
-      return;
-    }
-    
     try {
       const response = await fetch(apiUrl(`/api/admin/users/${userId}`), {
         method: 'DELETE',
@@ -367,25 +362,15 @@ function Admin() {
   const loadEnvVars = async () => {
     try {
       setEnvLoading(true);
-      const url = apiUrl('/api/admin/env');
-      console.log('Fetching env vars from:', url);
-      console.log('Full URL:', url);
-      const response = await fetch(url);
-      console.log('Env vars response status:', response.status);
-      console.log('Env vars response URL:', response.url);
-      console.log('Env vars response headers:', response.headers.get('content-type'));
-      
+      const response = await fetch(apiUrl('/api/admin/env'), { headers: getAuthHeaders() });
       const responseText = await response.text();
-      console.log('Env vars response body (first 200 chars):', responseText.substring(0, 200));
-      
+
       if (!response.ok) {
         console.error('Env vars API error:', response.status, responseText);
-        throw new Error(`API returned ${response.status}`);
+        throw new Error(adminErrorMessage(response.status, `API returned ${response.status}`));
       }
-      
-      const data = JSON.parse(responseText);
-      setEnvVars(data);
-      console.log('Environment variables loaded:', data);
+
+      setEnvVars(JSON.parse(responseText));
     } catch (error) {
       console.error('Error loading env vars:', error);
       alert(`Failed to load environment variables: ${error.message}`);
@@ -397,19 +382,16 @@ function Admin() {
   const loadSystemInfo = async () => {
     try {
       setSystemLoading(true);
-      console.log('Fetching system info from /api/admin/system...');
-      const response = await fetch(apiUrl('/api/admin/system'));
-      console.log('System info response status:', response.status);
+      const response = await fetch(apiUrl('/api/admin/system'), { headers: getAuthHeaders() });
       
       if (!response.ok) {
         const errorText = await response.text();
         console.error('System info API error:', response.status, errorText);
-        throw new Error(`API returned ${response.status}: ${errorText}`);
+        throw new Error(adminErrorMessage(response.status, `API returned ${response.status}: ${errorText}`));
       }
       
       const data = await response.json();
       setSystemInfo(data);
-      console.log('System info loaded:', data);
     } catch (error) {
       console.error('Error loading system info:', error);
       alert(`Failed to load system info: ${error.message}`);
@@ -508,7 +490,6 @@ function Admin() {
   };
 
   const handleDeleteMcpServer = async (server) => {
-    if (!window.confirm(`Delete MCP server "${server.name}"?`)) return;
     try {
       const response = await fetch(
         apiUrl(`/api/admin/mcp/servers/${encodeURIComponent(server.name)}`),
@@ -541,7 +522,7 @@ function Admin() {
       }
       await loadMcpServers();
       await loadToolCacheStatus();
-      alert(data.message || 'Toolchains reloaded');
+      alert(data.message || 'Tools reloaded');
     } catch (error) {
       console.error('Error reloading MCP toolchains:', error);
       alert(`Failed to reload: ${error.message}`);
@@ -552,16 +533,19 @@ function Admin() {
     try {
       const response = await fetch(apiUrl(`/api/admin/env/${key}`), {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ value }),
       });
+      if (response.status === 401 || response.status === 403) {
+        alert(adminErrorMessage(response.status, 'Failed to update variable'));
+        return;
+      }
       const data = await response.json();
       
       if (data.success) {
-        console.log('Env var updated:', key, '=', value);
         await loadEnvVars(); // Reload to show updated value
       } else {
-        alert(`Failed to update: ${data.message || 'Unknown error'}`);
+        alert(`Failed to update: ${data.message || data.detail || 'Unknown error'}`);
       }
     } catch (error) {
       console.error('Error updating env var:', error);
@@ -570,200 +554,256 @@ function Admin() {
   };
 
 
-  const formatAge = (ageMinutes) => {
-    if (ageMinutes < 1) return '< 1 min';
-    if (ageMinutes < 60) return `${Math.round(ageMinutes)} min`;
-    const hours = Math.floor(ageMinutes / 60);
-    const mins = Math.round(ageMinutes % 60);
-    return `${hours}h ${mins}m`;
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    try {
+      if (pendingDelete.kind === 'server') {
+        await handleDeleteMcpServer(pendingDelete.item);
+      } else {
+        await handleDeleteUser(pendingDelete.item.id);
+      }
+    } finally {
+      setDeleting(false);
+      setPendingDelete(null);
+    }
+  };
+
+  const tableSx = {
+    border: 1,
+    borderColor: 'border.default',
+    borderRadius: '14px',
+    overflowX: 'auto',
+    bgcolor: 'surface.paper',
+  };
+  const emptyCell = (colSpan, text) => (
+    <TableRow>
+      <TableCell colSpan={colSpan} align="center">
+        <Typography sx={{ fontSize: 14, color: 'text.muted', py: 2 }}>{text}</Typography>
+      </TableCell>
+    </TableRow>
+  );
+  const monoInput = { input: { sx: { fontFamily: mono } } };
+  const spinner = (
+    <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+      <CircularProgress aria-label="Loading" />
+    </Box>
+  );
+  const sectionHeader = (title, caption, actions) => (
+    <Box
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: 1.5,
+        mb: 2,
+      }}
+    >
+      <Box sx={{ minWidth: 0 }}>
+        <Typography component="h2" sx={{ fontSize: 18, fontWeight: 600 }}>
+          {title}
+        </Typography>
+        {caption}
+      </Box>
+      {actions}
+    </Box>
+  );
+  const statGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 2 };
+  const statCard = (label, value, detail) => (
+    <Box
+      sx={{
+        border: 1,
+        borderColor: 'border.default',
+        borderRadius: '14px',
+        bgcolor: 'surface.paper',
+        p: 2.5,
+      }}
+    >
+      <Typography sx={{ fontSize: 13, color: 'text.muted' }}>{label}</Typography>
+      <Typography sx={{ fontSize: 28, fontWeight: 600, lineHeight: 1.3 }}>{value}</Typography>
+      {detail && <Typography sx={{ fontSize: 13, color: 'text.muted' }}>{detail}</Typography>}
+    </Box>
+  );
+  const uptimeH = systemInfo ? Math.floor(systemInfo.uptime_seconds / 3600) : 0;
+  const uptimeM = systemInfo ? Math.floor((systemInfo.uptime_seconds % 3600) / 60) : 0;
+  const closeMcpDialog = () => setShowMcpDialog(false);
+  const submitRole = () => {
+    if (roleDialog && roleDialog.value.trim()) {
+      handleAssignRole(roleDialog.user.id, roleDialog.value.trim());
+    }
+    setRoleDialog(null);
   };
 
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: 'background.default', py: 4 }}>
-      <Container maxWidth="xl">
-        {/* Header */}
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 4 }}>
-          <Box>
-            <Typography variant="h4" sx={{ fontWeight: 700, mb: 1 }}>
-              🔧 Admin Dashboard
-            </Typography>
-            <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-              Manage MCP servers, environment variables, and system settings
-            </Typography>
-          </Box>
-          <Button
-            variant="outlined"
-            onClick={() => navigate('/')}
-            sx={{ borderColor: 'text.secondary', color: 'text.secondary' }}
-          >
-            ← Back to Home
-          </Button>
+    <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
+      {/* Header */}
+      <Box sx={{ borderBottom: 1, borderColor: 'border.default' }}>
+        <Box
+          sx={{
+            maxWidth: 1100,
+            mx: 'auto',
+            px: { xs: 1, sm: 2 },
+            py: 1,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+          }}
+        >
+          <IconButton aria-label="Back to chat" onClick={() => navigate('/chat')}>
+            <ArrowBackIcon />
+          </IconButton>
+          <Typography component="h1" sx={{ fontSize: 20, fontWeight: 600 }}>
+            Admin
+          </Typography>
         </Box>
-
-        {/* Warning Banner */}
-        <Alert severity="warning" sx={{ mb: 3 }}>
-          <strong>⚠️ Administrator Access</strong> - Changes here can affect system behavior. Proceed with caution.
-        </Alert>
-
-        {/* Tabs */}
-        <Paper sx={{ mb: 3 }}>
-          <Tabs value={currentTab} onChange={(e, v) => setCurrentTab(v)}>
-            <Tab label="MCP Servers" />
-            <Tab label="Environment Variables" />
-            <Tab label="System Info" />
-            <Tab label="Cache Management" />
+        <Box sx={{ maxWidth: 1100, mx: 'auto', px: { xs: 1, sm: 2 } }}>
+          <Tabs
+            value={currentTab}
+            onChange={(e, v) => setCurrentTab(v)}
+            variant="scrollable"
+            scrollButtons="auto"
+            aria-label="Admin sections"
+          >
+            <Tab label="MCP servers" />
+            <Tab label="Environment variables" />
+            <Tab label="System info" />
+            <Tab label="Cache management" />
             <Tab label="Users" />
           </Tabs>
-        </Paper>
+        </Box>
+      </Box>
 
-        {/* MCP Servers Tab */}
+      <Box sx={{ maxWidth: 1100, mx: 'auto', p: { xs: 2, sm: 3 } }}>
+        <Alert severity="warning" sx={{ mb: 3 }}>
+          Changes here can affect system behavior for every user.
+        </Alert>
+
+        {/* MCP servers tab */}
         {currentTab === 0 && (
           <Box>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-              <Box>
-                <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                  MCP Servers
+            {sectionHeader(
+              'MCP servers',
+              mcpConfigPath ? (
+                <Typography sx={{ fontSize: 13, color: 'text.muted', fontFamily: mono, overflowWrap: 'anywhere' }}>
+                  {mcpConfigPath}
                 </Typography>
-                {mcpConfigPath && (
-                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                    Config: {mcpConfigPath}
-                  </Typography>
-                )}
-              </Box>
-              <Box sx={{ display: 'flex', gap: 1 }}>
+              ) : null,
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                 <Button startIcon={<RefreshIcon />} onClick={handleReloadAllMcp} disabled={loading}>
-                  Reload Tools
+                  Reload tools
                 </Button>
                 <Button startIcon={<RefreshIcon />} onClick={loadMcpServers} disabled={loading}>
                   Refresh
                 </Button>
                 <Button variant="contained" startIcon={<AddIcon />} onClick={handleOpenCreateMcp}>
-                  Add Server
+                  Add server
                 </Button>
               </Box>
-            </Box>
+            )}
 
             {loading ? (
-              <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-                <CircularProgress />
-              </Box>
+              spinner
             ) : (
-              <TableContainer component={Paper}>
-                <Table>
+              <TableContainer sx={tableSx}>
+                <Table sx={{ minWidth: 720 }}>
                   <TableHead>
                     <TableRow>
-                      <TableCell><strong>Name</strong></TableCell>
-                      <TableCell><strong>Transport</strong></TableCell>
-                      <TableCell><strong>Target</strong></TableCell>
-                      <TableCell><strong>Status</strong></TableCell>
-                      <TableCell align="right"><strong>Actions</strong></TableCell>
+                      <TableCell>Name</TableCell>
+                      <TableCell>Transport</TableCell>
+                      <TableCell>Target</TableCell>
+                      <TableCell>Status</TableCell>
+                      <TableCell align="right">Actions</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {mcpServers.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={5} align="center">
-                          <Typography variant="body2" sx={{ color: 'text.secondary', py: 2 }}>
-                            No MCP servers configured. Add a stdio or remote server to get started.
-                          </Typography>
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      mcpServers.map((server) => (
-                        <TableRow key={server.name}>
-                          <TableCell>
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                              {server.name}
-                            </Typography>
-                            {server.description && (
-                              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
-                                {server.description}
+                    {mcpServers.length === 0
+                      ? emptyCell(5, 'No MCP servers configured. Add a stdio or remote server to get started.')
+                      : mcpServers.map((server) => (
+                          <TableRow key={server.name}>
+                            <TableCell>
+                              <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{server.name}</Typography>
+                              {server.description && (
+                                <Typography sx={{ fontSize: 13, color: 'text.muted' }}>
+                                  {server.description}
+                                </Typography>
+                              )}
+                            </TableCell>
+                            <TableCell>
+                              <Chip
+                                label={server.url ? server.transport || server.type || 'http' : 'stdio'}
+                                size="small"
+                                variant="outlined"
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Typography sx={{ fontFamily: mono, fontSize: 13, overflowWrap: 'anywhere' }}>
+                                {server.url
+                                  ? server.url
+                                  : `${server.command || ''} ${(server.args || []).join(' ')}`.trim()}
                               </Typography>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            <Chip
-                              label={server.url ? (server.transport || server.type || 'http') : 'stdio'}
-                              size="small"
-                            />
-                          </TableCell>
-                          <TableCell>
-                            <Typography variant="body2" sx={{ fontFamily: 'monospace', fontSize: '0.8rem' }}>
-                              {server.url
-                                ? server.url
-                                : `${server.command || ''} ${(server.args || []).join(' ')}`.trim()}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>
-                            <Chip
-                              label={server.disabled ? 'disabled' : 'enabled'}
-                              size="small"
-                              color={server.disabled ? 'default' : 'success'}
-                            />
-                          </TableCell>
-                          <TableCell align="right">
-                            <FormControlLabel
-                              control={
-                                <Switch
-                                  size="small"
-                                  checked={!server.disabled}
-                                  onChange={() => handleToggleMcpDisabled(server)}
-                                />
-                              }
-                              label=""
-                            />
-                            <Tooltip title="Edit">
-                              <IconButton size="small" onClick={() => handleOpenEditMcp(server)}>
-                                <EditIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                            <Tooltip title="Reload toolchains">
-                              <IconButton
+                            </TableCell>
+                            <TableCell>
+                              <Chip
+                                label={server.disabled ? 'Disabled' : 'Enabled'}
                                 size="small"
-                                onClick={() => handleRefreshServer(server.name)}
-                                sx={{ color: 'primary.main' }}
-                              >
-                                <RefreshIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                            <Tooltip title="Delete">
-                              <IconButton
-                                size="small"
-                                color="error"
-                                onClick={() => handleDeleteMcpServer(server)}
-                              >
-                                <DeleteIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
+                                variant="outlined"
+                                color={server.disabled ? 'default' : 'success'}
+                              />
+                            </TableCell>
+                            <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                              <Switch
+                                checked={!server.disabled}
+                                onChange={() => handleToggleMcpDisabled(server)}
+                                inputProps={{
+                                  'aria-label': `${server.disabled ? 'Enable' : 'Disable'} ${server.name}`,
+                                }}
+                              />
+                              <Tooltip title="Edit">
+                                <IconButton
+                                  aria-label={`Edit ${server.name}`}
+                                  onClick={() => handleOpenEditMcp(server)}
+                                >
+                                  <EditIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                              <Tooltip title="Reload toolchains">
+                                <IconButton
+                                  aria-label={`Reload toolchains for ${server.name}`}
+                                  onClick={() => handleRefreshServer(server.name)}
+                                >
+                                  <RefreshIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                              <Tooltip title="Delete">
+                                <IconButton
+                                  aria-label={`Delete ${server.name}`}
+                                  color="error"
+                                  onClick={() => setPendingDelete({ kind: 'server', item: server })}
+                                >
+                                  <DeleteIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                            </TableCell>
+                          </TableRow>
+                        ))}
                   </TableBody>
                 </Table>
               </TableContainer>
             )}
 
-            <Card sx={{ mt: 3, bgcolor: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
-              <CardContent>
-                <Typography variant="h6" sx={{ mb: 2, fontWeight: 600 }}>
-                  MCP Server Management
-                </Typography>
-                <Typography variant="body2" sx={{ color: 'text.secondary', mb: 1 }}>
-                  • Add local stdio servers (command + args) or remote HTTP/SSE/streamable HTTP servers
-                </Typography>
-                <Typography variant="body2" sx={{ color: 'text.secondary', mb: 1 }}>
-                  • Changes are written to mcp.json and active chat toolchains are reloaded
-                </Typography>
-                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                  • Disable a server to keep its config without exposing tools to the agent
-                </Typography>
-              </CardContent>
-            </Card>
+            <Box
+              component="ul"
+              sx={{ mt: 3, mb: 0, pl: 2.5, fontSize: 13, color: 'text.muted', display: 'flex', flexDirection: 'column', gap: 0.5 }}
+            >
+              <li>Add local stdio servers (command and args) or remote HTTP, SSE or streamable HTTP servers.</li>
+              <li>Changes are written to mcp.json and active chat toolchains are reloaded.</li>
+              <li>Disable a server to keep its config without exposing its tools to the agent.</li>
+            </Box>
 
-            <Dialog open={showMcpDialog} onClose={() => setShowMcpDialog(false)} maxWidth="sm" fullWidth>
-              <DialogTitle>{editingMcpServer ? 'Edit MCP Server' : 'Add MCP Server'}</DialogTitle>
-              <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 2 }}>
+            <Dialog open={showMcpDialog} onClose={closeMcpDialog} maxWidth="sm" fullWidth>
+              <DialogTitle>{editingMcpServer ? 'Edit MCP server' : 'Add MCP server'}</DialogTitle>
+              <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2.5, pt: '8px !important' }}>
                 <TextField
                   label="Name"
                   value={mcpForm.name}
@@ -772,17 +812,21 @@ function Admin() {
                   fullWidth
                   required
                 />
-                <FormControl fullWidth>
-                  <InputLabel>Transport</InputLabel>
-                  <Select
-                    label="Transport"
-                    value={mcpForm.transportMode}
-                    onChange={(e) => setMcpForm({ ...mcpForm, transportMode: e.target.value })}
-                  >
-                    <MenuItem value="stdio">stdio (local command)</MenuItem>
-                    <MenuItem value="remote">remote (url)</MenuItem>
-                  </Select>
-                </FormControl>
+                <TextField
+                  select
+                  label="Transport"
+                  value={mcpForm.transportMode}
+                  onChange={(e) => setMcpForm({ ...mcpForm, transportMode: e.target.value })}
+                  helperText={
+                    mcpForm.transportMode === 'stdio'
+                      ? 'Runs a local command. Other option: remote URL.'
+                      : 'Connects to a remote URL. Other option: local command (stdio).'
+                  }
+                  fullWidth
+                >
+                  <MenuItem value="stdio">Local command (stdio)</MenuItem>
+                  <MenuItem value="remote">Remote URL</MenuItem>
+                </TextField>
                 {mcpForm.transportMode === 'stdio' ? (
                   <>
                     <TextField
@@ -790,15 +834,17 @@ function Admin() {
                       value={mcpForm.command}
                       onChange={(e) => setMcpForm({ ...mcpForm, command: e.target.value })}
                       fullWidth
+                      slotProps={monoInput}
                     />
                     <TextField
-                      label="Args (one per line)"
+                      label="Arguments, one per line"
                       value={mcpForm.argsText}
                       onChange={(e) => setMcpForm({ ...mcpForm, argsText: e.target.value })}
                       fullWidth
                       multiline
                       minRows={3}
                       placeholder={'src/tools/knowledge/server.py'}
+                      slotProps={monoInput}
                     />
                   </>
                 ) : (
@@ -809,9 +855,10 @@ function Admin() {
                       onChange={(e) => setMcpForm({ ...mcpForm, url: e.target.value })}
                       fullWidth
                       placeholder="http://host:port/mcp"
+                      slotProps={monoInput}
                     />
                     <TextField
-                      label="Type / transport"
+                      label="Transport type"
                       value={mcpForm.transport || mcpForm.type}
                       onChange={(e) =>
                         setMcpForm({
@@ -821,7 +868,7 @@ function Admin() {
                         })
                       }
                       fullWidth
-                      helperText="sse, http, or streamable_http"
+                      helperText="sse, http or streamable_http"
                     />
                     <TextField
                       label="Bearer token"
@@ -839,25 +886,27 @@ function Admin() {
                   fullWidth
                 />
                 <TextField
-                  label="Env (KEY=value per line)"
+                  label="Environment variables, one KEY=value per line"
                   value={mcpForm.envText}
                   onChange={(e) => setMcpForm({ ...mcpForm, envText: e.target.value })}
                   fullWidth
                   multiline
                   minRows={3}
+                  slotProps={monoInput}
                 />
-                <FormControlLabel
-                  control={
-                    <Switch
-                      checked={!mcpForm.disabled}
-                      onChange={(e) => setMcpForm({ ...mcpForm, disabled: !e.target.checked })}
-                    />
-                  }
-                  label="Enabled"
-                />
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Typography sx={{ fontSize: 15, fontWeight: 500 }}>Enabled</Typography>
+                  <Switch
+                    checked={!mcpForm.disabled}
+                    onChange={(e) => setMcpForm({ ...mcpForm, disabled: !e.target.checked })}
+                    inputProps={{ 'aria-label': 'Enabled' }}
+                  />
+                </Box>
               </DialogContent>
               <DialogActions>
-                <Button onClick={() => setShowMcpDialog(false)}>Cancel</Button>
+                <Button variant="outlined" onClick={closeMcpDialog}>
+                  Cancel
+                </Button>
                 <Button variant="contained" onClick={handleSaveMcpServer}>
                   Save
                 </Button>
@@ -866,499 +915,303 @@ function Admin() {
           </Box>
         )}
 
-        {/* Environment Variables Tab */}
+        {/* Environment variables tab */}
         {currentTab === 1 && (
           <Box>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-              <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                Environment Variables
-              </Typography>
-              <Button
-                startIcon={<AddIcon />}
-                onClick={() => setShowAddVar(true)}
-                variant="contained"
-              >
-                Add Variable
-              </Button>
-            </Box>
+            {sectionHeader(
+              'Environment variables',
+              null,
+              null
+            )}
 
             <Alert severity="info" sx={{ mb: 2 }}>
-              Environment variables are loaded from .env files and system environment. Changes here are runtime-only and won't persist on restart.
+              Environment variables are loaded from .env files and the system environment. Changes here
+              are runtime-only and do not persist on restart.
             </Alert>
 
             {envLoading ? (
-              <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-                <CircularProgress />
-              </Box>
+              spinner
             ) : (
-              <Paper>
-                <List>
-                  {envVars.length === 0 ? (
-                    <ListItem>
-                      <ListItemText
-                        primary="No environment variables loaded"
-                        secondary="Check backend connection"
-                      />
-                    </ListItem>
-                  ) : (
-                    envVars.map((envVar, index) => (
-                  <React.Fragment key={envVar.key}>
-                    {index > 0 && <Divider />}
-                    <ListItem>
-                      <ListItemText
-                        primary={
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                            <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
-                              {envVar.key}
-                            </Typography>
-                          </Box>
-                        }
-                        secondary={
-                          <Box>
-                            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 0.5 }}>
-                              {envVar.description}
-                            </Typography>
-                            {editingVar === envVar.key ? (
-                              <TextField
-                                size="small"
-                                value={editValue}
-                                onChange={(e) => setEditValue(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    handleUpdateEnvVar(envVar.key, editValue);
-                                    setEditingVar(null);
-                                  } else if (e.key === 'Escape') {
-                                    setEditingVar(null);
-                                  }
-                                }}
-                                autoFocus
-                                sx={{ fontFamily: 'monospace' }}
-                              />
-                            ) : (
-                              <Typography variant="body2" sx={{ fontFamily: 'monospace', color: 'primary.main' }}>
-                                {envVar.value}
-                              </Typography>
-                            )}
-                          </Box>
-                        }
-                      />
-                      <ListItemSecondaryAction>
+              <Box sx={{ ...tableSx, overflowX: 'visible' }}>
+                {envVars.length === 0 ? (
+                  <Typography sx={{ fontSize: 14, color: 'text.muted', textAlign: 'center', py: 4 }}>
+                    No environment variables loaded. Check the backend connection.
+                  </Typography>
+                ) : (
+                  envVars.map((envVar, index) => (
+                    <Box
+                      key={envVar.key}
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 1,
+                        px: 2.5,
+                        py: 1.5,
+                        borderTop: index > 0 ? 1 : 0,
+                        borderColor: 'border.default',
+                      }}
+                    >
+                      <Box sx={{ minWidth: 0, flex: 1 }}>
+                        <Typography sx={{ fontFamily: mono, fontSize: 14, fontWeight: 600, overflowWrap: 'anywhere' }}>
+                          {envVar.key}
+                        </Typography>
+                        {envVar.description && (
+                          <Typography sx={{ fontSize: 13, color: 'text.muted', mb: 0.5 }}>
+                            {envVar.description}
+                          </Typography>
+                        )}
                         {editingVar === envVar.key ? (
-                          <Box>
+                          <TextField
+                            size="small"
+                            fullWidth
+                            label="Value"
+                            value={editValue}
+                            onChange={(e) => setEditValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                handleUpdateEnvVar(envVar.key, editValue);
+                                setEditingVar(null);
+                              } else if (e.key === 'Escape') {
+                                setEditingVar(null);
+                              }
+                            }}
+                            autoFocus
+                            slotProps={monoInput}
+                            sx={{ mt: 1 }}
+                          />
+                        ) : (
+                          <Typography sx={{ fontFamily: mono, fontSize: 13, overflowWrap: 'anywhere' }}>
+                            {envVar.value}
+                          </Typography>
+                        )}
+                      </Box>
+                      <Box sx={{ display: 'flex', flex: 'none' }}>
+                        {editingVar === envVar.key ? (
+                          <>
                             <IconButton
-                              size="small"
+                              aria-label={`Save ${envVar.key}`}
                               onClick={() => {
                                 handleUpdateEnvVar(envVar.key, editValue);
                                 setEditingVar(null);
                               }}
-                              sx={{ color: 'success.main' }}
                             >
                               <CheckIcon fontSize="small" />
                             </IconButton>
-                            <IconButton
-                              size="small"
-                              onClick={() => setEditingVar(null)}
-                              sx={{ color: 'text.secondary' }}
-                            >
+                            <IconButton aria-label="Cancel editing" onClick={() => setEditingVar(null)}>
                               <CloseIcon fontSize="small" />
                             </IconButton>
-                          </Box>
+                          </>
                         ) : (
                           <IconButton
-                            size="small"
+                            aria-label={`Edit ${envVar.key}`}
                             onClick={() => {
                               setEditingVar(envVar.key);
                               setEditValue(envVar.value);
                             }}
-                            sx={{ color: 'text.secondary' }}
                           >
                             <EditIcon fontSize="small" />
                           </IconButton>
                         )}
-                      </ListItemSecondaryAction>
-                    </ListItem>
-                  </React.Fragment>
-                )))}
-                </List>
-              </Paper>
+                      </Box>
+                    </Box>
+                  ))
+                )}
+              </Box>
             )}
-
-            {/* Add Variable Dialog */}
-            <Dialog
-              open={showAddVar}
-              onClose={() => {
-                setShowAddVar(false);
-                setNewVarKey('');
-                setNewVarValue('');
-              }}
-              maxWidth="sm"
-              fullWidth
-            >
-              <DialogTitle>Add Environment Variable</DialogTitle>
-              <DialogContent>
-                <TextField
-                  label="Variable Name"
-                  value={newVarKey}
-                  onChange={(e) => setNewVarKey(e.target.value)}
-                  fullWidth
-                  margin="normal"
-                  placeholder="VARIABLE_NAME"
-                  sx={{ fontFamily: 'monospace' }}
-                />
-                <TextField
-                  label="Value"
-                  value={newVarValue}
-                  onChange={(e) => setNewVarValue(e.target.value)}
-                  fullWidth
-                  margin="normal"
-                  multiline
-                  rows={3}
-                  placeholder="value"
-                />
-              </DialogContent>
-              <DialogActions>
-                <Button onClick={() => {
-                  setShowAddVar(false);
-                  setNewVarKey('');
-                  setNewVarValue('');
-                }}>
-                  Cancel
-                </Button>
-                <Button
-                  variant="contained"
-                  onClick={() => {
-                    console.log('Add env var:', newVarKey, '=', newVarValue);
-                    setShowAddVar(false);
-                    setNewVarKey('');
-                    setNewVarValue('');
-                  }}
-                  disabled={!newVarKey || !newVarValue}
-                >
-                  Add Variable
-                </Button>
-              </DialogActions>
-            </Dialog>
           </Box>
         )}
 
-        {/* System Info Tab */}
+        {/* System info tab */}
         {currentTab === 2 && (
           <Box>
-            <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
-              System Information
-            </Typography>
-
+            {sectionHeader('System info', null, null)}
             {systemLoading ? (
-              <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-                <CircularProgress />
-              </Box>
+              spinner
             ) : systemInfo ? (
-              <Grid container spacing={3}>
-                {/* Memory Usage */}
-                <Grid item xs={12} md={6} lg={3}>
-                  <Card>
-                    <CardContent>
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                        <MemoryIcon sx={{ color: 'primary.main' }} />
-                        <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                          Memory
-                        </Typography>
-                      </Box>
-                      <Typography variant="h4" sx={{ fontWeight: 700, color: 'primary.main' }}>
-                        {systemInfo.memory_percent.toFixed(1)}%
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                        {systemInfo.memory_used_mb.toFixed(0)} / {systemInfo.memory_total_mb.toFixed(0)} MB
-                      </Typography>
-                    </CardContent>
-                  </Card>
-                </Grid>
-
-                {/* Disk Storage */}
-                <Grid item xs={12} md={6} lg={3}>
-                  <Card>
-                    <CardContent>
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                        <StorageIcon sx={{ color: 'success.main' }} />
-                        <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                          Storage
-                        </Typography>
-                      </Box>
-                      <Typography variant="h4" sx={{ fontWeight: 700, color: 'success.main' }}>
-                        {systemInfo.disk_percent.toFixed(1)}%
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                        {systemInfo.disk_used_gb.toFixed(1)} / {systemInfo.disk_total_gb.toFixed(1)} GB
-                      </Typography>
-                    </CardContent>
-                  </Card>
-                </Grid>
-
-                {/* Uptime */}
-                <Grid item xs={12} md={6} lg={3}>
-                  <Card>
-                    <CardContent>
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                        <SpeedIcon sx={{ color: 'warning.main' }} />
-                        <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                          Uptime
-                        </Typography>
-                      </Box>
-                      <Typography variant="h4" sx={{ fontWeight: 700, color: 'warning.main' }}>
-                        {Math.floor(systemInfo.uptime_seconds / 3600)}h
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                        {Math.floor((systemInfo.uptime_seconds % 3600) / 60)} minutes
-                      </Typography>
-                    </CardContent>
-                  </Card>
-                </Grid>
-
-                {/* Active Sessions */}
-                <Grid item xs={12} md={6} lg={3}>
-                  <Card>
-                    <CardContent>
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                        <SettingsIcon sx={{ color: 'info.main' }} />
-                        <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                          Sessions
-                        </Typography>
-                      </Box>
-                      <Typography variant="h4" sx={{ fontWeight: 700, color: 'info.main' }}>
-                        {systemInfo.active_sessions}
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                        {systemInfo.total_connections} active connections
-                      </Typography>
-                    </CardContent>
-                  </Card>
-                </Grid>
-              </Grid>
-            ) : (
-              <Alert severity="info">Loading system information...</Alert>
-            )}
-
-            {/* System Details */}
-            {systemInfo && (
-              <Card sx={{ mt: 3 }}>
-                <CardContent>
-                  <Typography variant="h6" sx={{ mb: 2, fontWeight: 600 }}>
-                    System Details
-                  </Typography>
-                  <List dense>
-                    <ListItem>
-                      <ListItemText
-                        primary="Python Version"
-                        secondary={systemInfo.python_version}
-                      />
-                    </ListItem>
-                    <Divider />
-                    <ListItem>
-                      <ListItemText
-                        primary="Platform"
-                        secondary={systemInfo.platform}
-                      />
-                    </ListItem>
-                    <Divider />
-                    <ListItem>
-                      <ListItemText
-                        primary="Server Uptime"
-                        secondary={`${Math.floor(systemInfo.uptime_seconds / 3600)} hours ${Math.floor((systemInfo.uptime_seconds % 3600) / 60)} minutes`}
-                      />
-                    </ListItem>
-                  </List>
-                </CardContent>
-              </Card>
-            )}
-          </Box>
-        )}
-
-        {/* Cache Management Tab */}
-        {currentTab === 3 && (
-          <Box>
-            <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
-              Tool Chain Cache Status
-            </Typography>
-
-            {cacheStatus ? (
               <>
-                <Grid container spacing={2} sx={{ mb: 3 }}>
-                  <Grid item xs={12} md={4}>
-                    <Card>
-                      <CardContent>
-                        <Typography variant="subtitle2" sx={{ color: 'text.secondary', mb: 1 }}>
-                          Cache Initialized
-                        </Typography>
-                        <Typography variant="h5" sx={{ fontWeight: 600 }}>
-                          {cacheStatus.cache_initialized ? 'Yes' : 'No'}
-                        </Typography>
-                      </CardContent>
-                    </Card>
-                  </Grid>
-                  <Grid item xs={12} md={4}>
-                    <Card>
-                      <CardContent>
-                        <Typography variant="subtitle2" sx={{ color: 'text.secondary', mb: 1 }}>
-                          Total Servers
-                        </Typography>
-                        <Typography variant="h5" sx={{ fontWeight: 600 }}>
-                          {cacheStatus.total_servers}
-                        </Typography>
-                      </CardContent>
-                    </Card>
-                  </Grid>
-                  <Grid item xs={12} md={4}>
-                    <Card>
-                      <CardContent>
-                        <Typography variant="subtitle2" sx={{ color: 'text.secondary', mb: 1 }}>
-                          Expired Servers
-                        </Typography>
-                        <Typography variant="h5" sx={{ fontWeight: 600, color: 'warning.main' }}>
-                          {mcpServers.filter(s => s.expired).length}
-                        </Typography>
-                      </CardContent>
-                    </Card>
-                  </Grid>
-                </Grid>
+                <Box sx={statGrid}>
+                  {statCard(
+                    'Memory',
+                    `${systemInfo.memory_percent.toFixed(1)}%`,
+                    `${systemInfo.memory_used_mb.toFixed(0)} / ${systemInfo.memory_total_mb.toFixed(0)} MB`
+                  )}
+                  {statCard(
+                    'Storage',
+                    `${systemInfo.disk_percent.toFixed(1)}%`,
+                    `${systemInfo.disk_used_gb.toFixed(1)} / ${systemInfo.disk_total_gb.toFixed(1)} GB`
+                  )}
+                  {statCard('Uptime', `${uptimeH}h`, `${uptimeM} minutes`)}
+                  {statCard(
+                    'Sessions',
+                    systemInfo.active_sessions,
+                    `${systemInfo.total_connections} active connections`
+                  )}
+                </Box>
 
-                <Paper>
-                  <Box sx={{ p: 2 }}>
-                    <pre style={{ 
-                      overflow: 'auto', 
-                      fontSize: '0.85rem',
-                      backgroundColor: '#0a0e1a',
-                      padding: '16px',
-                      borderRadius: '8px',
-                    }}>
-                      {JSON.stringify(cacheStatus, null, 2)}
-                    </pre>
-                  </Box>
-                </Paper>
+                <Typography component="h3" sx={{ fontSize: 13, fontWeight: 500, color: 'text.muted', mt: 3, mb: 1 }}>
+                  System details
+                </Typography>
+                <Box sx={{ ...tableSx, overflowX: 'visible' }}>
+                  {[
+                    ['Python version', systemInfo.python_version],
+                    ['Platform', systemInfo.platform],
+                    ['Server uptime', `${uptimeH} hours ${uptimeM} minutes`],
+                  ].map(([label, value], index) => (
+                    <Box
+                      key={label}
+                      sx={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: 2,
+                        px: 2.5,
+                        py: 1.5,
+                        borderTop: index > 0 ? 1 : 0,
+                        borderColor: 'border.default',
+                      }}
+                    >
+                      <Typography sx={{ fontSize: 14, color: 'text.muted' }}>{label}</Typography>
+                      <Typography sx={{ fontSize: 14, fontFamily: mono, textAlign: 'right', overflowWrap: 'anywhere' }}>
+                        {value}
+                      </Typography>
+                    </Box>
+                  ))}
+                </Box>
               </>
             ) : (
-              <Alert severity="info">
-                Connect to chat to initialize the tool cache.
-              </Alert>
+              <Alert severity="info">Loading system information.</Alert>
             )}
           </Box>
         )}
 
-        {/* Users Tab */}
+        {/* Cache management tab */}
+        {currentTab === 3 && (
+          <Box>
+            {sectionHeader('Tool chain cache status', null, null)}
+            {cacheStatus ? (
+              <>
+                <Box sx={{ ...statGrid, mb: 3 }}>
+                  {statCard('Cache initialized', cacheStatus.cache_initialized ? 'Yes' : 'No')}
+                  {statCard('Total servers', cacheStatus.total_servers)}
+                  {statCard('Expired servers', mcpServers.filter((s) => s.expired).length)}
+                </Box>
+                <Box
+                  component="pre"
+                  sx={{
+                    m: 0,
+                    p: 2,
+                    overflow: 'auto',
+                    fontSize: 13,
+                    fontFamily: mono,
+                    bgcolor: 'surface.code',
+                    color: 'text.secondary',
+                    border: 1,
+                    borderColor: 'border.default',
+                    borderRadius: '14px',
+                  }}
+                >
+                  {JSON.stringify(cacheStatus, null, 2)}
+                </Box>
+              </>
+            ) : (
+              <Alert severity="info">Connect to chat to initialize the tool cache.</Alert>
+            )}
+          </Box>
+        )}
+
+        {/* Users tab */}
         {currentTab === 4 && (
           <Box>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-              <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                User Management
-              </Typography>
-              <Button
-                startIcon={<AddIcon />}
-                variant="contained"
-                onClick={handleCreateUser}
-              >
-                Create User
+            {sectionHeader(
+              'Users',
+              null,
+              <Button startIcon={<AddIcon />} variant="contained" onClick={handleCreateUser}>
+                Create user
               </Button>
-            </Box>
+            )}
 
             {usersLoading ? (
-              <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-                <CircularProgress />
-              </Box>
+              spinner
             ) : (
-              <TableContainer component={Paper}>
-                <Table>
+              <TableContainer sx={tableSx}>
+                <Table sx={{ minWidth: 760 }}>
                   <TableHead>
                     <TableRow>
-                      <TableCell><strong>Username</strong></TableCell>
-                      <TableCell><strong>Email</strong></TableCell>
-                      <TableCell><strong>Roles</strong></TableCell>
-                      <TableCell><strong>Status</strong></TableCell>
-                      <TableCell><strong>Created</strong></TableCell>
-                      <TableCell align="right"><strong>Actions</strong></TableCell>
+                      <TableCell>Username</TableCell>
+                      <TableCell>Email</TableCell>
+                      <TableCell>Roles</TableCell>
+                      <TableCell>Status</TableCell>
+                      <TableCell>Created</TableCell>
+                      <TableCell align="right">Actions</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {users.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={6} align="center">
-                          <Typography variant="body2" sx={{ color: 'text.secondary', py: 2 }}>
-                            No users found.
-                          </Typography>
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      users.map((user) => (
-                        <TableRow key={user.id}>
-                          <TableCell>{user.username}</TableCell>
-                          <TableCell>{user.email}</TableCell>
-                          <TableCell>
-                            <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
-                              {user.roles.map((role) => (
-                                <Chip
-                                  key={role}
-                                  label={role}
-                                  size="small"
-                                  color={role === 'admin' ? 'primary' : 'default'}
-                                  onDelete={() => handleRemoveRole(user.id, role)}
-                                />
-                              ))}
+                    {users.length === 0
+                      ? emptyCell(6, 'No users found.')
+                      : users.map((user) => (
+                          <TableRow key={user.id}>
+                            <TableCell>{user.username}</TableCell>
+                            <TableCell sx={{ overflowWrap: 'anywhere' }}>{user.email}</TableCell>
+                            <TableCell>
+                              <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                                {user.roles.map((role) => (
+                                  <Chip
+                                    key={role}
+                                    label={role}
+                                    size="small"
+                                    variant="outlined"
+                                    onDelete={() => handleRemoveRole(user.id, role)}
+                                  />
+                                ))}
+                                <Tooltip title="Add role">
+                                  <IconButton
+                                    size="small"
+                                    aria-label={`Add role to ${user.username}`}
+                                    onClick={() => setRoleDialog({ user, value: '' })}
+                                  >
+                                    <AddIcon fontSize="small" />
+                                  </IconButton>
+                                </Tooltip>
+                              </Box>
+                            </TableCell>
+                            <TableCell>
                               <Chip
-                                label="+"
+                                label={user.is_active ? 'Active' : 'Inactive'}
                                 size="small"
-                                onClick={() => {
-                                  const role = prompt('Enter role name:');
-                                  if (role) handleAssignRole(user.id, role);
-                                }}
+                                variant="outlined"
+                                color={user.is_active ? 'success' : 'default'}
                               />
-                            </Box>
-                          </TableCell>
-                          <TableCell>
-                            <Chip
-                              label={user.is_active ? 'Active' : 'Inactive'}
-                              size="small"
-                              color={user.is_active ? 'success' : 'default'}
-                            />
-                          </TableCell>
-                          <TableCell>
-                            {new Date(user.created_at).toLocaleDateString()}
-                          </TableCell>
-                          <TableCell align="right">
-                            <IconButton
-                              size="small"
-                              onClick={() => handleEditUser(user)}
-                            >
-                              <EditIcon />
-                            </IconButton>
-                            <IconButton
-                              size="small"
-                              onClick={() => handleDeleteUser(user.id)}
-                              color="error"
-                            >
-                              <DeleteIcon />
-                            </IconButton>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
+                            </TableCell>
+                            <TableCell>{new Date(user.created_at).toLocaleDateString()}</TableCell>
+                            <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                              <Tooltip title="Edit">
+                                <IconButton aria-label={`Edit ${user.username}`} onClick={() => handleEditUser(user)}>
+                                  <EditIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                              <Tooltip title="Delete">
+                                <IconButton
+                                  aria-label={`Delete ${user.username}`}
+                                  color="error"
+                                  onClick={() => setPendingDelete({ kind: 'user', item: user })}
+                                >
+                                  <DeleteIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                            </TableCell>
+                          </TableRow>
+                        ))}
                   </TableBody>
                 </Table>
               </TableContainer>
             )}
 
-            {/* User Dialog */}
-            <Dialog
-              open={showUserDialog}
-              onClose={() => setShowUserDialog(false)}
-              maxWidth="sm"
-              fullWidth
-            >
-              <DialogTitle>
-                {editingUser ? 'Edit User' : 'Create User'}
-              </DialogTitle>
-              <DialogContent>
+            <Dialog open={showUserDialog} onClose={() => setShowUserDialog(false)} maxWidth="sm" fullWidth>
+              <DialogTitle>{editingUser ? 'Edit user' : 'Add user'}</DialogTitle>
+              <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2.5, pt: '8px !important' }}>
                 <TextField
                   fullWidth
                   label="Username"
-                  margin="normal"
                   value={userForm.username}
                   onChange={(e) => setUserForm({ ...userForm, username: e.target.value })}
                   required
@@ -1367,50 +1220,99 @@ function Admin() {
                   fullWidth
                   label="Email"
                   type="email"
-                  margin="normal"
                   value={userForm.email}
                   onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
                   required
                 />
                 <TextField
                   fullWidth
-                  label={editingUser ? 'New Password (leave empty to keep current)' : 'Password'}
+                  label={editingUser ? 'New password' : 'Password'}
                   type="password"
-                  margin="normal"
+                  autoComplete="new-password"
                   value={userForm.password}
                   onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
                   required={!editingUser}
+                  helperText={editingUser ? 'Leave empty to keep the current password' : undefined}
                 />
-                <Box sx={{ mt: 2, display: 'flex', gap: 2 }}>
-                  <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, columnGap: 3 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Typography sx={{ fontSize: 15, fontWeight: 500 }}>Active</Typography>
                     <Switch
                       checked={userForm.is_active}
                       onChange={(e) => setUserForm({ ...userForm, is_active: e.target.checked })}
+                      inputProps={{ 'aria-label': 'Active' }}
                     />
-                    <Typography>Active</Typography>
                   </Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Typography sx={{ fontSize: 15, fontWeight: 500 }}>Verified</Typography>
                     <Switch
                       checked={userForm.is_verified}
                       onChange={(e) => setUserForm({ ...userForm, is_verified: e.target.checked })}
+                      inputProps={{ 'aria-label': 'Verified' }}
                     />
-                    <Typography>Verified</Typography>
                   </Box>
                 </Box>
               </DialogContent>
               <DialogActions>
-                <Button onClick={() => setShowUserDialog(false)}>Cancel</Button>
+                <Button variant="outlined" onClick={() => setShowUserDialog(false)}>
+                  Cancel
+                </Button>
                 <Button onClick={handleSaveUser} variant="contained">
-                  {editingUser ? 'Update' : 'Create'}
+                  {editingUser ? 'Save' : 'Create user'}
+                </Button>
+              </DialogActions>
+            </Dialog>
+
+            <Dialog open={Boolean(roleDialog)} onClose={() => setRoleDialog(null)} maxWidth="xs" fullWidth>
+              <DialogTitle>Add role</DialogTitle>
+              <DialogContent sx={{ pt: '8px !important' }}>
+                <TextField
+                  fullWidth
+                  autoFocus
+                  label="Role name"
+                  value={roleDialog ? roleDialog.value : ''}
+                  onChange={(e) => setRoleDialog({ ...roleDialog, value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') submitRole();
+                  }}
+                  helperText={roleDialog ? `Assigned to ${roleDialog.user.username}` : undefined}
+                />
+              </DialogContent>
+              <DialogActions>
+                <Button variant="outlined" onClick={() => setRoleDialog(null)}>
+                  Cancel
+                </Button>
+                <Button variant="contained" onClick={submitRole} disabled={!roleDialog || !roleDialog.value.trim()}>
+                  Add role
                 </Button>
               </DialogActions>
             </Dialog>
           </Box>
         )}
-      </Container>
+      </Box>
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={
+          pendingDelete
+            ? pendingDelete.kind === 'server'
+              ? `Delete ${pendingDelete.item.name}?`
+              : `Delete ${pendingDelete.item.username}?`
+            : ''
+        }
+        message={
+          pendingDelete && pendingDelete.kind === 'server'
+            ? "Sparky removes this MCP server from its configuration and its tools stop being available to the agent. This can't be undone."
+            : "This account is removed and the user can no longer sign in. This can't be undone."
+        }
+        confirmLabel="Delete"
+        destructive
+        busy={deleting}
+        onConfirm={handleConfirmDelete}
+        onClose={() => setPendingDelete(null)}
+      />
     </Box>
   );
 }
 
 export default Admin;
-

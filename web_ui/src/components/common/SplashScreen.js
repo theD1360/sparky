@@ -1,196 +1,132 @@
 import React from 'react';
-import { Box, Typography, LinearProgress, Stack } from '@mui/material';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import ErrorIcon from '@mui/icons-material/Error';
-import HourglassEmptyIcon from '@mui/icons-material/HourglassEmpty';
+import { Box, Typography, LinearProgress, CircularProgress } from '@mui/material';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
+import RadioButtonUncheckedIcon from '@mui/icons-material/RadioButtonUnchecked';
+import SparkMark from './SparkMark';
+
+const STATE_LABEL = {
+  loaded: 'Ready',
+  loading: 'Loading',
+  error: 'Failed',
+};
+
+function StatusIcon({ status }) {
+  if (status === 'loaded') {
+    return <CheckCircleOutlineIcon aria-hidden="true" sx={{ fontSize: 18, color: 'success.main' }} />;
+  }
+  if (status === 'error') {
+    return <ErrorOutlineIcon aria-hidden="true" sx={{ fontSize: 18, color: 'error.main' }} />;
+  }
+  if (status === 'loading') {
+    return <CircularProgress size={16} thickness={5} aria-hidden="true" />;
+  }
+  return <RadioButtonUncheckedIcon aria-hidden="true" sx={{ fontSize: 18, color: 'text.muted' }} />;
+}
 
 function SplashScreen({ toolsLoading, totalTools }) {
+  const loadedCount = toolsLoading.filter((t) => t.status === 'loaded').length;
+
   return (
     <Box
       sx={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9999,
+        bgcolor: 'background.default',
+        color: 'text.primary',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        height: '100vh',
-        width: '100vw',
-        bgcolor: '#0a0e1a',
-        position: 'fixed',
-        top: 0,
-        left: 0,
-        zIndex: 9999,
+        gap: 4,
+        px: 3,
+        boxSizing: 'border-box',
       }}
     >
-      {/* Logo/Icon */}
-      <Box
-        component="img"
-        src="/robot-logo.svg"
-        alt="Sparky"
-        sx={{
-          height: 120,
-          width: 120,
-          mb: 4,
-          animation: 'pulse 2s ease-in-out infinite',
-          '@keyframes pulse': {
-            '0%, 100%': {
-              opacity: 1,
-              transform: 'scale(1)',
-            },
-            '50%': {
-              opacity: 0.7,
-              transform: 'scale(1.05)',
-            },
-          },
-        }}
-      />
-
-      {/* Title */}
-      <Typography
-        variant="h3"
-        sx={{
-          fontWeight: 700,
-          color: 'primary.main',
-          mb: 2,
-        }}
-      >
-        Sparky Studio
-      </Typography>
-
-      {/* Subtitle */}
-      <Typography
-        variant="h6"
-        sx={{
-          color: 'text.secondary',
-          mb: 6,
-          fontWeight: 300,
-        }}
-      >
-        Initializing Tools
-      </Typography>
-
-      {/* Progress Bar */}
-      <Box sx={{ width: '400px', mb: 4 }}>
-        <LinearProgress
-          variant={totalTools > 0 ? "determinate" : "indeterminate"}
-          value={totalTools > 0 ? (toolsLoading.filter(t => t.status === 'loaded').length / totalTools) * 100 : 0}
+      <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+        <Box
           sx={{
-            height: 8,
-            borderRadius: 4,
-            bgcolor: 'rgba(59, 130, 246, 0.1)',
-            '& .MuiLinearProgress-bar': {
-              borderRadius: 4,
-              bgcolor: 'primary.main',
+            display: 'flex',
+            '@media (prefers-reduced-motion: no-preference)': {
+              animation: 'sparkPulse 2.4s ease-in-out infinite',
             },
-          }}
-        />
-        <Typography
-          variant="caption"
-          sx={{
-            color: 'text.secondary',
-            mt: 1,
-            display: 'block',
-            textAlign: 'center',
+            '@keyframes sparkPulse': {
+              '0%, 100%': { opacity: 1 },
+              '50%': { opacity: 0.55 },
+            },
           }}
         >
-          {totalTools > 0
-            ? `${toolsLoading.filter(t => t.status === 'loaded').length} of ${totalTools} tools loaded`
-            : 'Connecting...'}
+          <SparkMark size={40} />
+        </Box>
+        <Typography component="h1" sx={{ m: 0, fontSize: 20, fontWeight: 600, textAlign: 'center' }}>
+          Getting your tools ready
         </Typography>
       </Box>
 
-      {/* Tool Loading List */}
-      <Box
-        sx={{
-          width: '500px',
-          maxHeight: '300px',
-          overflowY: 'auto',
-          bgcolor: 'rgba(17, 24, 39, 0.6)',
-          borderRadius: 2,
-          p: 2,
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-        }}
-      >
-        <Stack spacing={1.5}>
-          {toolsLoading.length === 0 ? (
-            <Box sx={{ textAlign: 'center', py: 2 }}>
-              <HourglassEmptyIcon sx={{ color: 'text.secondary', mb: 1 }} />
-              <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                Connecting to server...
-              </Typography>
-            </Box>
-          ) : (
-            toolsLoading.map((tool, index) => (
-              <Box
-                key={index}
-                sx={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 2,
-                  p: 1.5,
-                  bgcolor: tool.status === 'loaded'
-                    ? 'rgba(16, 185, 129, 0.1)'
-                    : tool.status === 'error'
-                    ? 'rgba(239, 68, 68, 0.1)'
-                    : 'rgba(59, 130, 246, 0.1)',
-                  borderRadius: 1,
-                  border: '1px solid',
-                  borderColor: tool.status === 'loaded'
-                    ? 'rgba(16, 185, 129, 0.3)'
-                    : tool.status === 'error'
-                    ? 'rgba(239, 68, 68, 0.3)'
-                    : 'rgba(59, 130, 246, 0.3)',
-                  transition: 'all 0.3s ease',
-                }}
-              >
-                {tool.status === 'loaded' && (
-                  <CheckCircleIcon sx={{ color: '#10b981', fontSize: 20 }} />
-                )}
-                {tool.status === 'error' && (
-                  <ErrorIcon sx={{ color: '#ef4444', fontSize: 20 }} />
-                )}
-                {tool.status === 'loading' && (
-                  <Box
-                    sx={{
-                      width: 20,
-                      height: 20,
-                      borderRadius: '50%',
-                      border: '3px solid rgba(59, 130, 246, 0.3)',
-                      borderTopColor: '#3b82f6',
-                      animation: 'spin 1s linear infinite',
-                      '@keyframes spin': {
-                        '0%': { transform: 'rotate(0deg)' },
-                        '100%': { transform: 'rotate(360deg)' },
-                      },
-                    }}
-                  />
-                )}
-                <Box sx={{ flex: 1 }}>
-                  <Typography
-                    variant="body2"
-                    sx={{
-                      fontWeight: 600,
-                      color: 'text.primary',
-                    }}
-                  >
-                    {tool.tool_name}
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      color: 'text.secondary',
-                    }}
-                  >
-                    {tool.message}
-                  </Typography>
-                </Box>
-              </Box>
-            ))
-          )}
-        </Stack>
+      <Box sx={{ width: '100%', maxWidth: 360, display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+        <LinearProgress
+          variant={totalTools > 0 ? 'determinate' : 'indeterminate'}
+          value={totalTools > 0 ? (loadedCount / totalTools) * 100 : 0}
+          aria-label="Tools loaded"
+        />
+        <Typography
+          role="status"
+          aria-live="polite"
+          sx={{ fontSize: 13, color: 'text.muted', textAlign: 'center' }}
+        >
+          {totalTools > 0 ? `${loadedCount} of ${totalTools} loaded` : 'Connecting'}
+        </Typography>
       </Box>
+
+      {toolsLoading.length > 0 && (
+        <Box
+          component="ul"
+          sx={{
+            listStyle: 'none',
+            m: 0,
+            p: 0,
+            width: '100%',
+            maxWidth: 360,
+            maxHeight: '40vh',
+            overflowY: 'auto',
+          }}
+        >
+          {toolsLoading.map((tool, index) => (
+            <Box
+              component="li"
+              key={tool.tool_name || index}
+              sx={{ borderTop: 1, borderColor: 'border.default', py: 0.5 }}
+            >
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minHeight: 36 }}>
+                <StatusIcon status={tool.status} />
+                <Typography
+                  component="span"
+                  noWrap
+                  sx={{
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: 14,
+                    color: tool.status === 'loaded' || tool.status === 'loading' ? 'text.primary' : 'text.secondary',
+                  }}
+                >
+                  {tool.tool_name}
+                </Typography>
+                <Typography component="span" sx={{ fontSize: 13, color: 'text.muted' }}>
+                  {STATE_LABEL[tool.status] || 'Waiting'}
+                </Typography>
+              </Box>
+              {tool.message && tool.status === 'error' && (
+                <Typography sx={{ fontSize: 12, color: 'text.muted', pl: 3.75, pb: 0.5 }}>
+                  {tool.message}
+                </Typography>
+              )}
+            </Box>
+          ))}
+        </Box>
+      )}
     </Box>
   );
 }
 
 export default SplashScreen;
-
