@@ -975,6 +975,15 @@ async def cleanup_server(app: FastAPI):
         _connection_manager = ConnectionManager(session_timeout_minutes=60)
         logger.info("Connection manager initialized")
 
+        # Durable LangGraph checkpoints (Postgres only); never block startup
+        try:
+            from sparky.checkpointing import is_postgres_configured, setup_checkpointer
+
+            if is_postgres_configured():
+                await setup_checkpointer(timeout=10)
+        except Exception as e:
+            logger.warning("LangGraph checkpoint setup failed: %s", e, exc_info=True)
+
         # Subscribe to worker task events for WebSocket fan-out
         from servers.chat.task_events_subscriber import run_task_events_subscriber
 
@@ -995,6 +1004,13 @@ async def cleanup_server(app: FastAPI):
         yield
 
         # Cleanup on shutdown
+        try:
+            from sparky.checkpointing import close_checkpointer
+
+            await close_checkpointer()
+        except Exception as e:
+            logger.warning("Closing checkpointer failed: %s", e)
+
         if events_task:
             events_task.cancel()
             try:

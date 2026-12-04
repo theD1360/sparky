@@ -15,6 +15,7 @@ import importlib.util
 database_dir = Path(__file__).parent.parent
 models_path = database_dir / "models.py"
 auth_models_path = database_dir / "auth_models.py"
+kg_models_path = database_dir / "kg_models.py"
 
 # Load models first
 spec = importlib.util.spec_from_file_location("db_models", models_path)
@@ -35,6 +36,13 @@ mock_models = types.ModuleType('models')
 mock_models.Base = Base
 auth_models.__dict__['models'] = mock_models
 spec_auth.loader.exec_module(auth_models)
+
+# Import kg_models (knowledge graph v2) the same way to register its tables
+spec_kg = importlib.util.spec_from_file_location("kg_models", kg_models_path)
+kg_models = importlib.util.module_from_spec(spec_kg)
+kg_models.__dict__['Base'] = Base
+kg_models.__dict__['models'] = mock_models
+spec_kg.loader.exec_module(kg_models)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

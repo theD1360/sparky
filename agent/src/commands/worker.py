@@ -82,6 +82,15 @@ async def run_worker_async(
     register_handlers()
     executor, task_queue = await _bootstrap_executor()
 
+    # Durable LangGraph checkpoints (Postgres only); never block startup
+    try:
+        from sparky.checkpointing import is_postgres_configured, setup_checkpointer
+
+        if is_postgres_configured():
+            await setup_checkpointer(timeout=10)
+    except Exception as e:
+        logger.warning("LangGraph checkpoint setup failed: %s", e, exc_info=True)
+
     # command-bus 3.x uses Redis Streams; move any messages left in a pre-3.0 list.
     try:
         migrate_legacy_list_queue(queue_name)
@@ -114,93 +123,101 @@ async def run_worker_async(
     heartbeat_interval = 180.0
     base_path = Path(__file__).resolve().parents[2]
 
-    while not _shutdown:
-        try:
-            messages = await asyncio.to_thread(
-                bus.queue_adapter.get_messages,
-                1,
-                0.5,
-            )
-            if messages:
-                message = messages[0]
-                correlation_id = None
-                try:
-                    parser = bus.message_parser_class(message.body)
-                    command_instance = parser.initialize()
-                    correlation_id = getattr(
-                        command_instance, "correlation_id", None
-                    )
-                except Exception as parse_err:
-                    logger.error(
-                        "Parse failed, dropping message: %s", parse_err, exc_info=True
-                    )
-                    try:
-                        await asyncio.to_thread(bus.queue_adapter.dequeue, message)
-                    except Exception:
-                        pass
-                    continue
-
-                try:
-                    await bus.dispatch(message.body)
-                    await asyncio.to_thread(bus.queue_adapter.dequeue, message)
-                except Exception as handler_error:
-                    logger.error(
-                        "Handler error: %s", handler_error, exc_info=True
-                    )
-                    if correlation_id and bus.response_store:
-                        bus.response_store.set(
-                            correlation_id,
-                            {
-                                "error": True,
-                                "error_type": type(handler_error).__name__,
-                                "error_message": str(handler_error),
-                            },
-                            ttl_seconds=bus.response_ttl_seconds,
-                        )
-                    try:
-                        await asyncio.to_thread(bus.queue_adapter.dequeue, message)
-                    except Exception as dq_err:
-                        logger.warning(
-                            "Dequeue after handler error failed: %s", dq_err
-                        )
-        except Exception as e:
-            error_str = str(e).lower()
-            if not any(
-                k in error_str for k in ("timeout", "empty", "no message", "no item")
-            ):
-                logger.error("Error processing command: %s", e, exc_info=True)
-                await asyncio.sleep(0.1)
-
-        now = time.time()
-
-        if enable_scheduled_tasks and now - last_schedule_tick >= schedule_interval:
-            last_schedule_tick = now
-            cycle_count += 1
+    try:
+        while not _shutdown:
             try:
-                await tick_scheduled_tasks(
-                    task_queue,
-                    scheduled_tasks,
-                    cycle_count,
-                    base_path=base_path,
+                messages = await asyncio.to_thread(
+                    bus.queue_adapter.get_messages,
+                    1,
+                    0.5,
                 )
-            except Exception as e:
-                logger.error("Schedule tick failed: %s", e, exc_info=True)
+                if messages:
+                    message = messages[0]
+                    correlation_id = None
+                    try:
+                        parser = bus.message_parser_class(message.body)
+                        command_instance = parser.initialize()
+                        correlation_id = getattr(
+                            command_instance, "correlation_id", None
+                        )
+                    except Exception as parse_err:
+                        logger.error(
+                            "Parse failed, dropping message: %s", parse_err, exc_info=True
+                        )
+                        try:
+                            await asyncio.to_thread(bus.queue_adapter.dequeue, message)
+                        except Exception:
+                            pass
+                        continue
 
-        if now - last_reconcile >= reconcile_interval:
-            last_reconcile = now
-            try:
-                await reconcile_pending_tasks(task_queue, min_age_seconds=30)
+                    try:
+                        await bus.dispatch(message.body)
+                        await asyncio.to_thread(bus.queue_adapter.dequeue, message)
+                    except Exception as handler_error:
+                        logger.error(
+                            "Handler error: %s", handler_error, exc_info=True
+                        )
+                        if correlation_id and bus.response_store:
+                            bus.response_store.set(
+                                correlation_id,
+                                {
+                                    "error": True,
+                                    "error_type": type(handler_error).__name__,
+                                    "error_message": str(handler_error),
+                                },
+                                ttl_seconds=bus.response_ttl_seconds,
+                            )
+                        try:
+                            await asyncio.to_thread(bus.queue_adapter.dequeue, message)
+                        except Exception as dq_err:
+                            logger.warning(
+                                "Dequeue after handler error failed: %s", dq_err
+                            )
             except Exception as e:
-                logger.warning("Periodic reconcile failed: %s", e)
+                error_str = str(e).lower()
+                if not any(
+                    k in error_str for k in ("timeout", "empty", "no message", "no item")
+                ):
+                    logger.error("Error processing command: %s", e, exc_info=True)
+                    await asyncio.sleep(0.1)
 
-        if now - last_heartbeat >= heartbeat_interval:
-            last_heartbeat = now
-            logger.info(
-                "Worker alive: queue=%r processed=%s cycles=%s",
-                qn,
-                executor.tasks_processed,
-                cycle_count,
-            )
+            now = time.time()
+
+            if enable_scheduled_tasks and now - last_schedule_tick >= schedule_interval:
+                last_schedule_tick = now
+                cycle_count += 1
+                try:
+                    await tick_scheduled_tasks(
+                        task_queue,
+                        scheduled_tasks,
+                        cycle_count,
+                        base_path=base_path,
+                    )
+                except Exception as e:
+                    logger.error("Schedule tick failed: %s", e, exc_info=True)
+
+            if now - last_reconcile >= reconcile_interval:
+                last_reconcile = now
+                try:
+                    await reconcile_pending_tasks(task_queue, min_age_seconds=30)
+                except Exception as e:
+                    logger.warning("Periodic reconcile failed: %s", e)
+
+            if now - last_heartbeat >= heartbeat_interval:
+                last_heartbeat = now
+                logger.info(
+                    "Worker alive: queue=%r processed=%s cycles=%s",
+                    qn,
+                    executor.tasks_processed,
+                    cycle_count,
+                )
+    finally:
+        try:
+            from sparky.checkpointing import close_checkpointer
+
+            await close_checkpointer()
+        except Exception as e:
+            logger.warning("Closing checkpointer failed: %s", e)
 
     logger.info("Worker stopped (pid=%s)", os.getpid())
 

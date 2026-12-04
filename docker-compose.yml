@@ -72,6 +72,10 @@ services:
       - REDIS_QUEUE_NAME=${REDIS_QUEUE_NAME:-sparky:commands}
       - REDIS_EVENTS_CHANNEL=${REDIS_EVENTS_CHANNEL:-sparky:events}
       - REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS=${REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS:-3600}
+      - REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS=${REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS:-900}
+      - SPARKY_EMBEDDING_MODEL=${SPARKY_EMBEDDING_MODEL:-google_genai:gemini-embedding-001}
+      - SPARKY_EMBEDDING_DIM=${SPARKY_EMBEDDING_DIM:-768}
+      - SPARKY_COMPILER_MODEL=${SPARKY_COMPILER_MODEL:-}
     volumes:
       # Mount source code for live reload
       - ./:/app:delegated
@@ -126,6 +130,10 @@ services:
       - REDIS_QUEUE_NAME=${REDIS_QUEUE_NAME:-sparky:commands}
       - REDIS_EVENTS_CHANNEL=${REDIS_EVENTS_CHANNEL:-sparky:events}
       - REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS=${REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS:-3600}
+      - REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS=${REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS:-900}
+      - SPARKY_EMBEDDING_MODEL=${SPARKY_EMBEDDING_MODEL:-google_genai:gemini-embedding-001}
+      - SPARKY_EMBEDDING_DIM=${SPARKY_EMBEDDING_DIM:-768}
+      - SPARKY_COMPILER_MODEL=${SPARKY_COMPILER_MODEL:-}
       - WORKER_PROCESSES=${WORKER_PROCESSES:-1}
     volumes:
       - ./:/app:delegated
@@ -167,9 +175,12 @@ services:
     stop_grace_period: 40s
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: sparky-redis
     restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
     ports:
       - "${REDIS_EXTERNAL_PORT:-6379}:6379"
     healthcheck:
@@ -217,6 +228,8 @@ volumes:
     driver: local
   # DO NOT rename or remove — contains sparky_db (and legacy metamcp_db if present)
   postgres_data:
+    driver: local
+  redis_data:
     driver: local
   ui_node_modules:
     driver: local

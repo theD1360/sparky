@@ -12,6 +12,7 @@ from .embeddings import (
     LangChainEmbeddingProvider,
 )
 from .install import run_migrations
+from .kg_models import KGEdge, KGNode
 from .models import Edge, Node
 from .repository import KnowledgeRepository
 
@@ -20,6 +21,8 @@ __all__ = [
     "get_session",
     "Node",
     "Edge",
+    "KGNode",
+    "KGEdge",
     "KnowledgeRepository",
     "run_migrations",
     "EmbeddingManager",

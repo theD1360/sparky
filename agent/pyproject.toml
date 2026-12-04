@@ -39,6 +39,8 @@ dependencies = [
     "opencypher (>=0.3.0,<0.4.0)",
     "pypher (>=0.7.3,<0.8.0)",
     "psycopg[binary,pool] (>=3.2.0,<4.0.0)",
+    "langgraph (>=1.2.24,<2.0.0)",
+    "langgraph-checkpoint-postgres (>=3.2.1,<4.0.0)",
     "aiosqlite (>=0.20.0,<0.21.0)",
     "greenlet (>=3.1.0,<4.0.0)",
     "pgvector (>=0.3.0,<0.4.0)",
@@ -87,4 +89,5 @@ norecursedirs = ["scripts", "examples", "docs", "sandbox", "wcgw", "worktrees", 
 
 [tool.poetry.group.dev.dependencies]
 pytest-asyncio = "^1.2.0"
+fakeredis = "^2.41.0"
 

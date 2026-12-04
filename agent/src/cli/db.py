@@ -1,5 +1,6 @@
 """Database migration commands for Sparky CLI."""
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from sqlalchemy.engine import make_url
 
 from cli.common import logger
 
@@ -49,7 +51,11 @@ def get_alembic_config() -> Config:
         db_url = f"sqlite:///{default_db_path}"
 
     db_url = _normalize_db_url(db_url)
-    logger.info(f"Using database URL: {db_url}")
+    try:
+        safe_url = make_url(db_url).render_as_string(hide_password=True)
+    except Exception:
+        safe_url = "<unparseable database URL>"
+    logger.info(f"Using database URL: {safe_url}")
     alembic_cfg.set_main_option("sqlalchemy.url", db_url)
 
     # Change to the database directory so migrations path is correct
@@ -62,20 +68,43 @@ def get_alembic_config() -> Config:
     return alembic_cfg
 
 
+def _setup_checkpoint_tables(alembic_cfg: Config) -> None:
+    """Create LangGraph checkpoint tables after migrations (PostgreSQL only)."""
+    url = alembic_cfg.get_main_option("sqlalchemy.url") or ""
+    if not url.startswith("postgresql"):
+        return
+    from sparky.checkpointing import close_checkpointer, setup_checkpointer
+
+    async def _run() -> None:
+        try:
+            await setup_checkpointer()
+        finally:
+            await close_checkpointer()
+
+    try:
+        asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"LangGraph checkpoint setup failed: {e}")
+        raise typer.Exit(1)
+    logger.info("✓ LangGraph checkpoint tables ready")
+
+
 @db.command("migrate")
 def run_migrations():
     """Run pending database migrations."""
+    alembic_cfg = None
     try:
         alembic_cfg = get_alembic_config()
         logger.info("Running database migrations...")
         command.upgrade(alembic_cfg, "head")
         logger.info("✓ Database migrations completed successfully")
+        _setup_checkpoint_tables(alembic_cfg)
     except Exception as e:
         logger.error(f"Migration failed: {e}")
         raise typer.Exit(1)
     finally:
         # Restore original working directory
-        if hasattr(alembic_cfg, "_original_cwd"):
+        if alembic_cfg is not None and hasattr(alembic_cfg, "_original_cwd"):
             os.chdir(alembic_cfg._original_cwd)
 
 
@@ -138,12 +167,14 @@ def show_history():
 @db.command("init")
 def initialize_db():
     """Initialize database and run all migrations."""
+    alembic_cfg = None
     try:
         alembic_cfg = get_alembic_config()
         logger.info("Initializing database...")
 
         # Run all migrations
         command.upgrade(alembic_cfg, "head")
+        _setup_checkpoint_tables(alembic_cfg)
 
         # Show current status
         # script = ScriptDirectory.from_config(alembic_cfg)
@@ -166,7 +197,7 @@ def initialize_db():
         raise typer.Exit(1)
     finally:
         # Restore original working directory
-        if hasattr(alembic_cfg, "_original_cwd"):
+        if alembic_cfg is not None and hasattr(alembic_cfg, "_original_cwd"):
             os.chdir(alembic_cfg._original_cwd)
 
 
