@@ -60,7 +60,7 @@ async def run_worker_async(
     redis_url: Optional[str] = None,
     enable_scheduled_tasks: bool = True,
 ) -> None:
-    """BRPOP loop → dispatch handlers; also ticks schedules and reconciles."""
+    """Stream consumer loop → dispatch handlers; also ticks schedules and reconciles."""
     global _shutdown
 
     if redis_url:
@@ -68,7 +68,11 @@ async def run_worker_async(
     if queue_name:
         os.environ["REDIS_QUEUE_NAME"] = queue_name
 
-    from commands.bus_config import create_bus, reset_redis_client
+    from commands.bus_config import (
+        create_bus,
+        migrate_legacy_list_queue,
+        reset_redis_client,
+    )
     from commands.handlers.register import register_handlers
     from commands.reconcile import reconcile_pending_tasks
     from commands.scheduler import tick_scheduled_tasks
@@ -77,6 +81,12 @@ async def run_worker_async(
     reset_redis_client()
     register_handlers()
     executor, task_queue = await _bootstrap_executor()
+
+    # command-bus 3.x uses Redis Streams; move any messages left in a pre-3.0 list.
+    try:
+        migrate_legacy_list_queue(queue_name)
+    except Exception as e:
+        logger.warning("Legacy list queue migration failed: %s", e, exc_info=True)
 
     bus = create_bus(queue_name=queue_name)
     qn = bus.queue_adapter.queue_name

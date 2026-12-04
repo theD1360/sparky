@@ -21,7 +21,7 @@ Chat server still hosts the WebSocket API and relays worker events from `REDIS_E
 ## Architecture
 
 1. Producers (CLI, MCP `add_task`, scheduler) call `enqueue_agent_task` → persist pending Task → `dispatch_async(RunAgentTaskCommand)`.
-2. Worker BRPOPs the Redis queue, claims the Task (`pending` → `in_progress`), runs `AgentTaskExecutor`.
+2. Worker reads the Redis Stream via a consumer group (`XREADGROUP`, reclaiming stale entries with `XAUTOCLAIM`), acks on completion, claims the Task (`pending` → `in_progress`), runs `AgentTaskExecutor`.
 3. Progress events publish to Redis pub/sub; chat server forwards to WebSockets.
 4. Worker also ticks `scheduled_tasks.yaml` and periodically reconciles stuck pending Tasks.
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from command_bus import CommandHandler
+from command_bus import Handler
 
 from commands.commands import RunAgentTaskCommand
 
@@ -25,7 +25,7 @@ def get_executor():
     return _executor
 
 
-class RunAgentTaskHandler(CommandHandler):
+class RunAgentTaskHandler(Handler):
     """Claim a pending Task and execute it via AgentTaskExecutor."""
 
     async def process(self, message: RunAgentTaskCommand) -> Dict[str, Any]:

@@ -107,7 +107,8 @@ python -m commands.worker -n 1
 **Environment Variables:**
 
 *   `REDIS_URL`: Redis broker (default `redis://localhost:6379/0`)
-*   `REDIS_QUEUE_NAME`: Command queue list key (default `sparky:commands`)
+*   `REDIS_QUEUE_NAME`: Command queue Redis Stream key (default `sparky:commands`); a pre-3.0 list at this key is migrated on worker startup
+*   `REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS`: Idle time before an un-acked command can be reclaimed by another worker (default `900`)
 *   `REDIS_EVENTS_CHANNEL`: Pub/sub for live task WebSocket updates
 *   `SPARKY_AGENT_POLL_INTERVAL`: Scheduled-task tick interval in seconds (default `10`)
 *   `SPARKY_RECONCILE_INTERVAL_SECONDS`: Re-dispatch stuck pending tasks (default `60`)
