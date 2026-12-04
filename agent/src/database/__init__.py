@@ -5,7 +5,12 @@ with Alembic migrations and automatic bot identity initialization.
 """
 
 from .database import DatabaseManager, get_session
-from .embeddings import EmbeddingManager, EmbeddingProvider, GeminiEmbeddingProvider
+from .embeddings import (
+    EmbeddingManager,
+    EmbeddingProvider,
+    GeminiEmbeddingProvider,
+    LangChainEmbeddingProvider,
+)
 from .install import run_migrations
 from .models import Edge, Node
 from .repository import KnowledgeRepository
@@ -20,4 +25,5 @@ __all__ = [
     "EmbeddingManager",
     "EmbeddingProvider",
     "GeminiEmbeddingProvider",
+    "LangChainEmbeddingProvider",
 ]

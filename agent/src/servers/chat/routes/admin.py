@@ -95,7 +95,12 @@ class MCPServerDisableUpdate(BaseModel):
 
 # Environment variable descriptions
 ENV_VAR_DESCRIPTIONS = {
-    "AGENT_MODEL": "LLM model to use for agent (e.g., gemini-2.0-flash)",
+    "AGENT_MODEL": "LLM model for the agent, as provider:model (e.g., gemini-2.5-flash, openai:auto)",
+    "SPARKY_MODEL_PROVIDER": "Provider for AGENT_MODEL names without a provider: prefix",
+    "SPARKY_SUMMARY_MODEL": "Model used for conversation summaries (default: derived from AGENT_MODEL)",
+    "SPARKY_MODEL_CONTEXT_WINDOW": "Context window in tokens when the model does not report one",
+    "SPARKY_EMBEDDING_MODEL": "Embedding model as provider:model (changing it requires re-embedding)",
+    "OPENAI_BASE_URL": "OpenAI-compatible endpoint for openai: models (e.g., OmniRoute)",
     "SPARKY_ENABLE_AGENT_LOOP": "Deprecated — use the agent worker service instead",
     "SPARKY_AGENT_POLL_INTERVAL": "Worker scheduled-task tick interval in seconds",
     "REDIS_URL": "Redis URL for command bus and task event pub/sub",

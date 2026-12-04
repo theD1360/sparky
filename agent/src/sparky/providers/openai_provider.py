@@ -53,7 +53,7 @@ class OpenAIProvider(LLMProvider):
 
         raise NotImplementedError(
             "OpenAIProvider is not yet implemented. "
-            "Please use GeminiProvider or contribute an OpenAI implementation."
+            "Please use LangChainProvider or contribute an OpenAI implementation."
         )
 
     def initialize_model(

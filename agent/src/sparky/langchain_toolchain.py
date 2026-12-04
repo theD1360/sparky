@@ -224,7 +224,7 @@ class LangChainToolchain:
         self,
         server_name: Optional[str] = None,
         *,
-        gemini_safe: bool = True,
+        gemini_safe: bool = False,
         timeout_s: Optional[float] = None,
         on_progress: Optional[ProgressCallback] = None,
     ) -> List[BaseTool]:
@@ -236,7 +236,8 @@ class LangChainToolchain:
 
         Args:
             server_name: Optional single server. If None, loads all connections.
-            gemini_safe: When True, strip JSON Schema noise for Gemini.
+            gemini_safe: When True, strip JSON Schema noise for Gemini. Off by
+                default: the provider strips it itself when the model is Gemini.
             timeout_s: Per-server timeout (default SPARKY_MCP_SERVER_LOAD_TIMEOUT_SECONDS).
             on_progress: Optional async callback(server, status, message).
         """

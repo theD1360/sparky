@@ -16,7 +16,8 @@ from sparky.middleware import (
     ResourceFetchingMiddleware,
     SelfModificationGuard,
 )
-from sparky.providers import GeminiProvider, ProviderConfig
+from sparky.chat_models import default_agent_model
+from sparky.providers import LangChainProvider, ProviderConfig
 from sparky.task_queue import TaskQueue
 from utils.events import Events
 
@@ -147,9 +148,9 @@ I will avoid duplicating prior work, and I will update my knowledge graph upon c
                     chat_id,
                     task_user_id,
                 )
-                model_name = os.getenv("AGENT_MODEL", "gemini-2.5-flash")
+                model_name = default_agent_model()
                 config = ProviderConfig(model_name=model_name)
-                provider = GeminiProvider(config)
+                provider = LangChainProvider(config)
 
                 from database.database import get_database_manager
                 from database.repository import KnowledgeRepository

@@ -7,7 +7,8 @@ import typer
 from badmcp.config import MCPConfig
 from cli.common import console, logger
 from sparky import AgentOrchestrator
-from sparky.providers import GeminiProvider, ProviderConfig
+from sparky.chat_models import default_agent_model
+from sparky.providers import LangChainProvider, ProviderConfig
 
 app = typer.Typer(name="utils", help="Utility commands")
 
@@ -46,8 +47,8 @@ def test():
     # Try to create an agent orchestrator
     logger.info("\n3. Testing agent orchestrator initialization...")
     try:
-        config = ProviderConfig(model_name="gemini-1.5-pro")
-        provider = GeminiProvider(config)
+        config = ProviderConfig(model_name=default_agent_model())
+        provider = LangChainProvider(config)
         orchestrator = AgentOrchestrator(provider=provider)
         logger.info("   ✓ AgentOrchestrator initialized successfully")
     except Exception as e:

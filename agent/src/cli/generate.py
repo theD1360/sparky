@@ -5,7 +5,8 @@ from typing import Optional
 import typer
 
 from sparky import AgentOrchestrator
-from sparky.providers import GeminiProvider, ProviderConfig
+from sparky.chat_models import default_agent_model
+from sparky.providers import LangChainProvider, ProviderConfig
 from cli.common import console, logger
 
 app = typer.Typer(name="generate", help="Generate a one-off response")
@@ -15,7 +16,10 @@ app = typer.Typer(name="generate", help="Generate a one-off response")
 def generate(
     prompt: str = typer.Argument(..., help="The prompt to generate from"),
     model: str = typer.Option(
-        "gemini-2.5-flash", "--model", "-m", help="Gemini model to use"
+        default_agent_model(),
+        "--model",
+        "-m",
+        help="Model to use, as provider:model (default: AGENT_MODEL)",
     ),
     output_file: Optional[str] = typer.Option(
         None, "--output", "-o", help="Save output to a file"
@@ -24,7 +28,7 @@ def generate(
     """Generate a one-off response from a prompt."""
     try:
         config = ProviderConfig(model_name=model)
-        provider = GeminiProvider(config)
+        provider = LangChainProvider(config)
         orchestrator = AgentOrchestrator(provider=provider)
 
         with console.status(f"Generating with {model}..."):

@@ -59,6 +59,22 @@ This guide explains how to run Sparky using Docker Compose for development.
 - **Features**: Consumes `RunAgentTask` commands from Redis; runs scheduled tasks
 - **Command**: `python -m commands.worker -n ${WORKER_PROCESSES:-1}`
 
+### OmniRoute Service
+- **Image**: `diegosouzapw/omniroute` — an OpenAI-compatible AI gateway
+- **Port**: 20128 (dashboard and `/v1` API, published on `127.0.0.1` only)
+- **Volume**: `omniroute_data` (provider connections and API keys)
+- **Required `.env` values**: `OMNIROUTE_JWT_SECRET`, `OMNIROUTE_API_KEY_SECRET`,
+  `OMNIROUTE_INITIAL_PASSWORD` (`docker compose` refuses to start without them)
+
+To route the agent through it:
+1. Open http://localhost:20128, sign in with `OMNIROUTE_INITIAL_PASSWORD`, and connect a provider.
+2. Copy an API key from Dashboard → Endpoints into `OMNIROUTE_API_KEY` in `.env`.
+3. Set `AGENT_MODEL=openai:auto` (or `openai:<provider>/<model>`) and restart `server` and `worker`.
+
+The server and worker reach it at `http://omniroute:20128/v1` (`OPENAI_BASE_URL`).
+With a `gemini-*` `AGENT_MODEL` the agent still calls Google directly. Embeddings
+use Google (`GOOGLE_API_KEY`) unless `SPARKY_EMBEDDING_MODEL` is changed.
+
 ### Redis Service
 
 - **Container**: `sparky-redis`

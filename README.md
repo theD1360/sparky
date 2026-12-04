@@ -159,7 +159,7 @@ Key environment variables (see `.env.example` for all options):
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `GOOGLE_API_KEY` | Google AI API key | (required) |
-| `AGENT_MODEL` | Gemini model to use | `gemini-2.0-flash` |
+| `AGENT_MODEL` | Model as `provider:model` (bare `gemini-*` = Google; `openai:<model>` = OmniRoute) | `gemini-2.5-flash` |
 | `SPARKY_TOKEN_BUDGET_PERCENT` | Context window usage | `0.8` (80%) |
 | `SPARKY_SUMMARY_TOKEN_THRESHOLD` | When to summarize | `0.85` (85%) |
 | `SPARKY_REFLECT_EVERY` | Reflection frequency | `10` turns |

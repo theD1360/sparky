@@ -47,6 +47,9 @@ services:
       - SPARKY_MCP_TOOL_NAME_PREFIX=${SPARKY_MCP_TOOL_NAME_PREFIX:-true}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
       - AGENT_MODEL=${AGENT_MODEL:-gemini-2.5-flash}
+      # OpenAI-compatible gateway (OmniRoute). Used when AGENT_MODEL is "openai:<model>".
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-http://omniroute:20128/v1}
+      - OPENAI_API_KEY=${OMNIROUTE_API_KEY:-}
       - SPARKY_SUMMARY_TOKEN_THRESHOLD=${SPARKY_SUMMARY_TOKEN_THRESHOLD:-0.85}
       # Comma-separated UI origins allowed to call the API (empty = localhost:3000 defaults)
       - API_CORS_ORIGINS=${API_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
@@ -85,6 +88,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      omniroute:
+        condition: service_started
     stop_grace_period: 30s
 
   worker:
@@ -101,6 +106,9 @@ services:
       - SPARKY_MCP_TOOL_NAME_PREFIX=${SPARKY_MCP_TOOL_NAME_PREFIX:-true}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
       - AGENT_MODEL=${AGENT_MODEL:-gemini-2.5-flash}
+      # OpenAI-compatible gateway (OmniRoute). Used when AGENT_MODEL is "openai:<model>".
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-http://omniroute:20128/v1}
+      - OPENAI_API_KEY=${OMNIROUTE_API_KEY:-}
       - SPARKY_SUMMARY_TOKEN_THRESHOLD=${SPARKY_SUMMARY_TOKEN_THRESHOLD:-0.85}
       - SPARKY_REFLECT_EVERY=${SPARKY_REFLECT_EVERY:-10}
       - SPARKY_TOKEN_BUDGET_PERCENT=${SPARKY_TOKEN_BUDGET_PERCENT:-0.8}
@@ -128,7 +136,34 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      omniroute:
+        condition: service_started
     stop_grace_period: 60s
+
+  # OmniRoute: OpenAI-compatible AI gateway (one /v1 endpoint, many providers).
+  # Dashboard + API on http://localhost:20128 — connect providers and create an
+  # API key there (Dashboard → Endpoints), then set OMNIROUTE_API_KEY in .env.
+  omniroute:
+    image: diegosouzapw/omniroute:${OMNIROUTE_TAG:-latest}
+    container_name: sparky-omniroute
+    restart: unless-stopped
+    environment:
+      - PORT=20128
+      - DATA_DIR=/app/data
+      - JWT_SECRET=${OMNIROUTE_JWT_SECRET:?set OMNIROUTE_JWT_SECRET in .env (openssl rand -base64 48)}
+      - API_KEY_SECRET=${OMNIROUTE_API_KEY_SECRET:?set OMNIROUTE_API_KEY_SECRET in .env (openssl rand -hex 32)}
+      - INITIAL_PASSWORD=${OMNIROUTE_INITIAL_PASSWORD:?set OMNIROUTE_INITIAL_PASSWORD in .env}
+      # Other containers reach the API over the compose network, so require a key.
+      - REQUIRE_API_KEY=${OMNIROUTE_REQUIRE_API_KEY:-true}
+      - OMNIROUTE_MEMORY_MB=${OMNIROUTE_MEMORY_MB:-1024}
+    ports:
+      # Loopback only: the dashboard is for the host, not the LAN.
+      - "127.0.0.1:${OMNIROUTE_EXTERNAL_PORT:-20128}:20128"
+    volumes:
+      - omniroute_data:/app/data
+    networks:
+      - sparky-network
+    stop_grace_period: 40s
 
   redis:
     image: redis:7-alpine
@@ -183,4 +218,7 @@ volumes:
   postgres_data:
     driver: local
   ui_node_modules:
+    driver: local
+  # OmniRoute SQLite DB (provider connections, API keys)
+  omniroute_data:
     driver: local

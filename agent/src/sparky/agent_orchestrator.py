@@ -1188,10 +1188,11 @@ def main():
         # Create provider
         # Import here to avoid circular dependencies and keep example self-contained
         from services import create_services
-        from sparky.providers import GeminiProvider, ProviderConfig
+        from sparky.chat_models import default_agent_model
+        from sparky.providers import LangChainProvider, ProviderConfig
 
-        config = ProviderConfig(model_name="gemini-1.5-pro")
-        provider = GeminiProvider(config)
+        config = ProviderConfig(model_name=default_agent_model())
+        provider = LangChainProvider(config)
 
         # Create services (required for dependency injection)
         # Use already imported get_database_manager, KnowledgeRepository, Events

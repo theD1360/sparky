@@ -61,7 +61,7 @@ from sparky.middleware import (
     ResourceFetchingMiddleware,
     SelfModificationGuard,
 )
-from sparky.providers import GeminiProvider, ProviderConfig
+from sparky.providers import LangChainProvider, ProviderConfig
 
 
 class ToolUsageData(BaseModel):
@@ -706,7 +706,7 @@ class ConnectionManager:
                 )
         model_name = resolve_chat_model(chat_model_override)
         config = ProviderConfig(model_name=model_name)
-        provider = GeminiProvider(config)
+        provider = LangChainProvider(config)
         logger.info(f"[{user_id}:{chat_id}] Using model: {model_name}")
 
         # Create services for dependency injection (required)
@@ -1079,11 +1079,12 @@ async def _analyze_file(
 ) -> str:
     """Analyze file content using AI and return a description."""
     try:
-        from sparky.providers import GeminiProvider, ProviderConfig
+        from sparky.chat_models import default_agent_model
+        from sparky.providers import LangChainProvider, ProviderConfig
 
         # Use lightweight model for analysis
-        config = ProviderConfig(model_name=os.getenv("AGENT_MODEL", "gemini-2.5-flash"))
-        provider = GeminiProvider(config)
+        config = ProviderConfig(model_name=default_agent_model())
+        provider = LangChainProvider(config)
         provider.initialize_model()  # Initialize the model
 
         file_ext = filename.split(".")[-1].lower() if "." in filename else ""

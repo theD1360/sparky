@@ -1,4 +1,4 @@
-"""Gemini (Google GenAI) provider implementation using LangChain agents."""
+"""Provider-agnostic LLM provider built on LangChain chat models and Deep Agents."""
 
 import asyncio
 import base64
@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from events import BotEvents
 
-from langchain.agents import create_agent
+from deepagents import create_deep_agent
 
 try:
     from langchain.agents.middleware import ToolRetryMiddleware
@@ -32,11 +32,17 @@ from langchain_core.chat_history import BaseChatMessageHistory
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import BaseTool
-from langchain_google_genai import ChatGoogleGenerativeAI
 
 from .base import LLMProvider, ProviderConfig
 from .langchain_callbacks import LangChainEventCallbackHandler
 from .middleware_tool_wrapper import MiddlewareToolWrapper
+from ..chat_models import (
+    GOOGLE_PROVIDER,
+    PROVIDER_API_KEY_ENV,
+    create_chat_model,
+    model_provider,
+    split_model_name,
+)
 from ..gemini_schema import (
     gemini_automatic_function_calling_kwarg,
     tools_with_gemini_safe_arg_schemas,
@@ -44,12 +50,47 @@ from ..gemini_schema import (
 
 logger = logging.getLogger(__name__)
 
+# Tool names Deep Agents owns (file system, shell and sub-agents). A sparky tool
+# with one of these names is dropped so the built-in is used as-is. `execute` is
+# only offered by Deep Agents when its backend is a sandbox; on the default
+# backend it hides any tool with that name, so a sparky `execute` can't be kept.
+DEEP_AGENT_BUILTIN_TOOL_NAMES = frozenset(
+    {
+        "ls",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "delete",
+        "glob",
+        "grep",
+        "execute",
+        "task",
+    }
+)
 
-class GeminiProvider(LLMProvider):
-    """Google Gemini LLM provider implementation."""
+# Used when neither config, env nor the model profile gives a context window.
+DEFAULT_CONTEXT_WINDOW = 128_000
+
+# Gemini fallback for when no model profile is available (model not initialized
+# yet, or a model LangChain has no profile for). Matched by substring, in order.
+GEMINI_CONTEXT_WINDOWS = {
+    "gemini-1.5-pro": 2_097_152,
+    "gemini-pro-vision": 16_384,
+    "gemini-pro": 32_768,
+}
+GEMINI_DEFAULT_CONTEXT_WINDOW = 1_048_576
+
+
+class LangChainProvider(LLMProvider):
+    """LLM provider for any LangChain chat model.
+
+    ``config.model_name`` is ``provider:model`` (see ``sparky.chat_models``), e.g.
+    ``google_genai:gemini-2.5-flash`` or ``openai:<model>`` for an
+    OpenAI-compatible gateway such as OmniRoute.
+    """
 
     def __init__(self, config: ProviderConfig):
-        """Initialize Gemini provider.
+        """Initialize the provider.
 
         Args:
             config: Provider configuration with model_name and api_key
@@ -57,22 +98,70 @@ class GeminiProvider(LLMProvider):
         super().__init__(config)
         self._safe_to_original: Dict[str, str] = {}
         self._original_tools: Dict[str, BaseTool] = {}
-        self.agent: Optional[Any] = None  # LangChain agent created with create_agent
+        self.agent: Optional[Any] = None  # Deep agent created with create_deep_agent
         self._event_handler: Optional[Any] = None
         self._summary_token_threshold: Optional[float] = (
             None  # Will be set from orchestrator
         )
 
+    @property
+    def provider_name(self) -> Optional[str]:
+        """LangChain provider the configured model resolves to (None = inferred)."""
+        return model_provider(self.config.model_name)
+
     def configure(self) -> None:
-        """Configure the Google GenAI API."""
+        """Resolve the API key for the configured model's provider.
+
+        Fails early for the hosted providers sparky knows the key variable of;
+        other providers are left to validate their own credentials.
+        """
         load_dotenv()
-        api_key = self.config.api_key or os.getenv("GOOGLE_API_KEY")
+        provider = self.provider_name
+        env_var = PROVIDER_API_KEY_ENV.get(provider or "")
+        if self.config.api_key or env_var is None:
+            return
+        api_key = os.getenv(env_var)
         if not api_key:
             raise ValueError(
-                "Google API key not found. Please set GOOGLE_API_KEY environment variable "
-                "or pass it in the ProviderConfig."
+                f"API key for provider '{provider}' not found. Set the {env_var} "
+                "environment variable or pass it in the ProviderConfig."
             )
         self.config.api_key = api_key
+
+    def _provider_model_kwargs(self) -> Dict[str, Any]:
+        """Extra model kwargs that only apply to the resolved provider."""
+        if self.provider_name != GOOGLE_PROVIDER:
+            return {}
+        disable_afc = os.getenv("SPARKY_GEMINI_DISABLE_AFC", "false").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        try:
+            max_afc_calls = int(os.getenv("SPARKY_GEMINI_AFC_MAX_REMOTE_CALLS", "10"))
+        except ValueError:
+            max_afc_calls = 10
+        afc_kwarg = gemini_automatic_function_calling_kwarg(
+            disable_afc=disable_afc,
+            max_remote_calls=max_afc_calls,
+        )
+        if afc_kwarg is None:
+            return {}
+        return {"automatic_function_calling": afc_kwarg}
+
+    def _summary_model_name(self) -> str:
+        """Model used for conversation summaries.
+
+        ``SPARKY_SUMMARY_MODEL`` wins. Otherwise Gemini "pro" models summarize
+        with the matching "flash" model, and every other model summarizes itself.
+        """
+        override = (os.getenv("SPARKY_SUMMARY_MODEL") or "").strip()
+        if override:
+            return override
+        provider, model = split_model_name(self.config.model_name)
+        if provider == GOOGLE_PROVIDER and "pro" in model:
+            return f"{provider}:{model.replace('pro', 'flash')}"
+        return self.config.model_name
 
     def initialize_model(
         self,
@@ -80,7 +169,7 @@ class GeminiProvider(LLMProvider):
         execute_tool_callback: Optional[Any] = None,
         summary_token_threshold: Optional[float] = None,
     ) -> Tuple[Any, Optional[Dict[str, str]]]:
-        """Initialize the Gemini model with optional tool support using LangChain agents.
+        """Initialize the chat model with optional tool support using a deep agent.
 
         Args:
             langchain_tools: Optional list of LangChain BaseTool instances
@@ -91,33 +180,12 @@ class GeminiProvider(LLMProvider):
             Tuple of (agent, safe_to_original_mapping)
         """
         try:
-            # Create LangChain ChatGoogleGenerativeAI model
-            model_kwargs = {}
-            if self.config.temperature is not None:
-                model_kwargs["temperature"] = self.config.temperature
-            if self.config.max_tokens is not None:
-                model_kwargs["max_output_tokens"] = self.config.max_tokens
-
-            disable_afc = os.getenv("SPARKY_GEMINI_DISABLE_AFC", "false").lower() in (
-                "1",
-                "true",
-                "yes",
-            )
-            try:
-                max_afc_calls = int(os.getenv("SPARKY_GEMINI_AFC_MAX_REMOTE_CALLS", "10"))
-            except ValueError:
-                max_afc_calls = 10
-            afc_kwarg = gemini_automatic_function_calling_kwarg(
-                disable_afc=disable_afc,
-                max_remote_calls=max_afc_calls,
-            )
-            if afc_kwarg is not None:
-                model_kwargs["automatic_function_calling"] = afc_kwarg
-
-            llm = ChatGoogleGenerativeAI(
-                model=self.config.model_name,
-                google_api_key=self.config.api_key,
-                **model_kwargs,
+            llm = create_chat_model(
+                self.config.model_name,
+                api_key=self.config.api_key,
+                temperature=self.config.temperature,
+                max_tokens=self.config.max_tokens,
+                **self._provider_model_kwargs(),
             )
 
             # Store summary threshold for middleware configuration
@@ -126,9 +194,29 @@ class GeminiProvider(LLMProvider):
             # Build safe_to_original mapping from tool names
             self._safe_to_original = {}
             if langchain_tools:
-                langchain_tools = (
-                    tools_with_gemini_safe_arg_schemas(langchain_tools) or langchain_tools
+                if self.provider_name == GOOGLE_PROVIDER:
+                    # Gemini rejects parts of JSON Schema other providers accept
+                    langchain_tools = (
+                        tools_with_gemini_safe_arg_schemas(langchain_tools)
+                        or langchain_tools
+                    )
+                shadowed = sorted(
+                    tool.name
+                    for tool in langchain_tools
+                    if tool.name in DEEP_AGENT_BUILTIN_TOOL_NAMES
                 )
+                if shadowed:
+                    logger.warning(
+                        "[langchain_provider] Dropping tools that clash with Deep "
+                        "Agents built-ins (the built-in is used instead): %s",
+                        shadowed,
+                    )
+                    langchain_tools = [
+                        tool
+                        for tool in langchain_tools
+                        if tool.name not in DEEP_AGENT_BUILTIN_TOOL_NAMES
+                    ]
+
                 # Store original tools for middleware access
                 for tool in langchain_tools:
                     self._original_tools[tool.name] = tool
@@ -169,17 +257,13 @@ class GeminiProvider(LLMProvider):
                     summary_token_threshold is not None
                     and SummarizationMiddleware is not None
                 ):
-                    # Calculate trigger threshold in tokens
-                    # Use a cheaper model for summarization (flash is faster and cheaper)
-                    summary_model_name = self.config.model_name.replace(
-                        "pro", "flash"
-                    ).replace("2.0", "1.5")
-                    if "flash" not in summary_model_name.lower():
-                        summary_model_name = "gemini-1.5-flash"
-
-                    summary_llm = ChatGoogleGenerativeAI(
-                        model=summary_model_name,
-                        google_api_key=self.config.api_key,
+                    summary_model_name = self._summary_model_name()
+                    summary_llm = (
+                        llm
+                        if summary_model_name == self.config.model_name
+                        else create_chat_model(
+                            summary_model_name, api_key=self.config.api_key
+                        )
                     )
 
                     summarization_middleware = SummarizationMiddleware(
@@ -189,31 +273,35 @@ class GeminiProvider(LLMProvider):
                     )
                     middleware.append(summarization_middleware)
                     logger.info(
-                        "[gemini_provider] Added SummarizationMiddleware with trigger at %.1f%% of context",
+                        "[langchain_provider] Added SummarizationMiddleware with trigger at %.1f%% of context",
                         summary_token_threshold * 100,
                     )
                 elif summary_token_threshold is not None:
                     logger.warning(
-                        "[gemini_provider] SummarizationMiddleware not available. "
+                        "[langchain_provider] SummarizationMiddleware not available. "
                         "Summarization will be disabled. Please upgrade to LangChain 1.0+ for summarization support."
                     )
 
-                # Create agent with create_agent API
-                self.agent = create_agent(
+                # Create a deep agent: sparky's tools plus Deep Agents' built-in
+                # file system and `task` sub-agent tools. Middleware passed here is
+                # merged by name, so sparky's SummarizationMiddleware (when
+                # configured) replaces the Deep Agents default one.
+                self.agent = create_deep_agent(
                     model=llm,
                     tools=wrapped_tools,
-                    middleware=middleware if middleware else None,
+                    middleware=middleware,
                 )
 
                 logger.info(
-                    "[gemini_provider] Created agent with %d LangChain tools%s",
+                    "[langchain_provider] Created deep agent with %d LangChain tools "
+                    "and %d custom middleware",
                     len(wrapped_tools),
-                    " and summarization middleware" if middleware else "",
+                    len(middleware),
                 )
             else:
                 # No tools - just use the LLM directly
                 self.model = llm
-                logger.info("[gemini_provider] Created model without tools")
+                logger.info("[langchain_provider] Created model without tools")
 
             # Store model reference for compatibility
             self.model = llm
@@ -295,7 +383,7 @@ class GeminiProvider(LLMProvider):
                             SystemMessage(content=content)
                         )
 
-        # Memory is handled via state in create_agent API
+        # Memory is handled via state in the agent API
         # The agent will use messages from memory when invoking
         return self.memory
 
@@ -327,7 +415,7 @@ class GeminiProvider(LLMProvider):
                     LangChainEventCallbackHandler(events, executed_tool_calls)
                 )
 
-            # Build state for create_agent API
+            # Build state for the agent API
             # The agent expects a state dict with "messages" key
             state = {"messages": [HumanMessage(content=message)]}
 
@@ -346,7 +434,7 @@ class GeminiProvider(LLMProvider):
             )
 
             # Extract response from result
-            # create_agent returns state with messages; prefer the last AI text,
+            # The agent returns state with messages; prefer the last AI text,
             # not merely the last message (which can be a ToolMessage).
             response_messages = result.get("messages", [])
             response_text = ""
@@ -365,7 +453,7 @@ class GeminiProvider(LLMProvider):
                     response_text = self.extract_text(response_messages[-1])
                     if not (response_text or "").strip():
                         logger.warning(
-                            "[gemini_provider] Agent returned no text content "
+                            "[langchain_provider] Agent returned no text content "
                             "(last message type=%s, total messages=%d)",
                             type(response_messages[-1]).__name__,
                             len(response_messages),
@@ -407,7 +495,7 @@ class GeminiProvider(LLMProvider):
                         self.content = output
                         self.tool_calls = []
 
-                logger.warning("[gemini_provider] Agent result had no messages")
+                logger.warning("[langchain_provider] Agent result had no messages")
                 return AgentResponse("")
         else:
             # No tools - use model directly with memory
@@ -487,7 +575,7 @@ class GeminiProvider(LLMProvider):
 
     @staticmethod
     def _normalize_content(content: Any) -> str:
-        """Flatten LangChain / Gemini content parts into plain text."""
+        """Flatten LangChain content parts into plain text."""
         if content is None:
             return ""
         if isinstance(content, str):
@@ -612,51 +700,59 @@ class GeminiProvider(LLMProvider):
             Dict with token usage information, or None if not available
         """
         try:
-            # LangChain responses may have response_metadata with usage info
-            if hasattr(response, "response_metadata"):
-                metadata = response.response_metadata
-                if metadata and "token_usage" in metadata:
-                    usage = metadata["token_usage"]
-                    return {
-                        "input_tokens": usage.get("prompt_tokens", 0),
-                        "output_tokens": usage.get("completion_tokens", 0),
-                        "total_tokens": usage.get("total_tokens", 0),
-                    }
+            # Standard LangChain usage (set by every provider integration)
+            usage = getattr(response, "usage_metadata", None)
+            if usage:
+                return {
+                    "input_tokens": usage.get("input_tokens", 0),
+                    "output_tokens": usage.get("output_tokens", 0),
+                    "total_tokens": usage.get("total_tokens", 0),
+                }
+            # Older OpenAI-style metadata
+            metadata = getattr(response, "response_metadata", None)
+            if metadata and "token_usage" in metadata:
+                usage = metadata["token_usage"]
+                return {
+                    "input_tokens": usage.get("prompt_tokens", 0),
+                    "output_tokens": usage.get("completion_tokens", 0),
+                    "total_tokens": usage.get("total_tokens", 0),
+                }
         except Exception as e:
             logger.debug("Failed to extract token usage: %s", e)
 
         return None
 
     def get_model_context_window(self) -> int:
-        """Get the context window size for the configured Gemini model.
+        """Context window (input tokens) of the configured model.
 
-        Returns:
-            Context window size in tokens based on the model name.
+        Order: explicit ``config.context_window``, ``SPARKY_MODEL_CONTEXT_WINDOW``,
+        the LangChain model profile, the Gemini table (Gemini models only), then
+        ``DEFAULT_CONTEXT_WINDOW``.
         """
-        # If explicitly set in config, use that
         if self.config.context_window is not None:
             return self.config.context_window
 
-        # Model-specific context windows
-        model_windows = {
-            "gemini-2.0-flash-exp": 1048576,  # 1M tokens
-            "gemini-2.0-flash": 1048576,  # 1M tokens
-            "gemini-1.5-flash": 1048576,  # 1M tokens
-            "gemini-1.5-flash-8b": 1048576,  # 1M tokens
-            "gemini-1.5-pro": 2097152,  # 2M tokens
-            "gemini-pro": 32768,  # 32K tokens
-            "gemini-pro-vision": 16384,  # 16K tokens
-        }
+        env_window = (os.getenv("SPARKY_MODEL_CONTEXT_WINDOW") or "").strip()
+        if env_window.isdigit() and int(env_window) > 0:
+            return int(env_window)
 
-        # Check for exact match or partial match
-        model_name = self.config.model_name.lower()
-        for name, window in model_windows.items():
-            if name in model_name:
-                return window
+        llm = self.model if self.model is not None else getattr(self, "_llm", None)
+        profile = getattr(llm, "profile", None) or {}
+        max_input = profile.get("max_input_tokens") if isinstance(profile, dict) else None
+        if isinstance(max_input, int) and max_input > 0:
+            return max_input
 
-        # Default to 1M for unknown Gemini models (most modern ones support this)
+        provider, model = split_model_name(self.config.model_name)
+        if provider == GOOGLE_PROVIDER:
+            for name, window in GEMINI_CONTEXT_WINDOWS.items():
+                if name in model.lower():
+                    return window
+            return GEMINI_DEFAULT_CONTEXT_WINDOW
+
         logger.warning(
-            "Unknown Gemini model '%s', defaulting to 1M token context window",
+            "No context window known for model '%s'; defaulting to %d tokens. "
+            "Set SPARKY_MODEL_CONTEXT_WINDOW to override.",
             self.config.model_name,
+            DEFAULT_CONTEXT_WINDOW,
         )
-        return 1048576
+        return DEFAULT_CONTEXT_WINDOW
