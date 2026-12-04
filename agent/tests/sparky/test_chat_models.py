@@ -190,3 +190,20 @@ def test_embedding_provider_kwargs_request_the_dimension():
     assert default.model_name == "google_genai:gemini-embedding-001"
     assert default.dimension == 768
     assert type(default._embeddings).__name__ == "GoogleGenerativeAIEmbeddings"
+
+
+def test_summarization_works_for_model_without_profile():
+    """Gateway aliases have no LangChain profile; fractional triggers still need one."""
+    from langchain_core.tools import tool
+
+    @tool
+    def ping() -> str:
+        """Ping."""
+        return "pong"
+
+    provider = LangChainProvider(ProviderConfig(model_name="openai:auto", api_key="k"))
+    agent, _ = provider.initialize_model(
+        langchain_tools=[ping], summary_token_threshold=0.85
+    )
+    assert agent is provider.agent
+    assert provider.model.profile["max_input_tokens"] == 128_000

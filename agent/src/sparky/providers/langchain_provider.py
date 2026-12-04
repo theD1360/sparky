@@ -149,6 +149,25 @@ class LangChainProvider(LLMProvider):
             return {}
         return {"automatic_function_calling": afc_kwarg}
 
+    def _create_llm(self, model_name: str, **kwargs: Any) -> Any:
+        """Create a chat model that always knows its context window.
+
+        Middleware that works in fractions of the context (summarization) needs
+        ``profile["max_input_tokens"]``. Models LangChain has no profile for,
+        such as gateway aliases like ``openai:auto``, get one from
+        ``get_model_context_window()``.
+        """
+        llm = create_chat_model(model_name, api_key=self.config.api_key, **kwargs)
+        profile = getattr(llm, "profile", None) or {}
+        if profile.get("max_input_tokens"):
+            return llm
+        return create_chat_model(
+            model_name,
+            api_key=self.config.api_key,
+            profile={**profile, "max_input_tokens": self.get_model_context_window()},
+            **kwargs,
+        )
+
     def _summary_model_name(self) -> str:
         """Model used for conversation summaries.
 
@@ -180,9 +199,8 @@ class LangChainProvider(LLMProvider):
             Tuple of (agent, safe_to_original_mapping)
         """
         try:
-            llm = create_chat_model(
+            llm = self._create_llm(
                 self.config.model_name,
-                api_key=self.config.api_key,
                 temperature=self.config.temperature,
                 max_tokens=self.config.max_tokens,
                 **self._provider_model_kwargs(),
@@ -261,9 +279,7 @@ class LangChainProvider(LLMProvider):
                     summary_llm = (
                         llm
                         if summary_model_name == self.config.model_name
-                        else create_chat_model(
-                            summary_model_name, api_key=self.config.api_key
-                        )
+                        else self._create_llm(summary_model_name)
                     )
 
                     summarization_middleware = SummarizationMiddleware(
