@@ -261,3 +261,53 @@ def show_status():
     except Exception as e:
         logger.error(f"Failed to get database status: {e}")
         raise typer.Exit(1)
+
+
+@db.command("backfill-embeddings")
+def backfill_embeddings_command(
+    limit: int = typer.Option(50, "--limit", min=1, help="Nodes to embed per batch"),
+    all_batches: bool = typer.Option(
+        False, "--all", help="Keep running batches until a batch embeds nothing"
+    ),
+):
+    """Embed knowledge-graph nodes that have no embedding (e.g. migrated rows)."""
+    from knowledge_graph.backfill import backfill_embeddings
+    from knowledge_graph.store import KGStore
+
+    async def _run() -> dict:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        store = KGStore(db_manager)
+        total = {"embedded": 0, "failed": 0, "remaining": -1}
+        try:
+            while True:
+                counts = await backfill_embeddings(store, limit=limit)
+                total["embedded"] += counts["embedded"]
+                total["failed"] += counts["failed"]
+                total["remaining"] = counts["remaining"]
+                logger.info(
+                    "Batch: embedded=%d failed=%d remaining=%d",
+                    counts["embedded"],
+                    counts["failed"],
+                    counts["remaining"],
+                )
+                if not all_batches or counts["embedded"] == 0:
+                    break
+        finally:
+            await db_manager.close()
+        return total
+
+    try:
+        total = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"Embedding backfill failed: {e}")
+        raise typer.Exit(1)
+    logger.info(
+        "✓ Backfill done: embedded=%d failed=%d remaining=%d",
+        total["embedded"],
+        total["failed"],
+        total["remaining"],
+    )
+    if total["failed"] and not total["embedded"]:
+        raise typer.Exit(1)

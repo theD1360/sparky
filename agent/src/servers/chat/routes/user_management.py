@@ -1,5 +1,6 @@
 """User management API endpoints for admin panel."""
 
+import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -9,6 +10,8 @@ from database.auth_models import User
 from middleware.auth_middleware import get_current_active_user, get_db, require_admin
 from services.user_management_service import UserManagementService
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/admin/users", tags=["user-management"])
 
@@ -215,6 +218,34 @@ async def update_user(
     return await UserResponse.from_user(user, user_service)
 
 
+async def _list_chat_ids(user_id: str) -> List[str]:
+    """Ids of every chat (archived included) of the user; [] on any failure."""
+    try:
+        from database.database import get_database_manager
+        from database.repository import KnowledgeRepository
+
+        db_manager = get_database_manager()
+        if not db_manager.engine:
+            await db_manager.connect()
+        chats = await KnowledgeRepository(db_manager).get_user_chats(
+            user_id=user_id, include_archived=True
+        )
+        return [c["chat_id"] for c in chats]
+    except Exception:
+        logger.warning("Could not list chats of user %s", user_id, exc_info=True)
+        return []
+
+
+async def _purge_deleted_user(user_id: str, chat_ids: List[str]) -> None:
+    """Best-effort removal of a deleted user's checkpoints and persona."""
+    try:
+        from knowledge_graph.retention import purge_user
+
+        await purge_user(user_id, chat_ids)
+    except Exception:
+        logger.warning("Post-delete purge failed for user %s", user_id, exc_info=True)
+
+
 @router.delete("/{user_id}")
 @require_admin
 async def delete_user(
@@ -236,6 +267,7 @@ async def delete_user(
         HTTPException: If user not found
     """
     user_service = UserManagementService(db)
+    chat_ids = await _list_chat_ids(user_id)
     success = await user_service.delete_user(user_id)
 
     if not success:
@@ -244,6 +276,7 @@ async def delete_user(
             detail=f"User '{user_id}' not found",
         )
 
+    await _purge_deleted_user(user_id, chat_ids)
     return {"message": "User deleted successfully", "user_id": user_id}
 
 

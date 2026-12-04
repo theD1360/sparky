@@ -334,6 +334,34 @@ class KGStore:
             rows = (await s.execute(sql, {"limit": limit})).mappings().all()
         return [dict(r) for r in rows]
 
+    async def count_missing_embeddings(self, session: Any = None) -> int:
+        """Number of embeddable nodes (not user anchors) with a NULL embedding."""
+        sql = text(
+            "SELECT count(*) FROM kg_nodes "
+            "WHERE embedding IS NULL AND node_type <> 'user'"
+        )
+        async with self.session(session) as s:
+            return int((await s.execute(sql)).scalar() or 0)
+
+    async def delete_persona(self, user_id: str, *, session: Any = None) -> int:
+        """Delete every persona node of ``user_id`` (anchor included).
+
+        Edges go with their nodes by FK cascade. Domain nodes and other users'
+        persona are never touched. Returns the number of nodes deleted.
+        """
+        if not user_id:
+            raise ValueError("delete_persona requires a user_id")
+        sql = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND user_id = :user_id
+            """
+        )
+        async with self.session(session) as s:
+            result = await s.execute(sql, {"user_id": user_id})
+            return int(result.rowcount or 0)
+
     async def set_embedding(
         self, node_id: uuid.UUID, embedding: Sequence[float], session: Any = None
     ) -> None:

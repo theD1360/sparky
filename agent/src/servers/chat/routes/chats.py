@@ -4,7 +4,9 @@ from typing import List
 
 from database.database import get_database_manager
 from database.repository import KnowledgeRepository
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from middleware.auth_middleware import get_current_user
+from services.chat_service import ChatService
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/chats", tags=["chats"])
@@ -39,7 +41,12 @@ class ChatMessagesResponse(BaseModel):
 
 
 @router.get("/{chat_id}/messages", response_model=ChatMessagesResponse)
-async def get_chat_messages(chat_id: str, limit: int = 100, offset: int = 0):
+async def get_chat_messages(
+    chat_id: str,
+    limit: int = 100,
+    offset: int = 0,
+    current_user=Depends(get_current_user),
+):
     """
     Retrieves messages for a specific chat.
 
@@ -61,6 +68,11 @@ async def get_chat_messages(chat_id: str, limit: int = 100, offset: int = 0):
             await db_manager.connect()
 
         repository = KnowledgeRepository(db_manager)
+
+        # A chat owned by someone else is reported as not found (404, not 403)
+        chat_service = ChatService(repository)
+        if await chat_service.user_owns_chat(chat_id, current_user.id) is False:
+            raise HTTPException(status_code=404, detail="Chat not found")
 
         # Get chat messages
         messages = await repository.get_chat_messages(

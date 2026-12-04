@@ -78,7 +78,7 @@
       "args": [
         "src/tools/knowledge/server.py"
       ],
-      "description": "Knowledge graph and memory management",
+      "description": "Tasks, workflows, thinking patterns and read-only knowledge search",
       "env": {
         "PYTHONPATH": "${PYTHONPATH:-/app/agent/src}",
         "SPARKY_DB_URL": "${SPARKY_DB_URL}"

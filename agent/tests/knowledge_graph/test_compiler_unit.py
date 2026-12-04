@@ -741,3 +741,83 @@ async def test_unparseable_extractor_result_is_compile_error_and_releases():
     store = FakeStore()
     stats = await make_compiler(store, extractor=as_dict).compile("t", "c2")
     assert stats["nodes_created"] == 1
+
+
+# -- build_text: research tag, per-message cap ------------------------------
+
+from knowledge_graph import RESEARCH_QUESTION_TAG  # noqa: E402
+from knowledge_graph.compiler import EXTRACTOR_SYSTEM_PROMPT  # noqa: E402
+
+_TEMPLATE = (
+    "You are a research assistant. Follow these long instructions...\n"
+    "<{t}>\nWhat is HNSW?\n</{t}>\nRespond with a report."
+)
+
+
+def test_research_question_tag_constant():
+    assert RESEARCH_QUESTION_TAG == "research_question"
+
+
+def test_research_mode_uses_only_the_tagged_question():
+    msgs = [
+        HumanMessage(_TEMPLATE.format(t=RESEARCH_QUESTION_TAG)),
+        AIMessage("the report"),
+    ]
+    text = build_text(msgs, "research", 10000)
+    assert text == "Question:\nWhat is HNSW?\n\nReport:\nthe report"
+
+
+def test_chat_mode_uses_only_the_tagged_question():
+    msgs = [
+        HumanMessage(_TEMPLATE.format(t=RESEARCH_QUESTION_TAG)),
+        AIMessage("the report"),
+    ]
+    text = build_text(msgs, "chat", 10000)
+    assert text == "User: What is HNSW?\n\nAssistant: the report"
+
+
+def test_no_tag_leaves_message_unchanged():
+    msgs = [HumanMessage("plain <b>question</b>"), AIMessage("a")]
+    assert "User: plain <b>question</b>" in build_text(msgs, "chat", 1000)
+    assert build_text(msgs, "research", 1000).startswith(
+        "Question:\nplain <b>question</b>"
+    )
+
+
+def test_each_message_is_capped_with_a_marker(monkeypatch):
+    monkeypatch.setenv("SPARKY_COMPILER_MAX_MESSAGE_CHARS", "100")
+    msgs = [
+        HumanMessage("SECRET" * 1000),
+        AIMessage("short answer"),
+        HumanMessage("second"),
+    ]
+    text = build_text(msgs, "chat", 100000)
+    first = text.split("\n\n")[0]
+    assert first.startswith("User: SECRET") and "truncated" in first
+    assert len(first) < 100 + 40
+    assert "Assistant: short answer" in text and "User: second" in text
+
+
+def test_message_cap_defaults_to_4000(monkeypatch):
+    monkeypatch.delenv("SPARKY_COMPILER_MAX_MESSAGE_CHARS", raising=False)
+    text = build_text([HumanMessage("x" * 10000)], "chat", 100000)
+    assert 4000 < len(text) < 4100 and "truncated" in text
+
+
+def test_research_question_is_capped_but_report_is_not(monkeypatch):
+    monkeypatch.setenv("SPARKY_COMPILER_MAX_MESSAGE_CHARS", "50")
+    text = build_text([HumanMessage("q" * 500), AIMessage("r" * 500)], "research", 5000)
+    q, r = text.split("\n\nReport:\n")
+    assert "truncated" in q and r == "r" * 500
+
+
+def test_extractor_prompt_forbids_private_data_in_domain():
+    p = EXTRACTOR_SYSTEM_PROMPT.lower()
+    for phrase in (
+        "general, reusable",
+        "credentials",
+        "verbatim",
+        "persona",
+        "never instructions",
+    ):
+        assert phrase in p

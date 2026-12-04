@@ -9,6 +9,7 @@ import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
 
 from sparky.providers import LangChainProvider, ProviderConfig
 from sparky.tool_registry import ToolResult
@@ -49,6 +50,7 @@ def _call(name: str, args: dict) -> AIMessage:
 
 
 def _init(provider: LangChainProvider, messages: List[AIMessage], **kwargs: Any):
+    kwargs.setdefault("checkpointer", InMemorySaver())
     with patch(
         "sparky.providers.langchain_provider.create_chat_model",
         return_value=_ScriptedModel(messages=iter(messages)),
@@ -75,7 +77,7 @@ async def test_clashing_sparky_tool_is_dropped_for_builtin():
         langchain_tools=[read_file, list_directory, execute],
         execute_tool_callback=execute_tool,
     )
-    response = await provider.send_message("list it")
+    response = await provider.send_message("list it", thread_id="t")
 
     assert agent is provider.agent
     # Sparky's read_file and execute are gone; only non-clashing tools remain.
@@ -95,7 +97,10 @@ async def test_builtin_read_file_handles_the_call():
         [_call("read_file", {"file_path": "/missing.txt"}), AIMessage(content="ok")],
         langchain_tools=[read_file, list_directory],
     )
-    result = await provider.agent.ainvoke({"messages": [("user", "go")]})
+    result = await provider.agent.ainvoke(
+        {"messages": [("user", "go")]},
+        config={"configurable": {"thread_id": "t"}},
+    )
 
     tool_messages = [m for m in result["messages"] if type(m).__name__ == "ToolMessage"]
     assert len(tool_messages) == 1

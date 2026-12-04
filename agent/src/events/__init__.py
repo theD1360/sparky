@@ -5,8 +5,7 @@ Event types are organized into separate modules for better separation of concern
 """
 
 from .bot_events import BotEvents
-from .knowledge_events import KnowledgeEvents
 from .task_events import TaskEvents
 
-__all__ = ["BotEvents", "KnowledgeEvents", "TaskEvents"]
+__all__ = ["BotEvents", "TaskEvents"]
 

@@ -288,8 +288,8 @@ class TaskService:
         """
         return self.bot_instances.get(chat_id)
 
-    def remove_scheduled_task_chat(self, scheduled_task_name: str) -> bool:
-        """Remove a scheduled task's chat from cache.
+    async def remove_scheduled_task_chat(self, scheduled_task_name: str) -> bool:
+        """Remove a scheduled task's chat from cache and close its bot.
 
         Args:
             scheduled_task_name: The scheduled task name
@@ -298,10 +298,18 @@ class TaskService:
             True if removed, False if not found
         """
         if scheduled_task_name in self.scheduled_task_chats:
-            chat_id, _ = self.scheduled_task_chats[scheduled_task_name]
-            del self.scheduled_task_chats[scheduled_task_name]
-            if chat_id in self.bot_instances:
-                del self.bot_instances[chat_id]
+            chat_id, bot = self.scheduled_task_chats.pop(scheduled_task_name)
+            cached = self.bot_instances.pop(chat_id, None)
+            bots = {id(b): b for b in (bot, cached) if b}
+            for dropped in bots.values():
+                try:
+                    await dropped.aclose()
+                except Exception:
+                    logger.warning(
+                        f"Failed to close bot for scheduled task "
+                        f"'{scheduled_task_name}'",
+                        exc_info=True,
+                    )
             logger.info(f"Removed chat for scheduled task '{scheduled_task_name}'")
             return True
         return False

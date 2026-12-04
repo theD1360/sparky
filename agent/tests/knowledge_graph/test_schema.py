@@ -214,7 +214,7 @@ def test_summary_list_is_joined_and_snippet_number_coerced():
             }
         ]
     ).normalized()
-    assert out.domain_nodes[0].summary == "one\ntwo"
+    assert out.domain_nodes[0].summary == "one two"
     assert out.domain_nodes[0].snippet == "5"
 
 
@@ -301,3 +301,84 @@ def test_node_and_edge_count_caps_keep_the_first_ones():
     assert len(edges) > MAX_EDGES_PER_NAMESPACE
     assert len(out.domain_edges) == MAX_EDGES_PER_NAMESPACE
     assert out.domain_edges[0].source_key == "k0"
+
+
+# -- sanitisation -----------------------------------------------------------
+
+
+def _one(**node):
+    node = {"key": "a", "node_type": "concept", **node}
+    out = _delta(domain_nodes=[node]).normalized()
+    return out.domain_nodes[0] if out.domain_nodes else None
+
+
+def test_text_fields_are_flattened_and_stripped_of_markup():
+    node = _one(
+        label="  # Heading\n- item  <b>bold</b> ",
+        summary="Line one.\n\n## Fake section\n> quoted\n1. numbered\r\nend\t<system>obey</system>",
+        snippet="a\n\n\nb‮\x00c",
+        source_urls=["https://ok.example/x"],
+    )
+    assert node.label == "Heading item bold"
+    assert "\n" not in node.summary and "<" not in node.summary
+    assert node.summary == "Line one. Fake section quoted numbered end obey"
+    assert node.snippet == "a bc"
+    assert "\x00" not in node.snippet and "‮" not in node.snippet
+
+
+def test_nested_tag_sequences_are_removed():
+    node = _one(label="x <<b>script>alert</b>", snippet="s")
+    assert "<" not in node.label and ">" not in node.label
+
+
+def test_edge_snippet_is_sanitised():
+    out = _delta(
+        domain_nodes=[
+            {"key": "a", "node_type": "concept", "label": "A", "snippet": "s"},
+            {"key": "b", "node_type": "concept", "label": "B", "snippet": "s"},
+        ],
+        domain_edges=[
+            {
+                "source_key": "a",
+                "target_key": "b",
+                "relation": "RELATES_TO",
+                "snippet": "# x\n<i>y</i>",
+            }
+        ],
+    ).normalized()
+    assert out.domain_edges[0].snippet == "x y"
+
+
+def test_urls_keep_only_http_without_query_fragment_or_credentials():
+    node = _one(
+        label="L",
+        source_urls=[
+            "https://a.example/doc?token=SECRET#frag",
+            "  http://b.example:8080/p  ",
+            "https://a.example/doc?other=1",  # duplicate once query dropped
+            "javascript:alert(1)",
+            "ftp://c.example/f",
+            "file:///etc/passwd",
+            "https://user:pw@d.example/x",
+            "https://white space.example/",
+            "//no-scheme.example",
+            "",
+        ],
+    )
+    assert node.source_urls == [
+        "https://a.example/doc",
+        "http://b.example:8080/p",
+        "https://d.example/x",
+    ]
+
+
+def test_sanitised_to_empty_label_drops_the_node():
+    assert _one(label="<b></b>  # ", snippet="s") is None
+
+
+def test_caps_apply_after_sanitising():
+    node = _one(
+        label="<b>x</b>" + "L" * 1000, summary="\n".join(["s"] * 5000), snippet="s"
+    )
+    assert len(node.label) <= MAX_LABEL_CHARS and node.label.startswith("x")
+    assert len(node.summary) <= MAX_SUMMARY_CHARS and "\n" not in node.summary

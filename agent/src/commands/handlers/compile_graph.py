@@ -35,13 +35,17 @@ class CompileGraphHandler(Handler):
             from knowledge_graph.store import KGStore
 
             db_manager = await _get_connected_db_manager()
-            compiler = GraphCompiler(KGStore(db_manager))
-            return await compiler.compile(
+            store = KGStore(db_manager)
+            compiler = GraphCompiler(store)
+            result = await compiler.compile(
                 message.thread_id,
                 message.checkpoint_id,
                 mode=message.mode,
                 user_id=message.user_id,
             )
+            if result.get("status") == "compiled":
+                await self._backfill_batch(store)
+            return result
         except Exception as e:
             logger.error(
                 "CompileGraph failed for thread=%s checkpoint=%s: %s",
@@ -51,3 +55,15 @@ class CompileGraphHandler(Handler):
                 exc_info=True,
             )
             return {"status": "failed", "error": str(e)}
+
+    @staticmethod
+    async def _backfill_batch(store: Any) -> None:
+        """One best-effort batch of embeddings for migrated legacy rows."""
+        try:
+            from knowledge_graph.backfill import backfill_embeddings
+
+            counts = await backfill_embeddings(store)
+            if counts["embedded"] or counts["failed"]:
+                logger.info("Embedding backfill: %s", counts)
+        except Exception:
+            logger.warning("Embedding backfill batch failed", exc_info=True)

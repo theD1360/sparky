@@ -1,7 +1,7 @@
 """Shared initialization logic for Sparky components.
 
 This module provides common initialization routines used by both the chat server
-and the agent to ensure consistent toolchain and knowledge setup.
+and the agent to ensure consistent toolchain setup.
 """
 
 import asyncio
@@ -11,9 +11,6 @@ from logging import getLogger
 from typing import Any, Dict, List, Optional, Tuple
 
 from badmcp.config import MCPConfig
-from database.database import get_database_manager
-from database.repository import KnowledgeRepository
-from services import KnowledgeService
 from sparky.langchain_toolchain import LangChainToolchain
 from sparky.mcp_toolkit import log_mcp_startup_diagnostics
 
@@ -110,57 +107,3 @@ async def create_langchain_toolchain(
         logger.error(f"[{log_prefix}] {error_msg}")
         logger.error(f"[{log_prefix}] Traceback: {traceback.format_exc()}")
         return None, error_msg
-
-
-async def initialize_toolchain_with_knowledge(
-    session_id: str = "server",
-    log_prefix: str = "startup",
-):
-    """Initialize toolchain and Knowledge module.
-
-    This is the full initialization used by the chat server, which includes
-    the Knowledge module setup.
-
-    Args:
-        session_id: Session identifier for the Knowledge module
-        log_prefix: Prefix for log messages
-
-    Returns:
-        Tuple of (toolchain, knowledge, error_message)
-    """
-    # Create toolchain
-    toolchain, error = await create_langchain_toolchain(log_prefix=log_prefix)
-    if error:
-        return None, None, error
-
-    try:
-        # Initialize Knowledge module
-        logger.info(f"[{log_prefix}] Initializing shared Knowledge module...")
-
-        # Create repository first
-        db_url = os.getenv("SPARKY_DB_URL")
-        if not db_url:
-            logger.warning(
-                f"[{log_prefix}] SPARKY_DB_URL not set, KnowledgeService will not be initialized"
-            )
-            knowledge = None
-        else:
-            db_manager = get_database_manager(db_url=db_url)
-            db_manager.connect()
-            repository = KnowledgeRepository(db_manager)
-
-            knowledge = KnowledgeService(
-                repository=repository,
-                session_id=session_id,
-                model=None,  # Will be set per-connection for chat server
-                auto_memory=True,
-            )
-            logger.info(f"[{log_prefix}] Initialized KnowledgeService with repository")
-
-        return toolchain, knowledge, None
-
-    except Exception as e:
-        error_msg = f"Error initializing knowledge: {type(e).__name__}: {e}"
-        logger.error(f"[{log_prefix}] {error_msg}")
-        logger.error(f"[{log_prefix}] Traceback: {traceback.format_exc()}")
-        return toolchain, None, error_msg

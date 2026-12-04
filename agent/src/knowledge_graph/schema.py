@@ -7,7 +7,10 @@ whatever the model produced without ever raising on sloppy output.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Any, Dict, List, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -39,6 +42,64 @@ MAX_URL_CHARS = 2000
 MAX_URLS_PER_NODE = 10
 MAX_NODES_PER_NAMESPACE = 40
 MAX_EDGES_PER_NAMESPACE = 80
+
+
+_TAG_RE = re.compile(r"<[^<>]*>")
+_LEADING_MARKER_RE = re.compile(r"^(?:\s*(?:#{1,6}|[-*+>]|\d{1,3}[.)]))+\s*")
+
+
+def sanitize_text(value: Any) -> str:
+    """Make LLM-produced text safe to embed in another user's prompt.
+
+    Strips markdown heading/list/quote markers at the start of each line,
+    removes ``<...>`` tag-like sequences, drops control/format characters and
+    collapses all whitespace (newlines included) into single spaces, so stored
+    text can never open a new prompt section or smuggle in markup.
+    """
+    text = _coerce_str(value)
+    if not text:
+        return ""
+    previous = None
+    while previous != text:  # nested forms such as "<<b>b>" collapse fully
+        previous = text
+        text = _TAG_RE.sub(" ", text)
+    lines = [
+        _LEADING_MARKER_RE.sub("", ln) for ln in re.split(r"[\r\n\u2028\u2029]", text)
+    ]
+    text = " ".join(lines)
+    text = "".join(
+        " " if ch.isspace() else ch
+        for ch in text
+        if ch.isspace() or unicodedata.category(ch) not in ("Cc", "Cf")
+    )
+    return re.sub(r" {2,}", " ", text).strip()
+
+
+def sanitize_url(value: Any) -> str:
+    """Keep only plain http(s) URLs; drop credentials, query and fragment.
+
+    Query strings and fragments can carry signed tokens or private parameters.
+    Returns "" for anything else.
+    """
+    if not isinstance(value, str):
+        return ""
+    url = value.strip()
+    if not url or any(
+        ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf") for ch in url
+    ):
+        return ""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return ""
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return ""
+    netloc = f"[{host}]" if ":" in host else host
+    if port:
+        netloc = f"{netloc}:{port}"
+    return urlunsplit((parts.scheme.lower(), netloc, parts.path, "", ""))
 
 
 def _coerce_str(value: Any) -> str:
@@ -240,20 +301,20 @@ def _clean_nodes(
         try:
             key = (node.key or "").strip()
             node_type = (node.node_type or "").strip().lower()
-            label = (node.label or "").strip()[:MAX_LABEL_CHARS].strip()
+            label = sanitize_text(node.label)[:MAX_LABEL_CHARS].strip()
             if not key or key == USER_ANCHOR_KEY or key in keymap:
                 continue
             if node_type not in allowed_types or not label:
                 continue
             urls: List[str] = []
             for url in node.source_urls or []:
-                url = (url or "").strip() if isinstance(url, str) else ""
+                url = sanitize_url(url)
                 url = url[:MAX_URL_CHARS]
                 if url and url not in urls:
                     urls.append(url)
                 if len(urls) >= MAX_URLS_PER_NODE:
                     break
-            snippet = (node.snippet or "").strip()[:MAX_SNIPPET_CHARS]
+            snippet = sanitize_text(node.snippet)[:MAX_SNIPPET_CHARS].strip()
             if require_citation and not urls and not snippet:
                 continue
             dedup_key = (node_type, label.lower())
@@ -267,7 +328,7 @@ def _clean_nodes(
                     key=key,
                     node_type=node_type,
                     label=label,
-                    summary=(node.summary or "").strip()[:MAX_SUMMARY_CHARS],
+                    summary=sanitize_text(node.summary)[:MAX_SUMMARY_CHARS].strip(),
                     source_urls=urls,
                     snippet=snippet,
                 )
@@ -311,7 +372,7 @@ def _clean_edges(
                     source_key=source,
                     target_key=target,
                     relation=relation,
-                    snippet=(edge.snippet or "").strip()[:MAX_SNIPPET_CHARS],
+                    snippet=sanitize_text(edge.snippet)[:MAX_SNIPPET_CHARS].strip(),
                 )
             )
         except Exception:  # pragma: no cover

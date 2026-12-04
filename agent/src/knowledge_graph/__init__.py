@@ -3,9 +3,12 @@
 from knowledge_graph.compiler import (
     COMPILE_CURSOR_KEY_PREFIX,
     COMPILED_KEY_PREFIX,
+    RESEARCH_QUESTION_TAG,
     CompileError,
     GraphCompiler,
 )
+from knowledge_graph.backfill import backfill_embeddings
+from knowledge_graph.retention import purge_chat, purge_user
 from knowledge_graph.schema import (
     DOMAIN_NODE_TYPES,
     DOMAIN_RELATIONS,
@@ -31,5 +34,9 @@ __all__ = [
     "NodeCandidate",
     "PERSONA_NODE_TYPES",
     "PERSONA_RELATIONS",
+    "RESEARCH_QUESTION_TAG",
     "USER_ANCHOR_KEY",
+    "backfill_embeddings",
+    "purge_chat",
+    "purge_user",
 ]

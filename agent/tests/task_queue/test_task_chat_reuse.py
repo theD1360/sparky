@@ -239,21 +239,22 @@ def test_get_scheduled_task_chat_stats(task_service):
     assert "integrated_reflection" in stats["scheduled_task_names"]
 
 
-def test_remove_scheduled_task_chat(task_service):
+async def test_remove_scheduled_task_chat(task_service):
     """Test removing a scheduled task's chat."""
     mock_bot = MagicMock()
+    mock_bot.aclose = AsyncMock()
     task_service.scheduled_task_chats["test_task"] = ("chat-123", mock_bot)
     task_service.bot_instances["chat-123"] = mock_bot
     
     # Remove the chat
-    result = task_service.remove_scheduled_task_chat("test_task")
+    result = await task_service.remove_scheduled_task_chat("test_task")
     
     assert result is True
     assert "test_task" not in task_service.scheduled_task_chats
     assert "chat-123" not in task_service.bot_instances
     
     # Try to remove non-existent chat
-    result = task_service.remove_scheduled_task_chat("non_existent")
+    result = await task_service.remove_scheduled_task_chat("non_existent")
     assert result is False
 
 

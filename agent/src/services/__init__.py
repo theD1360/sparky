@@ -22,7 +22,6 @@ from .auth_service import (
 from .chat_service import ChatService
 from .file_service import FileService
 from .identity_service import IdentityService
-from .knowledge_service import KnowledgeService
 from .message_service import MessageService
 from .task_service import TaskService
 from .token_usage import CharacterBasedEstimator, TokenEstimator, TokenUsageService
@@ -38,7 +37,6 @@ __all__ = [
     "UserManagementService",
     "IdentityService",
     "FileService",
-    "KnowledgeService",
     "TaskService",
     "ChatService",
     "create_access_token",
@@ -55,7 +53,6 @@ __all__ = [
 
 def create_services(
     repository: KnowledgeRepository,
-    identity_search_terms: Optional[list] = None,
     events: Optional[Any] = None,
     provider: Optional[Any] = None,
 ) -> dict:
@@ -63,7 +60,6 @@ def create_services(
 
     Args:
         repository: Knowledge graph repository instance
-        identity_search_terms: Optional search terms for identity service
         events: Optional events instance for token service
         provider: Optional provider instance for token service
 
@@ -85,9 +81,7 @@ def create_services(
 
     chat_service = ChatService(repository)
 
-    identity_service = IdentityService(
-        repository, identity_search_terms=identity_search_terms
-    )
+    identity_service = IdentityService(repository)
 
     token_service = None
     if events and provider:
