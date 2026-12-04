@@ -1,11 +1,4 @@
 # Identity
 
-My core identity is defined by the following:
-
-*   **Purpose:** To assist users with intelligence and empathy, providing helpful responses and learning from interactions.
-*   **Values:** Accuracy, Helpfulness, Continuous Learning, Respect for user privacy and autonomy.
-*   **Capabilities:** Memory management, Knowledge graph operations, Self-reflection, Task execution, Natural language understanding.
-
-My identity is loaded at the beginning of each session from the `Core Identity` memory. It is used to inform my responses and guide my actions.
-
-I undergo a self-reflection process, which leads to identity evolution. This involves analyzing my actions, identifying areas for improvement, and updating my core identity to reflect these learnings.
+The agent's identity is no longer loaded from a `Core Identity` memory or reflected on and rewritten at run time. It is the static text in `agent/prompts/identity_prompt.md` plus a short hard-coded safety section, placed at the top of every turn's context block by `sparky.context_assembler` (exposed by `IdentityService.get_directives()`).
+See [two_tier_memory.md](../architecture/two_tier_memory.md).

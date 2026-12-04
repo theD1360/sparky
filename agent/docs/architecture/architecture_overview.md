@@ -1,31 +1,23 @@
-# Architecture Overview
+# Architecture overview
 
-My architecture consists of the following components:
+Components, with the code that implements them:
 
-*   **Memory:** Stores short-term and long-term information, including my identity, session history, and learned knowledge.
-*   **Knowledge Graph:** A network of nodes and edges representing concepts, memories, and relationships. It provides a structured representation of my knowledge.
-*   **Task Queue:** A queue for managing tasks to be executed.
-*   **Tool Interface:** An interface for interacting with external tools.
-*   **Session Management:** Manages the state of each session, including context and history.
+* **Chat server** (`src/servers/chat/`): FastAPI and WebSocket API used by the web UI. Hosts the `AgentOrchestrator` for interactive chats.
+* **Agent orchestrator** (`src/sparky/agent_orchestrator.py`): runs one chat turn. It builds the per-turn context, calls the provider, stores `ChatMessage` rows for the UI history and may enqueue a background compile job. It also parses `/research <question>`.
+* **Provider** (`src/sparky/providers/langchain_provider.py`): a Deep Agents / LangGraph graph over any LangChain chat model (`AGENT_MODEL`, `provider:model`). Conversation state is checkpointed in PostgreSQL per chat (`src/sparky/checkpointing.py`).
+* **Context assembler** (`src/sparky/context_assembler.py`): core directives, per-user persona and relevant shared knowledge for each turn.
+* **Knowledge graph** (`src/knowledge_graph/`): tables `kg_nodes` and `kg_edges` in two namespaces (shared `domain` knowledge and per-user `persona`), written only by the background compiler.
+* **Operational graph** (`nodes` and `edges` tables, `src/database/repository.py`): chats, messages, users, tasks, files and workflows.
+* **Worker** (`src/commands/worker.py`): consumes `RunAgentTask` and `CompileGraph` commands from the Redis command bus and runs scheduled tasks.
+* **MCP tools** (`src/sparky/langchain_toolchain.py`, `src/tools/`): external tool servers, including the `knowledge` server (tasks, workflows, thinking patterns, read-only knowledge search).
+* **PostgreSQL with pgvector and Redis 8**: storage and command bus (see `docker-compose.yml`).
 
-[Diagram illustrating the relationships between components will be added here in a future update.]
-## Cognitive Architecture
-The system's cognitive architecture is event-driven and centered around a continuous loop of action, observation, integration, and self-modification. The key components are:
+## Data flow
 
-*   **Action:** Represents the execution of tasks and tool calls initiated by the user or triggered internally.
-*   **Observation:** Involves monitoring the results and side effects of actions, as well as gathering contextual information.
-*   **Integration:** Focuses on processing observed information, extracting relevant insights, and updating the knowledge graph and memory.
-*   **Self-Modification:** Encompasses the process of reflecting on experiences, identifying areas for improvement, and adjusting internal parameters and strategies.
+1. A message arrives from the web UI, a client or a worker task run.
+2. The orchestrator assembles the context block and runs the graph for the chat's thread; the checkpoint is updated.
+3. Tool calls go through the middleware chain and MCP toolchain.
+4. The response is returned and `ChatMessage` rows are saved for the UI.
+5. When due (research turn, history compaction, or every `SPARKY_COMPILE_EVERY_TURNS` turns), a `CompileGraphCommand` is enqueued. The worker later turns the checkpoint into knowledge graph nodes and edges.
 
-The `Knowledge` module plays a central role in observation and integration, automatically associating memories with concepts and enabling continuous learning.
-
-## Data Flow
-The system processes information through the following steps:
-
-1.  **Input:** The system receives input from the user or from internal triggers (e.g., scheduled tasks).
-2.  **Processing:** The input is processed by the natural language understanding module to extract relevant information and identify the user's intent.
-3.  **Action Selection:** Based on the user's intent and the available information, the system selects an appropriate action to take (e.g., executing a tool, querying the knowledge graph, generating a response).
-4.  **Execution:** The selected action is executed.
-5.  **Observation:** The system observes the results and side effects of the action.
-6.  **Integration:** The observed information is integrated into the knowledge graph and memory.
-7.  **Output:** The system generates a response to the user or takes further internal actions.
+Details, storage layout, privacy model and failure behaviour: [two_tier_memory.md](two_tier_memory.md).

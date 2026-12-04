@@ -1,15 +1,15 @@
 # Sparky AI Agent 🤖
 
-Sparky is an autonomous AI assistant powered by Google's Gemini models, designed for continuous learning, self-improvement, and collaborative problem-solving. Built with a sophisticated knowledge graph and memory management system, Sparky provides intelligent assistance while adapting and growing through interactions.
+Sparky is an autonomous AI assistant powered by Google's Gemini models, designed for continuous learning, self-improvement, and collaborative problem-solving. Sparky keeps each conversation in durable checkpoints and compiles what it learns into a knowledge graph in the background, so it can reuse that knowledge and adapt to each user over time.
 
 ## ✨ Key Features
 
-- **🧠 Knowledge Graph**: Store and retrieve information using a graph-based memory system with vector embeddings
+- **🧠 Two-tier memory**: Conversations are checkpointed in PostgreSQL; a background worker compiles them into a knowledge graph (shared domain knowledge and per-user persona) with vector embeddings
 - **🔌 MCP Integration**: Connect to multiple Model Context Protocol (MCP) servers for extended capabilities
 - **⚡ Smart Context Management**: Token-based context window optimization with automatic summarization
 - **🎯 Task Management**: Queue and manage tasks with dependencies and scheduling
 - **🔧 Middleware System**: Extensible middleware for intercepting and modifying messages and tool calls
-- **📊 Reflection & Learning**: Periodic self-reflection and concept discovery for continuous improvement
+- **🔎 Research mode**: `/research <question>` runs a research workflow that delegates searching to a sub-agent and compiles the cited findings
 - **💬 Web UI**: Modern React-based chat interface for seamless interaction
 - **🗄️ PostgreSQL + pgvector**: Persistent storage with vector similarity search
 
@@ -33,7 +33,7 @@ Sparky is an autonomous AI assistant powered by Google's Gemini models, designed
    cp .env.example .env
    ```
    
-   Edit `.env` and add your Google API key:
+   Edit `.env` and add your Google API key. Compose also requires the three `OMNIROUTE_*` secrets listed in `.env.example`:
    ```env
    GOOGLE_API_KEY=your_google_api_key_here
    ```
@@ -43,7 +43,12 @@ Sparky is an autonomous AI assistant powered by Google's Gemini models, designed
    docker-compose up
    ```
 
-4. **Access Sparky**
+4. **Run the database migrations** (in another terminal, once, and again after pulling a new migration)
+   ```bash
+   docker-compose exec server sparky db migrate
+   ```
+
+5. **Access Sparky**
    - **Web UI**: Open http://localhost:3000
    - **API Server**: http://localhost:8000
    - **Admin → MCP Servers**: manage tool servers from the UI
@@ -54,9 +59,12 @@ That's it! Sparky is now running and ready to chat. 🎉
 
 The Docker Compose setup starts several services:
 
-- **sparky-server**: FastAPI backend with chat API and integrated agent loop
+- **sparky-server**: FastAPI backend with the chat API
+- **worker**: Consumes background commands from Redis: agent tasks and knowledge graph compile jobs
 - **sparky-ui-dev**: React web interface for interacting with Sparky
 - **sparky-pg**: PostgreSQL database with pgvector extension (`sparky_db`)
+- **sparky-redis**: Redis 8 (append-only file persistence) for the command bus and caches
+- **sparky-omniroute**: OpenAI-compatible model gateway (see the Docker Setup Guide)
 
 ## 🛠️ Development Setup
 
@@ -78,8 +86,8 @@ The Docker Compose setup starts several services:
    # Start PostgreSQL with pgvector (or use Docker for just the database)
    docker-compose up postgres -d
    
-   # Run migrations
-   poetry run badrobot db migrate
+   # Run migrations (also creates the LangGraph checkpoint tables)
+   poetry run sparky db migrate
    ```
 
 4. **Run Sparky**
@@ -110,6 +118,7 @@ Open http://localhost:3000 (API must be listening on :8000).
 
 - **[Agent Development Guide](docs/agent_development_guide.md)** - Development best practices and conventions for contributors.
 - **[Docker Setup Guide](DOCKER_SETUP.md)** - Complete Docker setup and troubleshooting
+- **[Two-tier memory](agent/docs/architecture/two_tier_memory.md)** - Checkpoints, background knowledge compilation, privacy model and configuration
 - **[Graph Intelligence Features](docs/features/graph_intelligence_features.md)** - Semantic similarity search, health checks, graph exports, and duplicate management.
 - **[Task Chat Integration](docs/features/task_chat_integration.md)** - Executing tasks within existing chat contexts.
 
@@ -120,9 +129,18 @@ Once Sparky is running, try these interactions:
 ```
 You: What is your purpose?
 You: Help me understand how machine learning works
-You: /discover_concept Python decorators
+You: /deep_dive Python decorators
+You: /research How do HNSW indexes work in pgvector?
 You: Summarize our conversation so far
 ```
+
+## Memory and research
+
+Memory has two tiers. While you chat, the agent's conversation state is stored in PostgreSQL as LangGraph checkpoints (one thread per chat), and before every turn Sparky builds a small context block from its core directives, what it has learned about you (persona) and relevant shared knowledge. In the background, a Redis worker job periodically compiles checkpoints into a knowledge graph (`kg_nodes` and `kg_edges`): shared domain knowledge and a per-user persona.
+
+`/research <question>` runs the turn in research mode: the agent plans, delegates web searching and reading to a `researcher` sub-agent, and answers with a report that cites sources. A research turn always queues a background compile so the cited findings can be added to the shared knowledge graph. Because that knowledge is shared, do not put information you want to keep private into a research question.
+
+Memory needs PostgreSQL with pgvector and the worker service. See [Two-tier memory](agent/docs/architecture/two_tier_memory.md) for how it works, what is stored where, privacy, configuration and known limitations.
 
 ## 🏗️ Project Structure
 
@@ -160,9 +178,10 @@ Key environment variables (see `.env.example` for all options):
 |----------|-------------|---------|
 | `GOOGLE_API_KEY` | Google AI API key | (required) |
 | `AGENT_MODEL` | Model as `provider:model` (bare `gemini-*` = Google; `openai:<model>` = OmniRoute) | `gemini-2.5-flash` |
-| `SPARKY_TOKEN_BUDGET_PERCENT` | Context window usage | `0.8` (80%) |
-| `SPARKY_SUMMARY_TOKEN_THRESHOLD` | When to summarize | `0.85` (85%) |
-| `SPARKY_REFLECT_EVERY` | Reflection frequency | `10` turns |
+| `SPARKY_TOKEN_BUDGET_PERCENT` | Reported effective token budget (not used to trim history) | `0.8` (80%) |
+| `SPARKY_SUMMARY_TOKEN_THRESHOLD` | Fraction of the context window at which history is summarized | `0.85` in Docker Compose (`0.90` in code) |
+| `SPARKY_COMPILE_EVERY_TURNS` | Queue a knowledge compile every N turns (`0` disables; research and summarized turns always compile) | `8` |
+| `SPARKY_EMBEDDING_MODEL` / `SPARKY_EMBEDDING_DIM` | Embedding model and dimension (the dimension is fixed when migration 009 runs) | `google_genai:gemini-embedding-001` / `768` |
 
 ## 🤝 Contributing
 
@@ -189,10 +208,10 @@ docker-compose down -v
 docker-compose up postgres -d
 ```
 
-### "Column embedding does not exist" error
+### "Column embedding does not exist" or missing `kg_nodes` table
 ```bash
 # Run database migrations
-docker-compose exec agent poetry run badrobot db migrate
+docker-compose exec server sparky db migrate
 ```
 
 ### Pre-commit hooks failing

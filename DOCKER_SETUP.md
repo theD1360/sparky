@@ -17,12 +17,17 @@ This guide explains how to run Sparky using Docker Compose for development.
    # Required: Google API Key for Gemini AI
    GOOGLE_API_KEY=your_api_key_here
 
+   # Required by docker compose (see .env.example for how to generate them)
+   OMNIROUTE_JWT_SECRET=
+   OMNIROUTE_API_KEY_SECRET=
+   OMNIROUTE_INITIAL_PASSWORD=
+
    # Optional: Model configuration
    AGENT_MODEL=gemini-2.0-flash
 
-   # Optional: Knowledge graph settings
-   SPARKY_SUMMARY_EVERY=5
-   SPARKY_REFLECT_EVERY=10
+   # Optional: Memory settings (see agent/docs/architecture/two_tier_memory.md)
+   SPARKY_COMPILE_EVERY_TURNS=8
+   SPARKY_COMPILER_MODEL=
 
    # Optional: Logging
    LOG_DIR=logs
@@ -40,7 +45,23 @@ This guide explains how to run Sparky using Docker Compose for development.
    docker-compose up -d
    ```
 
-3. **Access the server**
+3. **Run the database migrations**
+
+   Migrations are not run automatically. Once the `server` container is up, run:
+
+   ```bash
+   docker-compose exec server sparky db migrate
+   ```
+
+   This applies the Alembic migrations and creates the LangGraph checkpoint tables.
+   Run it again after pulling a change that adds a migration. Migration 009 reads
+   `SPARKY_EMBEDDING_DIM` (default 768) once to size the `kg_nodes.embedding` column,
+   so set it before the first run. Migration 010 permanently moves legacy
+   knowledge and deletes legacy memory rows; back up the database first if you
+   have data you care about. See
+   [Two-tier memory](agent/docs/architecture/two_tier_memory.md).
+
+4. **Access the server**
 
    The server will be available at `ws://localhost:8000/ws/chat`
 
@@ -56,7 +77,7 @@ This guide explains how to run Sparky using Docker Compose for development.
 ### Worker Service
 
 - **Service**: `worker` (scalable; no fixed container name)
-- **Features**: Consumes `RunAgentTask` commands from Redis; runs scheduled tasks
+- **Features**: Consumes `RunAgentTask` and `CompileGraph` commands from Redis (the latter compiles chat checkpoints into the knowledge graph); runs scheduled tasks
 - **Command**: `python -m commands.worker -n ${WORKER_PROCESSES:-1}`
 
 ### OmniRoute Service
@@ -77,9 +98,11 @@ use Google (`GOOGLE_API_KEY`) unless `SPARKY_EMBEDDING_MODEL` is changed.
 
 ### Redis Service
 
-- **Container**: `sparky-redis`
+- **Container**: `sparky-redis` (image `redis:8-alpine`, started with `--appendonly yes`)
 - **Port**: 6379 (host `${REDIS_EXTERNAL_PORT:-6379}`)
-- **Role**: Command bus queue + task event pub/sub
+- **Volume**: `redis_data` mounted at `/data`
+- **Role**: Command bus queue, task event pub/sub, and memory bookkeeping (persona cache, compile cursors and idempotency keys)
+- **Upgrading from Redis 7**: the old service had no volume, so the new container starts with an empty Redis. Queued commands are lost (pending tasks are re-dispatched by the worker from Postgres) and compile cursors and idempotency keys start fresh.
 
 ## Development Workflow
 
@@ -109,8 +132,8 @@ docker-compose restart
 # Restart server only
 docker-compose restart server
 
-# Restart agent only
-docker-compose restart agent
+# Restart worker only
+docker-compose restart worker
 ```
 
 ### Stopping Services
@@ -119,7 +142,8 @@ docker-compose restart agent
 # Stop all services
 docker-compose down
 
-# Stop and remove volumes
+# Stop and remove volumes (this also deletes postgres_data, including sparky_db,
+# and redis_data)
 docker-compose down -v
 ```
 
@@ -129,7 +153,6 @@ The following directories and files are shared between services:
 
 - `./src` - Source code (mounted for live reload)
 - `./prompts` - Prompt templates
-- `./knowledge_graph.db` - SQLite database
 - `./logs` - Application logs
 - `./mcp.json` - MCP configuration (read-only)
 - `./scheduled_tasks.yaml` - Scheduled tasks configuration (read-only)
@@ -138,10 +161,10 @@ The following directories and files are shared between services:
 
 ### Permission Issues
 
-If you encounter permission issues with the database or logs:
+If you encounter permission issues with the logs:
 
 ```bash
-sudo chown -R $USER:$USER logs/ knowledge_graph.db
+sudo chown -R $USER:$USER logs/
 ```
 
 ### Port Already in Use

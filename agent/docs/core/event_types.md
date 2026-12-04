@@ -2,34 +2,25 @@
 
 This module is the central hub for all event type definitions used within the Sparky system. Centralizing these event names prevents circular import issues and provides a clear overview of the types of messages that flow through the application's event bus.
 
-These events are used to communicate between different components, such as the `Bot`, the `Knowledge` module, and the `TaskQueue`, without creating direct dependencies between them.
+These events are used to communicate between components, such as the orchestrator, the token usage service and the `TaskQueue`, without creating direct dependencies between them.
 
 ## `BotEvents`
 
 This class contains events directly related to the bot's core operations and its interaction with the user.
 
-*   `LOAD`: Triggered when the bot's initial state and identity have been loaded at the start of a session.
-*   `CHAT_STARTED`: Fired when a new chat session is initiated.
-*   `MESSAGE_SENT`: Fired when the bot sends a message to the user.
-*   `MESSAGE_RECEIVED`: Fired when the bot receives a message from the user.
-*   `TURN_COMPLETE`: Indicates that a full cycle of user message -> bot response has been completed.
+*   `LOAD`: Defined for the start of a session; the orchestrator subscribes legacy `on_load` callbacks to it but does not dispatch it.
+*   `CHAT_STARTED`: Dispatched by the orchestrator when `start_chat` finishes.
+*   `MESSAGE_SENT`: Fired by the orchestrator with the user's message at the start of a turn; the handler saves it as a `ChatMessage`.
+*   `MESSAGE_RECEIVED`: Fired with the model's final answer; the handler saves it as a `ChatMessage`.
+*   `TURN_COMPLETE`: Defined for the end of a turn; not dispatched by the current orchestrator.
 *   `TOOL_USE`: Triggered when the bot decides to use a tool. The event data includes the tool name and its arguments.
 *   `TOOL_RESULT`: Fired when a tool has finished execution, containing the result of the operation.
 *   `THOUGHT`: Emitted when the bot has an internal thought or reasoning step.
-*   `SUMMARIZED`: Fired when a conversation turn or session has been successfully summarized.
+*   `SUMMARIZED`: Defined, but not dispatched by the current code (summarization is done by `SummarizationMiddleware` inside the graph).
+*   `TOKEN_USAGE`: Actual token usage of a turn.
+*   `TOKEN_ESTIMATE`: Estimated tokens for a message or expected response.
 
-## `KnowledgeEvents`
-
-This class defines events related to the `Knowledge` module, which handles memory, learning, and reflection.
-
-*   `MEMORY_LOADED`: Fired when a memory is loaded from the knowledge graph.
-*   `MEMORY_SAVED`: Fired when a new memory is saved to the knowledge graph.
-*   `TURN_PROCESSED`: Indicates that the `Knowledge` module has processed a completed conversation turn.
-*   `REFLECTION_STARTED`: Triggered when the bot begins a metacognitive reflection process.
-*   `REFLECTION_COMPLETED`: Fired when the reflection process is complete, often including the insights gained.
-*   `SUMMARIZATION_STARTED`: Triggered when the `Knowledge` module begins the process of summarizing a text.
-*   `SUMMARIZATION_COMPLETED`: Fired when the summarization is complete.
-*   `KNOWLEDGE_EXTRACTED`: Indicates that a new piece of structured knowledge (e.g., a node or edge) has been extracted and added to the knowledge graph.
+There are no knowledge or memory events any more. Knowledge is compiled in the background by the `CompileGraph` command (see [two_tier_memory.md](../architecture/two_tier_memory.md)), which is a command-bus message, not an event.
 
 ## `TaskEvents`
 
