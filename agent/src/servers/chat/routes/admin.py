@@ -301,7 +301,11 @@ async def reload_mcp_toolchains(
 
 
 @router.get("/tool_cache_status", response_model=CacheStatusResponse)
-async def get_tool_cache_status():
+@require_admin
+async def get_tool_cache_status(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Get status of toolchains (per-websocket)."""
     try:
         from servers.chat.chat_server import _connection_manager
@@ -339,7 +343,12 @@ async def get_tool_cache_status():
 
 
 @router.post("/servers/{server_name}/reload")
-async def reload_server(server_name: str) -> ServerReloadResponse:
+@require_admin
+async def reload_server(
+    server_name: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> ServerReloadResponse:
     """Force reload MCP toolchains for all active connections."""
     try:
         reloaded_count = await _reload_all_toolchains(f"reload:{server_name}")
@@ -359,7 +368,11 @@ async def reload_server(server_name: str) -> ServerReloadResponse:
 
 
 @router.get("/env", response_model=List[EnvVarInfo])
-async def list_env_vars():
+@require_admin
+async def list_env_vars(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+):
     """List environment variables (filtered for relevant ones)."""
     try:
         logger.info("Fetching environment variables...")
@@ -390,7 +403,13 @@ async def list_env_vars():
 
 
 @router.put("/env/{key}")
-async def update_env_var(key: str, update: EnvVarUpdate):
+@require_admin
+async def update_env_var(
+    key: str,
+    update: EnvVarUpdate,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Update an environment variable (runtime only, not persistent)."""
     try:
         if any(sensitive in key.upper() for sensitive in SENSITIVE_KEYS):
@@ -414,7 +433,11 @@ async def update_env_var(key: str, update: EnvVarUpdate):
 
 
 @router.get("/system", response_model=SystemInfoResponse)
-async def get_system_info():
+@require_admin
+async def get_system_info(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Get system information and metrics."""
     try:
         logger.info("Fetching system information...")

@@ -73,3 +73,25 @@ def test_websocket_error_frame_is_generic_and_no_chat_ready(frame_type):
     assert "c1" not in manager.bot_sessions["bob"]
     assert "bob" not in manager.current_chat
     bot.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("frame_type", ["start_chat", "switch_chat"])
+@pytest.mark.parametrize("exc", [PermissionError(SECRET), RuntimeError("boom")])
+def test_websocket_error_frame_carries_requested_chat_id(frame_type, exc):
+    manager = ConnectionManager()
+    manager.current_chat["bob"] = "previous"
+    manager.initialize_tools_for_user = AsyncMock(
+        return_value=(MagicMock(_cached_tools=[]), None)
+    )
+    failing = AsyncMock(side_effect=exc)
+    manager.create_bot_for_chat = failing
+    manager.switch_chat = failing
+    with patch.object(chat_server, "_connection_manager", manager):
+        client = TestClient(app)
+        with client.websocket_connect("/ws/chat") as ws:
+            ws.send_json({"type": "connect", "data": {"user_id": "bob"}})
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": frame_type, "data": {"chat_id": "requested"}})
+            frame = ws.receive_json()
+    assert frame["type"] == "error"
+    assert frame["chat_id"] == "requested"
