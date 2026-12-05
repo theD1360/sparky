@@ -1,315 +1,136 @@
-# Sparky CLI
+# CLI reference
 
-The Sparky Command-Line Interface (CLI) is used to manage the chat server and launch the client.
+This page lists every `sparky` command with its options. The command is installed with the backend (`poetry install` in `agent/`). In Docker, run it as `docker compose exec server sparky ...`.
 
-## Chat Commands
+Run `sparky --help` or `sparky <group> --help` to see the options your version offers. The `sparky` command loads your `.env` file and logs to `sparky.log` like the server.
 
-The chat commands start, stop, and restart the Sparky chat server (WebSocket API). Background agent tasks run in a separate worker — see Agent Commands.
+Groups: `chat`, `client`, `agent`, `db`, `user`. Single commands: `generate`, `list-models`, `test`, `version`, `mcp`. The package also installs `sparky-postinstall`, which runs the database migrations.
+
+## `sparky chat`
+
+Run the chat server (the REST API and the WebSocket). In Docker, Compose starts it with `uvicorn servers.chat:app` and you do not need these commands.
 
 ### `sparky chat start`
 
-This command starts the chat server.
-
-**Usage:**
-
 ```bash
-sparky chat start [OPTIONS]
+sparky chat start [--host TEXT] [--port INTEGER] [--daemon] [--pidfile TEXT]
 ```
 
-**Options:**
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--host` | `127.0.0.1` | Address to bind. Docker binds `0.0.0.0` through uvicorn. |
+| `--port` | `8000` | Port to bind. |
+| `--daemon` | off | Run in the background. |
+| `--pidfile` | `sparky-chat.pid` | PID file. |
 
-*   `--host TEXT`: The host to bind the server to. Defaults to `127.0.0.1`.
-*   `--port INTEGER`: The port to bind the server to. Defaults to `8000`.
-*   `--daemon`: Run the server in the background.
-*   `--pidfile TEXT`: The path to the PID file. Defaults to `sparky-chat.pid`.
-
-**Examples:**
-
-```bash
-# Start chat server
-sparky chat start
-
-# Start on custom host/port
-sparky chat start --host 0.0.0.0 --port 8080
-
-# Start as daemon
-sparky chat start --daemon
-```
+Background work needs a separate worker, see [`sparky agent worker`](#sparky-agent).
 
 ### `sparky chat stop`
 
-This command stops the chat server.
-
-**Usage:**
-
 ```bash
-sparky chat stop [OPTIONS]
+sparky chat stop [--pidfile TEXT]
 ```
 
-**Options:**
-
-*   `--pidfile TEXT`: The path to the PID file. Defaults to `sparky-chat.pid`.
+Stops the server named by the PID file.
 
 ### `sparky chat restart`
 
-This command restarts the chat server.
-
-**Usage:**
-
 ```bash
-sparky chat restart [OPTIONS]
+sparky chat restart [--host TEXT] [--port INTEGER] [--daemon] [--pidfile TEXT]
 ```
 
-**Options:**
+Same options as `start`.
 
-*   `--host TEXT`: The host to bind the server to. Defaults to `127.0.0.1`.
-*   `--port INTEGER`: The port to bind the server to. Defaults to `8000`.
-*   `--daemon`: Run the server in the background.
-*   `--pidfile TEXT`: The path to the PID file. Defaults to `sparky-chat.pid`.
-
-## Client Commands
-
-The client commands are used to launch the Sparky chat client.
+## `sparky client`
 
 ### `sparky client start`
 
-This command starts the chat client.
-
-**Usage:**
-
-```
-sparky client start [OPTIONS]
+```bash
+sparky client start [--host TEXT] [--port INTEGER] [--personality TEXT] [--session-id TEXT]
 ```
 
-**Options:**
+Starts the terminal chat client. Defaults: host `127.0.0.1`, port `8000`. See [Text client](text-client.md).
 
-*   `--host TEXT`: The host to connect to. Defaults to `127.0.0.1`.
-*   `--port INTEGER`: The port to connect to. Defaults to `8000`.
-*   `--personality TEXT`: An optional personality to set for the bot on connection.
-*   `--session-id TEXT`: An optional session ID to reconnect to an existing session.
+## `sparky agent`
 
+Background work and agent tasks.
 
-## Agent Commands
+### `sparky agent status`
 
-The agent commands manage the background task queue and worker.
+Prints the number of agent tasks that are pending, in progress, completed and failed.
 
-### Worker
+### `sparky agent stats`
 
-Background tasks are executed by a Redis command-bus worker (not inside the chat process):
+Prints the same task counts. (An older "agent loop" section only appears if the numbers include one, which no current code produces.)
+
+### `sparky agent worker`
 
 ```bash
-# Requires REDIS_URL and SPARKY_DB_URL
-sparky agent worker
-# or
-python -m commands.worker -n 1
+sparky agent worker [--workers INTEGER] [--queue-name TEXT] [--redis-url TEXT] [--no-scheduled-tasks]
 ```
 
-**Environment Variables:**
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--workers`, `-n` | `1` | Worker processes. |
+| `--queue-name` | `REDIS_QUEUE_NAME` | Redis stream key override. |
+| `--redis-url` | `REDIS_URL` | Redis URL override. |
+| `--no-scheduled-tasks` | off | Turn off the scheduled-task sweep in this worker. |
 
-*   `REDIS_URL`: Redis broker (default `redis://localhost:6379/0`)
-*   `REDIS_QUEUE_NAME`: Command queue Redis Stream key (default `sparky:commands`); a pre-3.0 list at this key is migrated on worker startup
-*   `REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS`: Idle time before an un-acked command can be reclaimed by another worker (default `900`)
-*   `REDIS_EVENTS_CHANNEL`: Pub/sub for live task WebSocket updates
-*   `SPARKY_RECONCILE_INTERVAL_SECONDS`: Re-dispatch stuck pending tasks (default `60`)
-*   `REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS`: TTL of `wait=True` response keys (default `3600`)
-*   `WORKER_PROCESSES`: Default for `-n` (default `1`)
+Equivalent: `python -m commands.worker -n 1`. See [Background worker](../concepts/background-worker.md).
 
-The worker also runs `CompileGraph` commands (knowledge graph compilation). These jobs read:
+### `sparky agent tasks`
 
-*   `SPARKY_DB_URL`: PostgreSQL URL (checkpoints and `kg_*` tables)
-*   `SPARKY_COMPILER_MODEL`: Model for extraction (default `AGENT_MODEL`)
-*   `SPARKY_COMPILER_LLM_TIMEOUT_SECONDS` (default `120`), `SPARKY_COMPILER_EMBED_TIMEOUT_SECONDS` (default `60`), `SPARKY_COMPILER_MAX_CHARS` (default `60000`)
-*   `SPARKY_COMPILE_LEASE_SECONDS` (default `600`), `SPARKY_COMPILED_TTL_SECONDS` (default `604800`), `SPARKY_COMPILE_CURSOR_TTL_SECONDS` (default `2592000`)
-*   `SPARKY_EMBEDDING_MODEL` (default `google_genai:gemini-embedding-001`) and `SPARKY_EMBEDDING_DIM` (default `768`)
-*   `SPARKY_CHECKPOINT_POOL_SIZE`: Checkpoint connection pool size (default `5`)
+Manage agent tasks, the one-off background jobs the worker runs.
 
-See [two_tier_memory.md](../architecture/two_tier_memory.md) for the full configuration table.
-
-#### `sparky agent status`
-
-Show task queue statistics.
-
-**Usage:**
-
-```
-sparky agent status
-```
-
-#### `sparky agent worker`
-
-Run the command-bus worker.
-
-**Usage:**
-
-```
-sparky agent worker [--workers N] [--redis-url URL] [--no-scheduled-tasks]
-```
-
-`--no-scheduled-tasks` disables the scheduled-task sweep in that worker (see `docs/core/scheduled_tasks.md`).
-
-#### `sparky agent stats`
-
-Show detailed agent loop statistics including curiosity cycles.
-
-**Usage:**
-
-```
-sparky agent stats
-```
-
-### Task Management Commands
-
-All task management commands are organized under `sparky agent tasks`.
-
-#### `sparky agent tasks list`
-
-List all tasks in the agent's queue with optional filtering.
-
-**Usage:**
-
-```
-sparky agent tasks list [OPTIONS]
-```
-
-**Options:**
-
-*   `--status / -s TEXT`: Filter by status (pending, in_progress, completed, failed).
-*   `--limit / -l INTEGER`: Maximum number of tasks to display.
-
-**Example:**
+| Command | Options | Purpose |
+|---------|---------|---------|
+| `tasks list` | `--status/-s` (`pending`, `in_progress`, `completed`, `failed`), `--limit/-l` | List tasks. |
+| `tasks add INSTRUCTION` | `--metadata/-m key=value` (repeatable), `--chat/-c CHAT_ID` | Queue a task. With `--chat` it runs in that chat. |
+| `tasks get TASK_ID` | none | Show one task. |
+| `tasks update TASK_ID` | `--status/-s`, `--instruction/-i`, `--metadata/-m`, `--response/-r`, `--error/-e` | Change fields of a task. |
+| `tasks delete TASK_ID` | `--force/-f` | Delete a task (asks first without `--force`). |
+| `tasks clear` | `--status/-s`, `--created-before`, `--created-after` (ISO dates), `--metadata/-m`, `--all`, `--force/-f` | Delete many tasks. Without any filter you must pass `--all`. |
 
 ```bash
+sparky agent tasks add "Review the codebase" --metadata priority=high
 sparky agent tasks list --status pending --limit 10
+sparky agent tasks clear --status failed --created-before 2026-01-01
 ```
 
-#### `sparky agent tasks add`
+## `sparky db`
 
-Add a new task to the agent's queue.
+Database and memory maintenance. Needs `SPARKY_DB_URL`.
 
-**Usage:**
+| Command | Options | Purpose |
+|---------|---------|---------|
+| `db migrate` | none | Apply pending Alembic migrations, then create or update the LangGraph checkpoint tables. Run after every pull that adds a migration. |
+| `db init` | none | Same as `migrate`, then print the current revision. |
+| `db status` | none | Show the current revision and whether migrations are pending. |
+| `db current` | none | Show the current revision. |
+| `db history` | none | Show the migration history. |
+| `db downgrade REVISION` | none | Downgrade to a revision. Migration 010 cannot be undone. |
+| `db create MESSAGE` | `--autogenerate/--no-autogenerate` | Create a new migration (development). |
+| `db backfill-embeddings` | `--limit N` (50), `--all` | Embed knowledge items that have no embedding, such as migrated rows. With `--all` it repeats until a batch embeds nothing. |
+| `db merge-persona-duplicates` | `--user-id ID` (required), `--dry-run` | Merge duplicate persona items of one user. |
+| `db compile-history` | `--user-id ID`, `--limit N`, `--dry-run` | Compile existing chats into memory, oldest first. Safe to repeat. |
 
-```
-sparky agent tasks add <INSTRUCTION> [OPTIONS]
-```
+## `sparky user`
 
-**Arguments:**
+Manage accounts directly in the database.
 
-*   `INSTRUCTION`: A prompt that describes the task to be performed.
+| Command | Options | Purpose |
+|---------|---------|---------|
+| `user list` | `--limit/-n N` (100), `--active-only` | List users. |
+| `user info USERNAME_OR_EMAIL` | none | Show one user. |
+| `user set-password USERNAME_OR_EMAIL` | `--password/-p TEXT` (at least 8 characters; prompts if omitted) | Reset a password without the old one. |
+| `user assign-role USERNAME_OR_EMAIL ROLE` | none | Give a role such as `admin` or `user`. |
 
-**Options:**
+## Single commands
 
-*   `--metadata / -m TEXT`: Metadata in key=value format (can be specified multiple times).
-
-**Example:**
-
-```bash
-sparky agent tasks add "Review the codebase" --metadata priority=high --metadata source=manual
-```
-
-#### `sparky agent tasks get`
-
-Get detailed information about a specific task.
-
-**Usage:**
-
-```
-sparky agent tasks get <TASK_ID>
-```
-
-**Arguments:**
-
-*   `TASK_ID`: ID of the task to retrieve.
-
-**Example:**
-
-```bash
-sparky agent tasks get abc123def
-```
-
-#### `sparky agent tasks update`
-
-Update one or more fields of a task atomically.
-
-**Usage:**
-
-```
-sparky agent tasks update <TASK_ID> [OPTIONS]
-```
-
-**Arguments:**
-
-*   `TASK_ID`: ID of the task to update.
-
-**Options:**
-
-*   `--status / -s TEXT`: New status (pending, in_progress, completed, failed).
-*   `--instruction / -i TEXT`: New instruction text.
-*   `--metadata / -m TEXT`: Metadata to update in key=value format (can be specified multiple times).
-*   `--response / -r TEXT`: Task response.
-*   `--error / -e TEXT`: Error message.
-
-**Example:**
-
-```bash
-sparky agent tasks update abc123def --status completed --response "Task finished successfully"
-```
-
-#### `sparky agent tasks delete`
-
-Delete a specific task from the queue.
-
-**Usage:**
-
-```
-sparky agent tasks delete <TASK_ID> [OPTIONS]
-```
-
-**Arguments:**
-
-*   `TASK_ID`: ID of the task to delete.
-
-**Options:**
-
-*   `--force / -f`: Skip confirmation prompt.
-
-**Example:**
-
-```bash
-sparky agent tasks delete abc123def --force
-```
-
-#### `sparky agent tasks clear`
-
-Clear tasks from the queue with flexible filtering.
-
-**Usage:**
-
-```
-sparky agent tasks clear [OPTIONS]
-```
-
-**Options:**
-
-*   `--status / -s TEXT`: Filter by status (pending, in_progress, completed, failed).
-*   `--created-before TEXT`: Clear tasks created before this date (ISO format: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS).
-*   `--created-after TEXT`: Clear tasks created after this date (ISO format: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS).
-*   `--metadata / -m TEXT`: Filter by metadata in key=value format (can be specified multiple times).
-*   `--all`: Clear all tasks (required if no other filters specified).
-*   `--force / -f`: Skip confirmation prompt.
-
-**Examples:**
-
-```bash
-# Clear all completed tasks
-sparky agent tasks clear --status completed
-
-# Clear old failed tasks
-sparky agent tasks clear --status failed --created-before 2024-01-01
-
-# Clear tasks with specific metadata
-sparky agent tasks clear --metadata source=manual --force
-
-# Clear all tasks (requires --all flag)
-sparky agent tasks clear --all --force
-```
-
+| Command | Purpose |
+|---------|---------|
+| `sparky generate PROMPT [--model/-m TEXT] [--output/-o FILE]` | Generate one response without chat history. Default model is `AGENT_MODEL`. |
+| `sparky list-models` | List the models the configured providers offer. |
+| `sparky test` | Check your setup: `.env` exists, `GOOGLE_API_KEY` is set, the orchestrator starts and answers. It requires `GOOGLE_API_KEY`. |
+| `sparky version` | Print the version. |
+| `sparky mcp ACTION [--config/-c PATH]` | Legacy helper for a local MCP config file named `badmcp.json`. Actions: `list`, `create`, `show`. Sparky's servers are configured in `agent/mcp.json` on the admin page instead. |

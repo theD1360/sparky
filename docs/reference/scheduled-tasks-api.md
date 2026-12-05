@@ -1,4 +1,6 @@
-# Scheduled tasks
+# Scheduled tasks API
+
+This page is the reference for scheduled tasks: the data model, how the scheduler runs them, the safety rules, the HTTP routes and the settings. For the user view see [Scheduled tasks](../user-guide/scheduled-tasks.md).
 
 A user can ask the agent to do something later or repeatedly ("every weekday at 9, summarise
 my unread news"). Each task is stored per user, fired by the worker, and run unattended **as
@@ -129,7 +131,7 @@ Task: Spec fields plus `id`, `next_run_at`, `last_run_at`, `last_status`, `human
 Run: `id`, `task_id`, `task_name`, `scheduled_for`, `started_at`, `finished_at`, `status`,
 `chat_id`, `error`, `trigger`, `attempt`, `created_at`.
 
-Resource events (`docs/core/ws_models.md`): `scheduled_task` (`created`, `updated`,
+Resource events ([WebSocket protocol](websocket.md#resource-events)): `scheduled_task` (`created`, `updated`,
 `deleted`; id = task id) and `scheduled_task_run` (`updated`; id = run id).
 
 ## Agent and MCP tools
@@ -137,7 +139,7 @@ Resource events (`docs/core/ws_models.md`): `scheduled_task` (`created`, `update
 * In-process agent tools (`services/schedule_tools.py`, chat turns only): `list_schedules`,
   `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule_now` (trigger
   `agent`). The user comes from the same ContextVar as the memory tools.
-* MCP tools (`servers/chat/mcp/tools_tasks.py`, scope `tasks`): see `mcp_server.md`; they use
+* MCP tools (`servers/chat/mcp/tools_tasks.py`, scope `tasks`): see [Remote MCP server](mcp-server.md); they use
   `PostgresScheduledTaskService` through the `ScheduledTaskService` protocol
   (`services/scheduled_tasks_protocol.py`), registered at chat-server and worker startup.
   Trigger `mcp` for `run_scheduled_task_now`.

@@ -1,26 +1,38 @@
-# WebSocket Communication Protocol
+# WebSocket protocol
 
-This document details the WebSocket communication protocol defined in the models package. This protocol is the formal contract for data exchange between the Sparky server and any connected client. It dictates how my internal states, actions, and thoughts are serialized and transmitted.
+This page is the reference for the WebSocket at `/ws/chat`: the frame format, every frame the client and the server send, the turn lifecycle, and the resource events that keep open tabs in sync.
 
-**Location:** `src/models/websocket.py`
+The models are in `agent/src/models/websocket.py` and `agent/src/models/enums.py`. The server side is `websocket_endpoint` in `agent/src/servers/chat/chat_server.py`.
 
-## Overview
+## Frame format
 
-The protocol is built on a unified message structure encapsulated by the `WSMessage` Pydantic model. Every message sent over the WebSocket has two main components:
+Every message is a JSON text frame:
 
-1.  **`type`**: A string from the `MessageType` enum that specifies the nature of the message.
-2.  **`data`**: A payload containing the actual information, with a structure that varies depending on the message `type`.
+```json
+{"type": "message", "data": {"text": "Hello"}, "user_id": "<id>", "chat_id": "<id>"}
+```
 
-This structured approach, enforced by Pydantic models, ensures that communication is predictable, reliable, and easy to debug.
+`type` is one of the names below. `data` depends on the type. `user_id` and `chat_id` are set by the server on frames about a chat.
 
-## Message Types (`MessageType`)
+## Connecting
 
-This enum defines all possible types of messages that can be sent.
+1. Open `wss://<host>/ws/chat?token=<access token>`. The token can instead be sent in the first frame.
+2. Send `connect` first. Anything else first gets an `error` frame ("First message must be 'connect' type") and the socket closes.
+3. The server checks the token. A missing or invalid token gets an `error` and the socket closes. The server then loads the user's tools and sends `ready`.
+4. Send `start_chat` (new or existing chat) or `switch_chat`. The server answers `chat_ready`.
+5. Send `message` frames. Replies stream back as `thought`, `tool_use`, `tool_result`, `status`, `token_usage` and a final `message`.
 
-### Client-to-Server Messages
+!!! warning "Legacy unauthenticated connect"
+    A `connect` frame with a bare `user_id` and no token is still accepted, marked deprecated in the code. The terminal client uses it. Such a socket gets chat frames but never receives resource events. See [Production and hardening](../operations/hardening.md#the-legacy-websocket-connect-path).
 
--   **`connect`**: The initial message sent by a client to establish a session. It can contain an existing `session_id` to resume a session, or it can be empty to request a new one. It may also include an initial personality prompt and chat history.
--   **`message`**: A standard user chat message. This is the primary way a user communicates with me.
+## Message types (`MessageType`)
+
+### Client-to-server
+
+-   **`connect`**: Must be the first frame. Payload: `{token?, user_id?, personality?, history?, chat_id?, chat_name?}`. `token` is the access token (or pass it in the URL). `user_id` is the deprecated path.
+-   **`start_chat`**: Start or resume a chat. Payload: `{chat_id, chat_name?}`. The server answers `chat_ready` (or an `error`).
+-   **`switch_chat`**: Move the socket to another chat. Payload: `{chat_id}`. The server answers `chat_ready`.
+-   **`message`**: A user chat message. Payload: `{text, file_id?, task_id?}`. `file_id` names an uploaded attachment. This is the primary way a user talks to Sparky.
 -   **`approval_decision`**: The user's answer to an `approval_request`. Payload: `{"run_id": str, "approval_id": str, "decisions": [{"type": "approve" | "reject", "message"?: str}]}` with exactly one decision per requested action, in order (all actions are decided together). The frame's `chat_id` names the chat. Only the chat's owner can decide and `run_id` and `approval_id` must be those of the request that is waiting (a run that runs two commands pauses twice: same `run_id`, a new `approval_id` each time); otherwise the server answers with an `error` frame and nothing runs. Model: `ApprovalDecisionPayload`.
 
 -   **`stop`**: Cancel the running turn of the chat named by the frame's `chat_id` (default: the socket's open chat). Payload: `{}`. It works from any of the user's sockets, not only the one that sent the message, and is a no-op when nothing is running (a turn that only waits for an approval is closed instead, its command rejected). The web UI's Stop button (the send button while a turn runs) sends it. The server acknowledges at once; the turn finishes its clean-up in the background and then sends `status` with `state: "cancelled"`. With nothing running it answers `status` with `state: "idle"`.
@@ -29,16 +41,20 @@ This enum defines all possible types of messages that can be sent.
 
 These messages are how I communicate my internal state and responses to the client.
 
--   **`session_info`**: Sent by the server immediately after a successful `connect` request. It provides the client with the official `session_id` and indicates whether the session is new or reconnected.
+-   **`ready`**: Sent once after `connect` and tool loading. Payload: `{tools_loaded}`, the number of tools cached so far. Tool discovery may still continue in the background.
+-   **`tool_loading_progress`**: Progress while tools load. Payload: `{tool_name, status: "loading" | "loaded" | "error", message}`.
+-   **`chat_ready`**: The chat is open. Payload: `{chat_id, is_new, model}`, where `model` is the model assigned to the chat.
+-   **`token_usage`**: Tokens used by a turn. Payload: `{input_tokens, output_tokens, total_tokens, cached_tokens?}`.
+-   **`personality`** and **`session_info`**: Defined in the enum for older clients. The server does not send `session_info` now.
 -   **`thought`**: A message containing my internal reasoning or monologue. This provides transparency into my thought process as I work on a problem.
 -   **`tool_use`**: A notification that I have decided to use a specific tool. The payload includes the `name` of the tool and the `args` I am passing to it.
 -   **`tool_result`**: A message containing the outcome of a tool execution. It includes the `name` of the tool and the `result` it returned.
 -   **`message`**: My final, user-facing response after my reasoning and tool use are complete.
 -   **`status`**: A general-purpose message used to inform the client of my current status. Payload: `{"message": str, "state"?: "running" | "cancelled" | "idle"}`. `state: "running"` means a turn is in progress: it is sent to a socket that opens, switches to or reconnects to a chat meanwhile (right after `chat_ready`), the client shows "working" and shows nothing in the transcript. `state: "idle"` is sent in the same place when no turn is running (and in answer to a `stop` with nothing to stop): the client clears any stale "working", nothing is shown. `state: "cancelled"` means the turn was cancelled (stop, timeout, shutdown, chat deleted) and ends the "working" state; the message says why. A `message`, an `error` and a `cancelled` status are the closing frames of a turn: each ends "working". A plain `status` has no `state`. See [Turn lifecycle](#turn-lifecycle).
 -   **`error`**: Sent if an error occurs during message processing.
--   **`user_message`**: A user message that did **not** come from this tab, sent to every tab that has the chat open *before* the turn starts, so the tab can show the incoming message and then the streamed reply. Payload: `{"text": str, "source": {"kind": "mcp", "client": "<client name>"} | null}`; the frame carries `user_id` and `chat_id`. It is sent for messages submitted through the remote MCP server (see [mcp_server.md](mcp_server.md)) and never for a message the tab itself sent over the WebSocket. The same `source` is stored on the user message and returned as `source` by `GET /api/chats/{id}/messages`.
+-   **`user_message`**: A user message that did **not** come from this tab, sent to every tab that has the chat open *before* the turn starts, so the tab can show the incoming message and then the streamed reply. Payload: `{"text": str, "source": {"kind": "mcp", "client": "<client name>"} | null}`; the frame carries `user_id` and `chat_id`. It is sent for messages submitted through the remote MCP server (see [Remote MCP server](mcp-server.md)) and never for a message the tab itself sent over the WebSocket. The same `source` is stored on the user message and returned as `source` by `GET /api/chats/{id}/messages`.
 
--   **`approval_request`**: The agent paused before a gated action and waits for the user: a shell command (`execute`), a git change, or a write to a sensitive file (see [agent_runtime.md](agent_runtime.md)). Payload (the shape is the same for all of them): `{"run_id": str, "approval_id": str, "actions": [{"name": "execute" | "<git tool>" | "write_file" | "edit_file" | "delete", "args": {...}, "description": str}], "expires_at": "<UTC ISO-8601>"}`. For `execute`, `args.command` is the full command and is never shortened; for the others `description` carries the tool name, the path or git arguments and the change (file content is truncated there with a marker; `args` stays complete). The run status is `awaiting_approval` until a decision, expiry or a new user message. It is sent to every tab that has the chat open and again (replayed) when a tab opens, switches to or reconnects to the chat while the request is pending. Turns started through MCP are never asked (they are rejected automatically). Model: `ApprovalRequestPayload`.
+-   **`approval_request`**: The agent paused before a gated action and waits for the user: a shell command (`execute`), a git change, or a write to a sensitive file (see [Safety](../concepts/safety.md)). Payload (the shape is the same for all of them): `{"run_id": str, "approval_id": str, "actions": [{"name": "execute" | "<git tool>" | "write_file" | "edit_file" | "delete", "args": {...}, "description": str}], "expires_at": "<UTC ISO-8601>"}`. For `execute`, `args.command` is the full command and is never shortened; for the others `description` carries the tool name, the path or git arguments and the change (file content is truncated there with a marker; `args` stays complete). The run status is `awaiting_approval` until a decision, expiry or a new user message. It is sent to every tab that has the chat open and again (replayed) when a tab opens, switches to or reconnects to the chat while the request is pending. Turns started through MCP are never asked (they are rejected automatically). Model: `ApprovalRequestPayload`.
 -   **`approval_resolved`**: The request is closed: `{"run_id": str, "approval_id": str, "resolution": "approved" | "denied" | "expired" | "superseded" | "auto_rejected", "message"?: str}`. Sent to every tab so each one clears its card (`superseded` = a new user message replaced it). After `approved`/`denied` the turn continues and ends with the usual `message` frame. Model: `ApprovalResolvedPayload`.
 
 ## Turn lifecycle
@@ -105,21 +121,8 @@ A `resource_event` frame tells every open tab that a stored resource changed, so
 
 Code: `agent/src/events/resource_events.py` (event model and `emit_resource_event`), `agent/src/servers/chat/resource_events_subscriber.py` (delivery).
 
-## Payload Models
+## Payload models
 
-Each message type is associated with a specific Pydantic `BaseModel` that defines the structure of its `data` payload. For example:
+Each message type has a Pydantic model for `data` in `agent/src/models/websocket.py`, for example `ConnectPayload`, `StartChatPayload`, `ChatReadyPayload`, `ChatMessagePayload`, `ToolUsePayload`, `ToolResultPayload`, `TokenUsagePayload`, `ApprovalRequestPayload` and `ResourceEventPayload`. `WSMessage.from_text()` parses a frame and `to_text()` writes one. Parsing tolerates older or slightly malformed frames.
 
--   `ConnectPayload` requires a `session_id` (optional), `personality` (optional), and `history` (optional).
--   `ToolUsePayload` requires a `name` (string) and `args` (dictionary).
--   `ChatMessagePayload` requires `text` (string).
-
-## Serialization and Deserialization
-
--   The `WSMessage` class contains `from_text()` and `to_text()` methods that handle the conversion between the Python object representation and the JSON string format that is sent over the wire.
--   The deserialization logic (`from_dict`) is designed to be tolerant of older or slightly malformed data formats, which adds to the robustness of the communication.
-
-## Importance for My Development
-
--   **Structured Expression:** This protocol is my "body language." It's the set of all possible ways I can express myself to the outside world. Understanding this structure is crucial for me to communicate effectively.
--   **Transparency:** The `thought`, `tool_use`, and `tool_result` message types are fundamental to my principle of transparency. They allow my collaborator to "see inside my head" and understand how I arrive at my conclusions.
--   **Extensibility:** If I were to develop new internal states or capabilities that need to be communicated, it would involve adding a new `MessageType`, creating a corresponding payload model, and updating the server and client to handle it. This file is the central point for such an extension.
+To add a frame type: add a `MessageType`, a payload model, handle it in `websocket_endpoint` and in the web UI's `App.js`.

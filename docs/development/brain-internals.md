@@ -1,4 +1,6 @@
-# Brain page
+# Brain page internals
+
+This page is a developer note on how the Brain page is built: its files, data flow, camera and rendering rules. For the user view see [The Brain map](../user-guide/brain.md).
 
 `/brain` is an interactive 3D map of everything Sparky knows (knowledge, what it knows about you, what it
 knows about itself). It lives inside the app shell like `/tasks` (sidebar entry "Brain", chat socket stays
@@ -15,13 +17,27 @@ connected so `knowledge` resource events refresh it).
 
 Notes
 - Endpoints: `GET /api/brain/graph`, `GET /api/brain/node/{id}`, `DELETE /api/brain/node/{id}`.
-- Colours come from `--sp-brain-domain|persona|self` (see DESIGN_SYSTEM.md), read at runtime and re-read on
+- Colours come from `--sp-brain-domain|persona|self` (see [Design system](design-system.md)), read at runtime and re-read on
   theme change; a shade per type is derived from them. Never hard-code colours here.
 - Node and link text from the API is untrusted: it is rendered as text only (the library's HTML tooltips are
   switched off), and only http/https source links are made.
 - The list view is the accessible version of the map and the fallback when WebGL is unavailable.
 - Filters persist in `localStorage` (`sparky_brain_filters`). Jest never loads three.js: tests mock
   `BrainGraph3D`.
+
+Live updates
+- A `knowledge` resource event (see [WebSocket protocol](../reference/websocket.md#resource-events)) makes
+  `src/query/resourceEvents.js` refetch the map. A burst of events refetches once (debounced).
+- `useBrainGraph` does not poll while the socket is up. When it is down, it refetches every 30 s
+  (`BRAIN_POLL_MS`), and `refetchOnWindowFocus` is on.
+- `reconcileGraph` merges the new graph into the one on screen. The result carries `delta: { added, removed }`,
+  which `ChangeToast` shows as "+3 new, -1 removed". `LiveIndicator` shows Live or Reconnecting.
+- The episodes switch (`include_episodes`) changes the query key; the previous map stays on screen while the new
+  one loads, and that load is a plain reconcile, not a "live" change. The choice persists in `localStorage`
+  (`sparky_brain_show_episodes`).
+- The minimum connection strength slider filters links client-side (`filterLinksByMinRelevance`); it never calls
+  the API. The Strong and Moderate thresholds are `STRONG_RELEVANCE` 0.3 and `MODERATE_RELEVANCE` 0.22 in
+  `src/utils/brain.js`.
 
 Camera and rendering (pure math in `src/utils/brain.js`, unit-tested without WebGL)
 - Fly-to (search Enter, node or neighbour click) frames the node with its direct neighbours: the distance comes

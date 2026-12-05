@@ -1,4 +1,6 @@
-# Sparky design system
+# Design system
+
+This page documents the web UI's design tokens, theming rules and component conventions.
 
 Single source of truth: `src/styles/tokens.js`. The MUI theme is built in `src/styles/themes.js`
 (`createAppTheme({ mode, accent })`); `src/styles/useAppTheme.js` owns the live appearance state.
@@ -103,7 +105,7 @@ through `App` to `SettingsModal`, which also persists via `useSettings().updateS
 
 ## Server state
 Stored server resources (chats, models, MCP servers, admin tables, the account) are cached with TanStack Query
-and refreshed by server `resource_event` frames. See [SERVER_STATE.md](SERVER_STATE.md).
+and refreshed by server `resource_event` frames. See [Web UI server state](web-ui-server-state.md).
 
 ## Literal colours
 `src/styles/tokens.js` is the only place colour values may live, with one exception: `public/spark.svg`

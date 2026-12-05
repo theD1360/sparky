@@ -1,296 +1,87 @@
-# Message Middleware
+# Message middleware and slash commands
 
-Message middleware allows you to intercept and modify user messages before they are sent to the AI model. This is useful for implementing custom command handlers, message transformation, content filtering, and more.
+This page explains the chain that rewrites your message before the model sees it, the three built-in middlewares (attachments, `@` resources, `/` commands), the prompts Sparky ships, and how to write your own middleware.
 
-## Overview
+## How it works
 
-The message middleware system works similarly to tool call middleware but operates on incoming user messages. Each middleware in the chain can:
-- Inspect the message
-- Modify the message before it reaches the model
-- Skip sending to the model entirely and provide a direct response
-- Access the bot instance for additional functionality
+The orchestrator passes every user message through a chain of message middlewares. Each one receives a `MessageContext`, may change the text the model will get, and calls the next one. The chain ends, and the possibly changed text goes to the model. The text you typed is what is saved in the chat history. Only the model sees the rewritten text.
 
-## Basic Usage
+The chat server registers three middlewares, in this order (`agent/src/servers/chat/chat_server.py`):
+
+1. `FileAttachmentMiddleware`
+2. `ResourceFetchingMiddleware`
+3. `CommandPromptMiddleware`
+
+`/research` is not middleware. The orchestrator recognizes it before the chain runs, so it is never mistaken for a prompt command. See [Research mode](../user-guide/research.md).
+
+## FileAttachmentMiddleware
+
+When a message has an attached file, it looks up the file, and appends a section to the text:
+
+```text
+---
+[File Attachment: report.txt (12.5 KB)]
+<file content>
+```
+
+Text and code files (up to 10 MB) have their content included. Other files get their name, size, type and location on the server, and for images a note that Sparky cannot view them. A message that already contains `[File Attachment:` is not changed again.
+
+## ResourceFetchingMiddleware
+
+It finds `@<resource>` in the message, for example `@knowledge://workflows`. The pattern is `@` followed by letters, digits, `:`, `/`, `-`, `.` or `_`, and not followed by `(`, so a decorator such as `@cache()` is ignored. If the name matches a resource that one of your MCP servers offers, by full URI or by its path after `://`, Sparky reads the resource and appends its content:
+
+```text
+---
+[Resource: knowledge://workflows]
+<content>
+```
+
+A read error is appended as `[Error fetching resource ...]`. An `@word` that matches nothing stays as ordinary text and causes no error.
+
+## CommandPromptMiddleware
+
+A message of the form `/<command> <input>` is looked up among the prompts of your MCP servers. The command name is letters, digits and `_`. If a prompt with that name exists, Sparky renders the prompt and sends the result to the model in place of your message.
+
+- **Arguments.** If the input contains `=`, each `key=value` token becomes a named argument. Otherwise the whole input is passed as a single argument named `input`.
+- **Unknown command.** The model receives a note that the command does not exist, with similar names or the list of available commands, followed by your text.
+- **Error.** If rendering fails, the model receives a note with the error and your text.
+
+!!! note "Use `key=value` for the bundled prompts"
+    The bundled prompts name their arguments (`concept_name`, `question`, ...), not `input`. Type `/deep_dive concept_name=Python`. A plain word after the command is sent as `input`, which these prompts do not accept, so the command falls back to the error note. This is how the code behaves; it has not been run against a live server for this page.
+
+### Prompts bundled with Sparky
+
+These come from the `knowledge` MCP server (`agent/src/tools/knowledge/server.py`):
+
+| Command | Arguments | What it asks the agent to do |
+|---------|-----------|------------------------------|
+| `ask` | `question` | Answer a question after searching the knowledge graph, and cite what it used. |
+| `deep_dive` | `concept_name` | Explore what the knowledge graph holds on a topic and where the gaps are. |
+| `solve_problem` | `problem_description` | Break a problem into parts, look for prior knowledge, solve step by step. |
+| `make_plan` | `problem_description` | Write a plan as a markdown file in `plans/` without executing it. |
+| `execute_plan` | `plan_name` | Carry out a plan from the `plans/` directory. |
+| `execute_workflow` | `workflow_name`, `context` (optional) | Run a stored workflow. |
+| `report_issue` | `prompt` | Write up an issue clearly and hand it to you. |
+| `request_feature` | `prompt` | Write up a feature request and hand it to you. |
+
+Any MCP server you add can offer more prompts. They appear in the `/` list after the tools reload.
+
+## Write your own middleware
+
+A middleware is a class with a `middleware_type` and an async `__call__`. There are three types: `MESSAGE` (before the model), `TOOL` (around a tool call) and `RESPONSE` (after the model). The chat server only registers message middleware.
 
 ```python
-from sparky import Bot, BaseMiddleware, MessageContext, MiddlewareType
+from sparky.middleware import BaseMiddleware, MessageContext, MiddlewareType
 
-# Create a custom message middleware
-class MyMessageMiddleware(BaseMiddleware):
+
+class ShoutMiddleware(BaseMiddleware):
     middleware_type = MiddlewareType.MESSAGE
-    
+
     async def __call__(self, context: MessageContext, next_call):
-        # Modify the message
-        context.modified_message = context.message.upper()
-        
-        # Continue to next middleware
-        return await next_call(context)
-
-# Add middleware to bot
-bot = Bot(
-    middlewares=[MyMessageMiddleware()],
-    toolchain=toolchain
-)
-```
-
-## Built-in Middleware
-
-### CommandPromptMiddleware
-
-The `CommandPromptMiddleware` enables slash-command style interactions that automatically map to MCP prompts.
-
-#### Features
-
-- Detects messages in the format `/<command> <input>`
-- Automatically retrieves the corresponding MCP prompt
-- Renders the prompt with appropriate arguments
-- Provides helpful error messages for unknown commands
-
-#### Usage
-
-```python
-from sparky import Bot, CommandPromptMiddleware
-
-bot = Bot(
-    middlewares=[CommandPromptMiddleware()],
-    toolchain=toolchain
-)
-
-await bot.start_chat()
-
-# User sends: "/discover_concept Python"
-# Middleware intercepts and uses the discover_concept prompt
-response = await bot.send_message("/discover_concept Python")
-```
-
-#### Command Syntax
-
-**Single Argument:**
-```
-/command_name value
-```
-Example: `/discover_concept Python`
-
-**Multiple Arguments (key=value format):**
-```
-/command_name arg1=value1 arg2=value2
-```
-Example: `/search_memory query="machine learning" depth=3`
-
-**Positional (first argument):**
-```
-/command_name value
-```
-The value will be passed to the first argument defined in the prompt.
-
-#### How It Works
-
-1. User sends a message starting with `/`
-2. Middleware parses the command name and input
-3. Checks if a matching MCP prompt exists
-4. If found:
-   - Parses arguments based on prompt schema
-   - Renders the prompt with arguments
-   - Replaces the message with the rendered prompt
-5. If not found:
-   - Provides suggestions for similar commands
-   - Falls back to processing the input normally
-
-#### Error Handling
-
-The middleware gracefully handles errors:
-
-```
-User: /unknowncommand test
-Bot: I noticed you tried to use the command '/unknowncommand', but it doesn't exist. 
-     Available commands: discover_concept, search_memory, ...
-     For now, I'll process your message normally: test
-```
-
-## Creating Custom Message Middleware
-
-### Basic Structure
-
-```python
-from sparky import BaseMiddleware, MessageContext, MiddlewareType
-
-class CustomMiddleware(BaseMiddleware):
-    middleware_type = MiddlewareType.MESSAGE
-    
-    async def __call__(self, context: MessageContext, next_call):
-        # Your logic here
-        
-        # Access the original message
-        original = context.message
-        
-        # Modify the message
-        context.modified_message = self.transform(original)
-        
-        # Or provide a direct response (skip model)
-        # context.skip_model = True
-        # context.response = "Direct response"
-        
-        # Continue to next middleware
-        return await next_call(context)
-    
-    def transform(self, message: str) -> str:
-        # Your transformation logic
-        return message
-```
-
-### MessageContext Fields
-
-- `message` (str): Original user message
-- `modified_message` (Optional[str]): Modified message to send to model
-- `skip_model` (bool): If True, skip model and use direct response
-- `response` (Optional[str]): Direct response (when skip_model=True)
-- `bot_instance` (Optional[Any]): Reference to Bot instance
-
-### Example: Content Filter Middleware
-
-```python
-class ContentFilterMiddleware(BaseMiddleware):
-    """Filter out sensitive information from messages."""
-    
-    middleware_type = MiddlewareType.MESSAGE
-    
-    PATTERNS = [
-        (r'\b\d{3}-\d{2}-\d{4}\b', '[SSN REDACTED]'),  # SSN
-        (r'\b\d{16}\b', '[CARD REDACTED]'),  # Credit card
-    ]
-    
-    async def __call__(self, context: MessageContext, next_call):
-        import re
-        
-        filtered = context.message
-        for pattern, replacement in self.PATTERNS:
-            filtered = re.sub(pattern, replacement, filtered)
-        
-        if filtered != context.message:
-            context.modified_message = filtered
-            logger.info("Filtered sensitive content from message")
-        
+        context.modified_message = (context.modified_message or context.message).upper()
         return await next_call(context)
 ```
 
-### Example: Command Alias Middleware
+`MessageContext` has `message` (the original text), `modified_message` (what the model will receive), `skip_model` and `response` (set `skip_model=True` and a `response` to answer without calling the model), and `bot_instance` (the orchestrator, for access to the toolchain). Register it by adding an instance to the `middlewares` list of `AgentOrchestrator`, in `chat_server.py`. Order matters: each middleware sees the output of the one before it.
 
-```python
-class AliasMiddleware(BaseMiddleware):
-    """Expand command aliases."""
-    
-    middleware_type = MiddlewareType.MESSAGE
-    
-    ALIASES = {
-        "/help": "What can you help me with?",
-        "/status": "What is the current status of all tasks?",
-        "/bye": "Goodbye!",
-    }
-    
-    async def __call__(self, context: MessageContext, next_call):
-        msg = context.message.strip()
-        
-        if msg in self.ALIASES:
-            context.modified_message = self.ALIASES[msg]
-        
-        return await next_call(context)
-```
-
-### Example: Direct Response Middleware
-
-```python
-class QuickResponseMiddleware(BaseMiddleware):
-    """Provide direct responses for simple queries."""
-    
-    middleware_type = MiddlewareType.MESSAGE
-    
-    async def __call__(self, context: MessageContext, next_call):
-        msg = context.message.strip().lower()
-        
-        if msg == "ping":
-            # Skip the model and provide direct response
-            context.skip_model = True
-            context.response = "Pong!"
-            return context
-        
-        # Continue normally for other messages
-        return await next_call(context)
-```
-
-## Middleware Chain Order
-
-Middlewares are executed in the order they are added:
-
-```python
-bot = Bot(
-    middlewares=[
-        AliasMiddleware(),          # 1. Expand aliases first
-        ContentFilterMiddleware(),   # 2. Filter content second
-        CommandPromptMiddleware(),   # 3. Process commands last
-    ]
-)
-```
-
-Each middleware can modify the message and pass it to the next one in the chain.
-
-Note: Tool middlewares and message middlewares are automatically routed to their appropriate dispatchers based on their `middleware_type` attribute.
-
-## Advanced: Accessing Bot Functionality
-
-Middleware can access the bot instance to use its methods:
-
-```python
-class ContextEnricherMiddleware(BaseMiddleware):
-    middleware_type = MiddlewareType.MESSAGE
-    
-    async def __call__(self, context: MessageContext, next_call):
-        bot = context.bot_instance
-        
-        # Access bot methods
-        if bot and bot.knowledge:
-            # Add relevant context from knowledge graph
-            relevant_info = await bot.knowledge.search("relevant topic")
-            context.modified_message = (
-                f"{context.message}\n\n"
-                f"[Context: {relevant_info}]"
-            )
-        
-        return await next_call(context)
-```
-
-## Testing
-
-Test your middleware in isolation:
-
-```python
-import pytest
-from sparky import MessageContext
-
-@pytest.mark.asyncio
-async def test_custom_middleware():
-    middleware = CustomMiddleware()
-    
-    async def mock_next(ctx):
-        return ctx
-    
-    context = MessageContext(message="test input")
-    result = await middleware(context, mock_next)
-    
-    assert result.modified_message == "EXPECTED OUTPUT"
-```
-
-## Best Practices
-
-1. **Always call `next_call(context)`** unless you're providing a direct response
-2. **Keep middleware focused** - each middleware should do one thing well
-3. **Handle errors gracefully** - don't break the chain on errors
-4. **Log important actions** - help with debugging
-5. **Document your middleware** - explain what it does and why
-6. **Test thoroughly** - especially edge cases and error conditions
-
-## See Also
-
-- [Tool Call Middleware](./MIDDLEWARE.md) - For intercepting tool calls
-- [MCP Prompts](./MCP_PROMPTS.md) - For working with prompts
-- [Bot API](./API.md) - For bot methods and properties
-
+The classes live in `agent/src/sparky/middleware/` (`base.py`, `dispatchers.py`, `registry.py`, `message_middlewares.py`). Tests are in `agent/tests/middleware/`.

@@ -1,6 +1,8 @@
-# Event Types (`event_types.py`)
+# Internal event types
 
-This module is the central hub for all event type definitions used within the Sparky system. Centralizing these event names prevents circular import issues and provides a clear overview of the types of messages that flow through the application's event bus.
+This page lists the internal event names used by the event bus in `agent/src/events/` (`BotEvents` and `TaskEvents`). They are not the WebSocket frames; for those see [WebSocket protocol](websocket.md).
+
+The module is the central hub for all event type definitions used within the Sparky system. Centralizing these event names prevents circular import issues and provides a clear overview of the types of messages that flow through the application's event bus.
 
 These events are used to communicate between components, such as the orchestrator, the token usage service and the `TaskQueue`, without creating direct dependencies between them.
 
@@ -19,7 +21,7 @@ This class contains events directly related to the bot's core operations and its
 *   `SUMMARIZED`: Defined, but not dispatched by the current code (summarization is done by `SummarizationMiddleware` inside the graph).
 *   `TOKEN_USAGE`: Actual token usage of a turn.
 
-There are no knowledge or memory events any more. Knowledge is compiled in the background by the `CompileGraph` command (see [two_tier_memory.md](../architecture/two_tier_memory.md)), which is a command-bus message, not an event.
+There are no knowledge or memory events any more. Knowledge is compiled in the background by the `CompileGraph` command (see [How Sparky remembers](../concepts/memory.md)), which is a command-bus message, not an event.
 
 ## `TaskEvents`
 

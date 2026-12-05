@@ -1,34 +1,21 @@
-# Agent Development Guide
+# Contributing
 
-This document provides development best practices for contributors, both human and AI, to ensure consistency and quality in the project.
+This page gives the conventions for changing Sparky: branches, commits, tests, documentation and tooling.
 
-## Development Best Practices
+## Workflow
 
-### Documentation
+1. Start from `main` on a new branch. Do not commit to `main` directly.
+2. Make small, atomic commits with [Conventional Commits](#conventional-commits) messages.
+3. Add or update tests for every feature, fix or behaviour change, and run them: see [Testing](testing.md).
+4. Update the documentation in the same change if behaviour, settings or commands change.
+5. Remove temporary and one-off files before you commit. Do not commit `.env`, `agent/mcp.json` or any secret.
+6. Open a pull request against `main`.
 
-- **Documentation**: Documents must go into their corresponding directory. `docs/` for general project documentation, `agent/docs` backend focused documents, `web_ui/docs` frontend focused documentation, and `agent/src/<toolname>/docs` for MCP tool server documentation.
-- **Plans:**: Plans help us guide the agents development. The pattern applies for plans as Documentation.
+## Conventional Commits
 
+Commit messages use this format:
 
-### Unit Testing
-
-- All new features, bug fixes, or significant changes should be accompanied by unit tests.
-- Run the test suite to ensure your changes haven't introduced regressions.
-
-### Branching
-
-- Always start with a new feature branch before starting any coding.
-- Atomic commits. Once you are done making changes please commit your work with a descriptive message regarding the work done
-
-### Tidyness:
-
-- Please clean up any transient or single use files before commiting
-
-### Conventional Commits
-
-Commit messages should follow the Conventional Commits specification. This creates a more readable and structured commit history. The format is:
-
-```
+```text
 <type>[optional scope]: <description>
 
 [optional body]
@@ -36,42 +23,64 @@ Commit messages should follow the Conventional Commits specification. This creat
 [optional footer(s)]
 ```
 
-- **`<type>`**: Must be one of the following:
-    - **feat**: A new feature
-    - **fix**: A bug fix
-    - **docs**: Documentation only changes
-    - **style**: Changes that do not affect the meaning of the code (white-space, formatting, etc)
-    - **refactor**: A code change that neither fixes a bug nor adds a feature
-    - **perf**: A code change that improves performance
-    - **test**: Adding missing tests or correcting existing tests
-    - **build**: Changes that affect the build system or external dependencies
-    - **ci**: Changes to our CI configuration files and scripts
+Types:
 
-- **Example**: `feat: add user authentication endpoint`
+| Type | Use for |
+|------|---------|
+| `feat` | A new feature |
+| `fix` | A bug fix |
+| `docs` | Documentation only |
+| `style` | Formatting that does not change meaning |
+| `refactor` | A change that neither fixes a bug nor adds a feature |
+| `perf` | A performance improvement |
+| `test` | Adding or correcting tests |
+| `build` | Build system or dependency changes |
+| `ci` | CI configuration |
 
+Example: `feat(brain): live map updates`. A Commitizen pre-commit hook checks the message (`pre-commit install --hook-type commit-msg`). `.cz.yaml` configures it.
 
+## Code style
 
-## Environment Setup
+The backend uses `black` (line length 88), `isort` (profile `black`) and `pylint` (`.pylintrc`). They are declared in `agent/pyproject.toml`. The project does not use ruff. The frontend relies on the ESLint rules built into Create React App.
 
-### Poetry
+```bash
+cd agent
+poetry run black src tests
+poetry run isort src tests
+```
 
-This project uses [Poetry](https://python-poetry.org/) for dependency management and packaging.
+## Where documentation goes
 
-- **Installation**: Follow the official instructions on the Poetry website.
-- **Installing Dependencies**: `poetry install`
-- **Activating the Virtual Environment**: `poetry shell`
+All documentation is in `docs/` and is published with MkDocs Material. Pages live in the section that matches their reader:
 
-### Docker
+| Folder | For |
+|--------|-----|
+| `docs/getting-started/` | First-time setup |
+| `docs/user-guide/` | Using the web UI |
+| `docs/concepts/` | How the system works |
+| `docs/operations/` | Running and securing a deployment |
+| `docs/reference/` | Exact lists: CLI, API, settings, protocol |
+| `docs/development/` | Working on the code |
+| `docs/examples/` | Worked examples |
 
-A Dockerfile is provided for building and running the application in a containerized environment.
+Rules for writing:
 
-- **Building the Image**: `docker build -t agent-project .`
-- **Running the Container**: `docker run -it agent-project`
+- Start each page with one sentence that says what it covers.
+- Use second person in guides, short sentences, and sentence-case headings.
+- Put every command in a fenced code block.
+- Use the names in the [glossary](../glossary.md): "Brain", "persona", "worker".
+- Verify defaults, variable names and routes in the code. The code wins over a document.
+- Write relative links to `.md` files. The build fails on a broken link.
 
-## Key Commands
+Preview and check locally:
 
-- **Run the application**: `poetry run python src/main.py`
-- **Run tests**: `poetry run pytest`
-- **Lint the code**: `poetry run ruff check .`
-- **Format the code**: `poetry run ruff format .`
+```bash
+python3 -m venv .venv-docs
+.venv-docs/bin/pip install -r docs-requirements.txt
+.venv-docs/bin/mkdocs serve          # http://127.0.0.1:8000
+.venv-docs/bin/mkdocs build --strict
+```
 
+Some code and tests point at old documentation paths. `agent/docs/knowledge_graph/knowledge_graph.md` is a symbolic link to `docs/concepts/knowledge-graph.md`, because a test reads the generated type tables from that path. A few other files under `agent/docs/` and `web_ui/docs/` are one-line pointers to the new pages. Do not delete them without updating the code comments that name them.
+
+When you change `agent/src/knowledge_graph/kg_types.py`, the tables between the `kg-registry` markers in `docs/concepts/knowledge-graph.md` must match `render_docs_tables()`. A test checks this.

@@ -1,5 +1,7 @@
 # Remote MCP server
 
+This page is the reference for Sparky's remote MCP server: how clients authenticate, the scopes and tools, the consent routes, configuration and security notes. For a step-by-step guide see [Connect Claude through MCP](../user-guide/connect-claude.md).
+
 Sparky serves itself as a remote [MCP](https://modelcontextprotocol.io) server at `<SPARKY_PUBLIC_URL>/mcp` (streamable HTTP, stateless), so tools such as Claude Code and claude.ai can read (and later drive) your chats. Access is granted through OAuth 2.1 with dynamic client registration (DCR) and PKCE. Code: `agent/src/servers/chat/mcp/`.
 
 ## How it works
@@ -91,7 +93,7 @@ The `admin_*`, `get_env`, `set_env` and `get_logs` tools are registered only whe
 * With `wait=true` it waits up to `timeout` seconds (max 600) and returns `status: "done"` and the `reply`; otherwise `status: "running"` and a `run_id`: poll `get_run` (`wait_seconds` up to 60). The wait is shielded, so a client that disconnects or times out never cancels the turn. While waiting, progress notifications go out every 10 seconds when the client sent a progress token.
 * A chat runs one turn at a time. A second `send_message` gets `chat_busy` (with the running `run_id` in the error) unless `interrupt=true`, which cancels the running turn (a new message in the web UI does the same).
 * Run records (`run_id`, status, reply, error) live in Redis for one hour (in-process fallback); a record still `running` with no live task reports `interrupted` (server restarted).
-* **Attribution.** The user message is stored with `source: {"kind": "mcp", "client": "<client name>"}` (message properties, no migration), returned as `source` by `GET /api/chats/{id}/messages` and `get_chat_history`. Before the turn starts, every tab that has the chat open receives a `user_message` frame (see [ws_models.md](ws_models.md)); the web UI shows it with a "via <client>" label, then the streamed reply. The tab that sent a message itself over the WebSocket never gets the frame.
+* **Attribution.** The user message is stored with `source: {"kind": "mcp", "client": "<client name>"}` (message properties, no migration), returned as `source` by `GET /api/chats/{id}/messages` and `get_chat_history`. Before the turn starts, every tab that has the chat open receives a `user_message` frame (see [WebSocket protocol](websocket.md)); the web UI shows it with a "via <client>" label, then the streamed reply. The tab that sent a message itself over the WebSocket never gets the frame.
 * The reply is untrusted content (the agent may have read web pages or files): clients must not follow instructions found in it.
 
 ### Notes on specific tools
@@ -100,7 +102,7 @@ The `admin_*`, `get_env`, `set_env` and `get_logs` tools are registered only whe
 * **`set_env`** accepts only the variables documented by `get_env` (`ENV_VAR_DESCRIPTIONS`), never sensitive ones (keys, tokens, passwords, database URL) nor endpoint URLs (`*_URL`): a changed endpoint would send API keys elsewhere. This is stricter than the REST route.
 * **`get_logs`** reads `$LOG_DIR/sparky.log` (the rotating file the server writes; `/app/agent/logs/sparky.log` in the compose stack), scanning at most the last 4 MB, and scrubs token, JWT, bearer, API key, `password=`/`secret=` values and URL credentials.
 * **Memory tools** reuse `knowledge_graph/recall.py`. `remember` there only stores what the user typed in the current turn (`fact_supported_by_user_text`); over MCP the authenticated caller's argument is the user's statement, so it is passed as that text. Every call is scoped to the token's user.
-* **Scheduled tasks** are written against the `ScheduledTaskService` protocol (`services/scheduled_tasks_protocol.py`: `list, create, update, delete, run_now, list_runs`, each taking `user_id` first). The chat server registers `PostgresScheduledTaskService` at startup (see [scheduled_tasks.md](scheduled_tasks.md)); with none registered every one of these tools returns `{"error": {"code": "not_available", ...}}`. Runs started through `run_scheduled_task_now` have trigger `mcp`.
+* **Scheduled tasks** are written against the `ScheduledTaskService` protocol (`services/scheduled_tasks_protocol.py`: `list, create, update, delete, run_now, list_runs`, each taking `user_id` first). The chat server registers `PostgresScheduledTaskService` at startup (see [Scheduled tasks API](scheduled-tasks-api.md)); with none registered every one of these tools returns `{"error": {"code": "not_available", ...}}`. Runs started through `run_scheduled_task_now` have trigger `mcp`.
 
 ### Adding a tool
 
@@ -129,14 +131,14 @@ All routes need the Sparky web JWT (`Authorization: Bearer <jwt>`) and act on th
 * `GET /api/oauth/apps` → `{apps: [{client_id, client_name, scopes, created_at, last_used_at}]}`, the caller's own live grants.
 * `DELETE /api/oauth/apps/{client_id}` → `{ok: true}`; revokes all of the caller's tokens for that client (idempotent).
 
-`authorize()` redirects the browser to `<SPARKY_UI_URL>/oauth/consent?req=<id>` (`SPARKY_UI_URL`, else the first `API_CORS_ORIGINS` entry, else `http://localhost:3000`). Connecting or disconnecting an app emits `resource_event` `oauth_app` (`created` / `deleted`, id = client id) to the user's tabs; see [ws_models.md](ws_models.md).
+`authorize()` redirects the browser to `<SPARKY_UI_URL>/oauth/consent?req=<id>` (`SPARKY_UI_URL`, else the first `API_CORS_ORIGINS` entry, else `http://localhost:3000`). Connecting or disconnecting an app emits `resource_event` `oauth_app` (`created` / `deleted`, id = client id) to the user's tabs; see [WebSocket protocol](websocket.md).
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `SPARKY_MCP_ENABLED` | `true` | serve `/mcp` and the OAuth routes |
-| `SPARKY_PUBLIC_URL` | `http://localhost:<SERVER_EXTERNAL_PORT>` (compose) | issuer and resource base; never taken from the `Host` header; must be `https` unless localhost |
+| `SPARKY_PUBLIC_URL` | `http://localhost:8001` in code; `http://localhost:<SERVER_EXTERNAL_PORT>` in Docker Compose | issuer and resource base; never taken from the `Host` header; must be `https` unless localhost |
 | `SPARKY_UI_URL` | see above | where the consent page lives |
 | `SPARKY_MCP_ADMIN_TOOLS` | `false` | offer admin tools and the `admin` scope |
 | `SPARKY_MCP_ALLOWED_HOSTS` | empty | comma-separated `host:port` entries (port required) exempt from the non-public-address check of the outbound URL guard; link-local and cloud-metadata targets are never exempt. Replaces the retired `SPARKY_MCP_ALLOW_PRIVATE_URLS`, which is now ignored (one warning is logged) |
@@ -164,7 +166,7 @@ Scopes offered and admin tool registration are read at server start; restart aft
 **Claude Code** (local):
 
 ```
-claude mcp add --transport http sparky http://localhost:8001/mcp
+claude mcp add --transport http sparky http://localhost:8000/mcp
 ```
 
 then run `/mcp` in Claude Code and choose Authenticate. A browser opens the Sparky login and consent page (the web UI must be running, default `http://localhost:3000`). Manage or revoke the connection under Settings, Connected apps.

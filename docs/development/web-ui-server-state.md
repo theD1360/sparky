@@ -1,4 +1,6 @@
-# Server state
+# Web UI server state
+
+This page explains which web UI state lives in the TanStack Query cache and which stays local, with the files and rules that govern it.
 
 Stored server resources are loaded and cached with TanStack Query (`@tanstack/react-query` v5). The live turn is
 not: it stays local state in `App.js`.

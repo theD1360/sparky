@@ -1,6 +1,8 @@
 # Token budget and summarization
 
-Two environment variables control how much of the model's context window is used. Conversation history itself is stored in LangGraph checkpoints (see [two_tier_memory.md](../architecture/two_tier_memory.md)).
+This page explains how Sparky keeps long chats inside the model's context window: the two settings that control it, how the window size is found, and when history is summarized.
+
+Two environment variables control how much of the model's context window is used. Conversation history itself is stored in LangGraph checkpoints (see [How Sparky remembers](memory.md)).
 
 ## `SPARKY_TOKEN_BUDGET_PERCENT`
 
@@ -14,7 +16,7 @@ Fraction of the model's context window at which LangChain's `SummarizationMiddle
 
 The summary model is `SPARKY_SUMMARY_MODEL` if set; otherwise a Gemini `pro` model summarizes with the matching `flash` model and any other model summarizes itself.
 
-A turn that compacts history also triggers a background knowledge-graph compile (see the architecture document).
+A turn that compacts history also triggers a background knowledge-graph compile (see [How Sparky remembers](memory.md#triggers)).
 
 ## Context window
 

@@ -1,176 +1,63 @@
-# Code Organization
+# Code map
 
-This document outlines the current organization of the Sparky codebase after the restructuring to improve modularity and separation of concerns.
+This page maps the repository: where each part of Sparky lives and what to read first for common changes.
 
-## Directory Structure
-
-### Core Application (`src/sparky/`)
-
-The core bot logic and foundational components:
-
-- `bot.py` - Main Bot class and orchestration
-- `knowledge.py` - Knowledge graph integration and memory management
-- `history.py` - Session history management
-- `initialization.py` - System initialization and setup
-- `task_queue.py` - Task queue management (stores tasks in knowledge graph)
-- `middleware/` - Message middleware (slash commands, resource fetching, file attachments)
-- `agent_runtime.py` - Deep Agents backend, permissions and call limits
-- `event_types.py` - Event type definitions
-- `async_util.py` - Async utility functions
-- `constants.py` - Application constants
-- `logging_config.py` - Logging configuration
-- `tool_registry.py` - Tool registration and discovery
-
-### Servers (`src/servers/`)
-
-Server implementations for different interaction modes:
-
-#### Chat Server (`src/servers/chat/`)
-- `chat_server.py` - FastAPI WebSocket server for interactive chat
-- `__init__.py` - Exports `ChatServer` (app), `ConnectionManager`
-
-#### Task Server (`src/servers/task/`)
-- `task_server.py` - Deprecated AgentLoop shim (prefer command-bus worker)
-- `__init__.py` - Exports `TaskServer` (AgentLoop)
-- Worker: `commands/worker.py` — Redis command-bus consumer for `RunAgentTask`
-
-### Client (`src/client/`)
-
-Client implementations for connecting to servers:
-
-- `textual_client.py` - Rich terminal UI client using Textual framework
-- `__init__.py` - Exports `ChatApp`, `run_textual_client`
-
-### Models (`src/models/`)
-
-Centralized Pydantic models for data validation:
-
-- `websocket.py` - WebSocket message models (WSMessage, payloads)
-- `enums.py` - Shared enumerations (MessageType, ResponseStatus)
-- `mcp.py` - MCP (Model Context Protocol) models
-- `__init__.py` - Exports all models for easy importing
-
-### CLI (`src/cli/`)
-
-Command-line interface for managing the system:
-
-- `server.py` - Server management commands (start, stop, restart)
-- `client.py` - Client commands (start client)
-- `agent.py` - Agent/task management commands
-- `db.py` - Database management commands
-- `generate.py` - Code generation utilities
-- `utils.py` - CLI utility functions
-- `common.py` - Common CLI functionality
-- `models.py` - CLI-specific models
-
-### Tools (`src/tools/`)
-
-MCP tool servers written for Sparky:
-
-- `knowledge/` - Tasks and workflows
-
-Everything else comes from standard sources: third-party MCP servers listed in
-`mcp.json` (`git`, `fetch`, `time`, `duckduckgo`), the in-process memory tools
-(`knowledge_graph/recall.py`) and the Deep Agents built-ins (file tools,
-`execute`, `task`).
-
-### Utilities (`src/utils/`)
-
-Shared utility modules:
-
-#### Event System (`src/utils/events/`)
-- Event bus and event handling utilities
-
-### Database (`src/database/`)
-
-Database models, migrations, and utilities:
-
-- `database.py` - Database connection and setup
-- `models.py` - SQLAlchemy models
-- `repository.py` - Data access layer
-- `embeddings.py` - Vector embedding utilities
-- `migrations/` - Alembic database migrations
-- `opencypher/` - OpenCypher query support
-
-### MCP Integration (`src/badmcp/`)
-
-Model Context Protocol integration layer:
-
-- `tool_chain.py` - Tool chain orchestration
-- `control.py` - Tool server control
-- `server.py` - MCP server implementation
-- `tool_client.py` - MCP tool client
-- `config.py` - MCP configuration
-- `validate_config.py` - Configuration validation
-- `interfaces/` - MCP interface definitions
-- `transform/` - Data transformation utilities
-
-## Key Organizational Principles
-
-1. **Separation of Concerns**: Clear boundaries between core logic, servers, clients, and utilities
-2. **Modularity**: Each package has a focused responsibility
-3. **Centralized Models**: All Pydantic models in `src/models/` for consistency
-4. **Server Isolation**: Different server types (chat, task) are independently deployable
-5. **Reusable Utilities**: Common functionality extracted to `src/utils/`
-6. **Tool Server Pattern**: All tools follow MCP server pattern for consistency
-
-## Import Patterns
-
-### Recommended Imports
-
-```python
-# Models - use centralized models package
-from models import WSMessage, MessageType, ChatMessagePayload
-
-# Client components
-from client import ChatApp, run_textual_client
-
-# Server components
-from servers.chat import ChatServer, ConnectionManager
-from servers.task import TaskServer, AgentLoop, run_agent_loop
-
-# Core bot functionality
-from sparky.bot import Bot
-from sparky.knowledge import Knowledge
-from sparky.task_queue import create_task_queue
+```text
+sparky/
+├── agent/                 Python backend (package root is agent/src)
+│   ├── src/               Source (importable with PYTHONPATH=agent/src)
+│   ├── tests/             pytest suite
+│   ├── prompts/           LLM prompt files (identity, research, compiler prompts)
+│   ├── scripts/           init-sparky-db.sql and one-off maintenance scripts
+│   ├── mcp.example.json   Template for agent/mcp.json
+│   └── pyproject.toml     Dependencies and tool settings (Poetry)
+├── web_ui/                React app (Create React App)
+├── docs/                  This documentation (MkDocs)
+├── docker-compose.yml     Development stack
+├── Dockerfile             Backend image
+├── Makefile               build-ui, deploy-ui, clean
+└── .env.example           Environment template
 ```
 
-### Backward Compatibility
+## Backend, `agent/src`
 
-For backward compatibility, the server `__init__.py` files provide aliases:
-- `TaskServer` → `AgentLoop`
-- `ChatServer` → `app` (FastAPI instance)
+| Folder | What is in it |
+|--------|---------------|
+| `servers/chat/` | The FastAPI app. `chat_server.py` holds the app, the WebSocket endpoint, file upload, and the `ConnectionManager`. `turns.py` is the `TurnRunner` (detached turns, stop, approvals). `routes/` has one module per area (auth, chats, user, admin, user_management, brain, self_model, scheduled_tasks, oauth_apps, models, prompts, resources, health). `mcp/` is the remote MCP server and OAuth. |
+| `sparky/` | The agent. `agent_orchestrator.py` (a turn), `providers/langchain_provider.py` (the Deep Agents graph), `agent_runtime.py` (backend, permissions, approvals, call limits), `context_assembler.py`, `checkpointing.py`, `chat_models.py`, `langchain_toolchain.py` and `mcp_toolkit.py` (MCP tools), `middleware/` (message middleware), `task_queue.py`, `turn_notes.py`. |
+| `knowledge_graph/` | The memory system: `compiler.py`, `store.py`, `schema.py`, `kg_types.py` (the type registry), `recall.py` (the agent's memory tools), `self_model.py`, `relevance.py`, `brain.py`, `retention.py`, `backfill.py`, `maintenance.py`. |
+| `commands/` | The command bus and the worker: `worker.py`, `commands.py`, `handlers/`, `idle_compile.py`, `scheduled_sweep.py`, `reconcile.py`, `enqueue.py`. |
+| `services/` | Business logic: auth, users, chats, files, messages, model catalog, scheduling (`schedule_math.py`, `scheduled_task_service.py`, `schedule_tools.py`), `url_guard.py`, `user_mcp.py`. |
+| `database/` | SQLAlchemy models (`models.py`, `kg_models.py`, `auth_models.py`, `oauth_models.py`), `repository.py`, `embeddings.py`, and `migrations/versions/` (Alembic). |
+| `models/` | Pydantic models for the WebSocket (`websocket.py`, `enums.py`). |
+| `events/` | The internal event bus and resource events. |
+| `middleware/` | `auth_middleware.py`: JWT dependencies and `require_admin`. |
+| `cli/` | The `sparky` command (Typer). |
+| `client/` | The terminal client. |
+| `tools/knowledge/` | The `knowledge` MCP server (workflows and prompts). |
+| `badmcp/` | MCP configuration loading (`config.py`, `mcp_json.py`). The name is historical. |
+| `utils/` | Small helpers. |
 
-## Migration Notes
+The type registry in `knowledge_graph/kg_types.py` is the one place that defines node types and relations. A test keeps the tables in [The knowledge graph](../concepts/knowledge-graph.md) in sync with it.
 
-### Previous Structure → New Structure
+## Where to start
 
-- `src/sparky/chat_server.py` → `src/servers/chat/chat_server.py`
-- `src/sparky/task_server.py` → `src/servers/task/task_server.py`
-- `src/sparky/textual_client.py` → `src/client/textual_client.py`
-- `src/sparky/ws_models.py` → `src/models/websocket.py`
-- `src/tools/mcp_response.py` → `src/models/mcp.py`
+| To change | Start in |
+|-----------|----------|
+| What the agent is told | `agent/prompts/identity_prompt.md`, `context_assembler.py` |
+| What needs approval or is blocked | `sparky/agent_runtime.py` (`SENSITIVE_WRITE_PATHS`, `build_permissions`) |
+| How a chat turn runs | `sparky/agent_orchestrator.py`, `servers/chat/turns.py` |
+| What Sparky learns | `knowledge_graph/compiler.py`, the extraction prompt, `kg_types.py` |
+| An API route | `servers/chat/routes/<area>.py`, then register it in `chat_server.py` |
+| A remote MCP tool | `servers/chat/mcp/tools_<area>.py`, see [Remote MCP server](../reference/mcp-server.md#adding-a-tool) |
+| A CLI command | `cli/<group>.py`, register in `cli/__init__.py` |
+| The database schema | a new file in `database/migrations/versions/` (`sparky db create`) |
+| A background job | `commands/` |
 
-### Breaking Changes
+## Frontend
 
-If you have code that imports from the old locations, update your imports:
+See [Web UI architecture](web-ui-architecture.md).
 
-```python
-# OLD (deprecated)
-from sparky.textual_client import run_textual_client
-from sparky.ws_models import WSMessage
+## Naming leftovers
 
-# NEW (recommended)
-from client import run_textual_client
-from models import WSMessage
-```
-
-## Future Improvements
-
-Areas for potential future refinement:
-
-1. Consider moving `task_queue.py` to `src/servers/task/` for better cohesion
-2. Evaluate if some `sparky/` modules could be further organized into subpackages
-3. Create a unified testing structure that mirrors the source organization
-4. Document API contracts between layers more explicitly
-
+The project used to be called BadRobot. You will still see `badmcp`, `tests/badrobot`, the `metamcp_*` default database names and `badrobot_ui_node_modules` in comments. They are harmless historical names.

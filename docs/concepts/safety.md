@@ -1,8 +1,8 @@
-# Agent runtime: backend, permissions and call limits
+# Safety: approvals, permissions and call limits
 
-`src/sparky/agent_runtime.py` configures three standard Deep Agents / LangChain
-facilities. `LangChainProvider.initialize_model` passes the result to
-`create_deep_agent`.
+This page is the reference for what the agent may do on its own, what needs your approval, what is blocked outright, and what is not covered. For the user view see [Approvals](../user-guide/approvals.md). For what is stock Deep Agents and what is custom, see [Deep Agents](deep-agents.md).
+
+`agent/src/sparky/agent_runtime.py` configures three standard Deep Agents and LangChain facilities: the backend, the permission rules and the call limits. `LangChainProvider.initialize_model` passes the result to `create_deep_agent`.
 
 ## Backend (`SPARKY_AGENT_BACKEND`)
 
@@ -102,7 +102,7 @@ the live tool names. Sub-agents inherit it (no spec sets its own `interrupt_on`)
 the same auto-reject as `execute`. Nothing waits: the orchestrator (or the MCP turn) rejects
 each request with `NO_APPROVER_MESSAGE` and the agent carries on, so a scheduled run cannot
 commit or touch the sensitive files. (`execute` itself is not offered to unattended runs at
-all; the file tools cannot be removed, so the new gates reject there too.)
+all; the file tools cannot be removed, so the gates reject there too.)
 
 Honest limit: these gates cover the un-gated tool paths, not the shell. An approved `execute`
 command can still do anything git or the file tools can, including editing the safety code.
@@ -181,18 +181,20 @@ Plainly:
   anything that user can, including `.env`, `.git` and the safety code itself. Approve only
   what you have read in full (the card shows hidden characters as escapes and lists other
   arguments such as `timeout`).
-* Other file writes are **not** approval-gated. `write_file` / `edit_file` / `delete` of
-  paths outside `SENSITIVE_WRITE_PATHS` act freely inside the workspace except for the deny
-  rules above, which also cover the agent's own
-  safety code and build/deploy definitions (`agent_runtime.py`, `servers/chat/turns.py`,
-  `servers/chat/mcp/**`, `Dockerfile*`, `docker-compose*.yml`, `.github/**`, `pyproject.toml`,
-  `web_ui/package.json` and lockfiles).
+* `write_file` and `edit_file` of paths outside `SENSITIVE_WRITE_PATHS` are **not**
+  approval-gated. They act freely inside the workspace, except where a deny rule above
+  applies. The agent's own safety code and the build and deploy definitions are in the
+  sensitive set (`agent_runtime.py`, `servers/chat/turns.py`, `servers/chat/mcp/**`,
+  `Dockerfile*`, `docker-compose*.yml`, `.github/**`, `pyproject.toml`,
+  `web_ui/package.json` and lockfiles), so writing them asks. `delete` is different: a
+  Deep Agents bulk-scope tool that asks for any delete not covered by a deny rule, according
+  to the comment in `build_approval_gates`. A test pins that a delete of a sensitive path asks
+  and a delete of a denied path does not; the behaviour for other paths was not run for this page.
 * Other MCP tools (fetch, time, knowledge, user-added servers) are not approval-gated; only
   tools named `git_*` are.
 * An approved `execute` command is not limited by any of this (see above).
-* Open gaps: `git_show <rev>:<path>` can read any tracked file regardless of the file-read
-  denies (pre-existing; `git_show` is in the read-only allow-set). `delete` now asks for every
-  non-denied path (a Deep Agents bulk-scope tool under wildcard rules), not only sensitive ones.
+* Open gap: `git_show <rev>:<path>` can read any tracked file regardless of the file-read
+  denies. `git_show` is in the read-only allow-set.
 
 ## Sub-agents
 
