@@ -205,6 +205,18 @@ async def list_mcp_servers(
     return await list_mcp_servers_impl()
 
 
+async def _check_admin_url(definition: Dict[str, Any]) -> None:
+    """400 when a url-based server points at an internal address (stdio is unaffected)."""
+    if definition.get("command") or not definition.get("url"):
+        return
+    from services.url_guard import avalidate_outbound_url
+
+    try:
+        await avalidate_outbound_url(definition["url"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
 async def create_mcp_server_impl(definition_in: Dict[str, Any]) -> Dict[str, Any]:
     """Add a system MCP server to mcp.json (``definition_in`` includes ``name``)."""
     from badmcp.config import MCPConfig
@@ -226,6 +238,7 @@ async def create_mcp_server_impl(definition_in: Dict[str, Any]) -> Dict[str, Any
             status_code=400, detail="Server requires either command (stdio) or url"
         )
 
+    await _check_admin_url(definition)
     saved = config.upsert_server(name, definition)
     reloaded = await _reload_and_announce("mcp-create", "created", name)
     return {
@@ -259,6 +272,7 @@ async def update_mcp_server_impl(
     if server_name not in existing:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
+    await _check_admin_url(definition)
     saved = config.upsert_server(server_name, definition)
     reloaded = await _reload_and_announce("mcp-update", "updated", server_name)
     return {

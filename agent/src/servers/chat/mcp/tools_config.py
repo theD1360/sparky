@@ -6,14 +6,10 @@ same functions as the REST routes (``routes/user.py``), so the same resource eve
 
 from __future__ import annotations
 
-import asyncio
-import ipaddress
 import logging
-import os
-import socket
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
 
+from services.url_guard import avalidate_outbound_url
 from services.user_mcp import mask_definition
 
 from .tooling import ToolError, call_route_logic, mcp_tool, principal
@@ -24,62 +20,16 @@ logger = logging.getLogger(__name__)
 GENERIC_RELOAD_ERROR = "could not connect to the server"
 
 
-def _allow_private_urls() -> bool:
-    return (os.getenv("SPARKY_MCP_ALLOW_PRIVATE_URLS") or "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
-def _blocked_address(ip: "ipaddress._BaseAddress") -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return (
-        ip.is_loopback
-        or ip.is_private
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_unspecified
-        or ip.is_reserved
-        or not ip.is_global
-    )
-
-
 async def validate_remote_url(url: str) -> None:
     """Refuse URLs an MCP caller could use to reach internal services (SSRF).
 
-    Only http(s); the host is resolved and every address must be public, unless
-    ``SPARKY_MCP_ALLOW_PRIVATE_URLS=true``. Resolution happens again when the server is
-    contacted, so this is a guard against mistakes and simple abuse, not a hard boundary.
+    Thin wrapper over the shared guard (``services.url_guard``), which the REST routes and
+    the connect step use too.
     """
     try:
-        parsed = urlparse(url or "")
-        host = parsed.hostname
-        port = parsed.port
-    except ValueError:
-        raise ToolError("invalid_argument", "The url is not valid") from None
-    if parsed.scheme not in ("http", "https") or not host:
-        raise ToolError("invalid_argument", "The url must be an http or https URL")
-    if _allow_private_urls():
-        return
-    try:
-        infos = await asyncio.get_running_loop().getaddrinfo(
-            host, port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM
-        )
-    except OSError:
-        raise ToolError("invalid_argument", "The url's host could not be resolved") from None
-    for info in infos:
-        try:
-            ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        except ValueError:
-            raise ToolError("invalid_argument", "The url's host could not be resolved") from None
-        if _blocked_address(ip):
-            raise ToolError(
-                "invalid_argument",
-                "The url points to a private or internal address, which is not allowed",
-            )
+        await avalidate_outbound_url(url)
+    except ValueError as e:
+        raise ToolError("invalid_argument", str(e)) from None
 
 
 def _server_row(entry: Dict[str, Any], *, system: bool) -> Dict[str, Any]:

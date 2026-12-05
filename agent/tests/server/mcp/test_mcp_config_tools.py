@@ -465,7 +465,7 @@ async def test_ssrf_guard_rejects_internal_and_non_http_urls(url, monkeypatch):
     assert exc.value.code == "invalid_argument"
 
 
-async def test_ssrf_guard_rejects_names_that_resolve_privately_and_honours_the_opt_in(monkeypatch):
+async def test_ssrf_guard_rejects_names_that_resolve_privately_and_ignores_the_retired_flag(monkeypatch):
     import socket
 
     from servers.chat.mcp.tooling import ToolError
@@ -481,8 +481,9 @@ async def test_ssrf_guard_rejects_names_that_resolve_privately_and_honours_the_o
     monkeypatch.delenv("SPARKY_MCP_ALLOW_PRIVATE_URLS", raising=False)
     with pytest.raises(ToolError):
         await validate_remote_url("https://rebind.example.test/mcp")
-    monkeypatch.setenv("SPARKY_MCP_ALLOW_PRIVATE_URLS", "true")
-    await validate_remote_url("http://127.0.0.1:9000/mcp")  # allowed by the opt-in
+    monkeypatch.setenv("SPARKY_MCP_ALLOW_PRIVATE_URLS", "true")  # retired: no effect
+    with pytest.raises(ToolError):
+        await validate_remote_url("http://127.0.0.1:9000/mcp")
 
 
 async def test_mcp_tools_refuse_internal_urls_and_hide_connection_errors(

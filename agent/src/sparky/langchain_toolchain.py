@@ -143,6 +143,13 @@ class LangChainToolchain:
         if not connections:
             raise ValueError("No usable MCP server connections configured")
 
+        # HTTP transports must not follow redirects to hosts the URL guard never saw.
+        from services.url_guard import no_redirect_httpx_client_factory
+
+        for conn in connections.values():
+            if conn.get("transport") in ("http", "streamable_http", "sse"):
+                conn["httpx_client_factory"] = no_redirect_httpx_client_factory
+
         MultiServerMCPClient = _import_mcp_client()
         client_kwargs: Dict[str, Any] = {}
         # When true, LangChain tool names are prefixed with the MCP server name

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from services.chat_history import list_user_chats
 from services.chat_service import ChatService
 from services.model_catalog import is_allowed_model, resolve_chat_model
+from services.url_guard import avalidate_outbound_url
 from services.user_mcp import (
     extras_list_to_map,
     list_system_servers_readonly,
@@ -484,6 +485,7 @@ async def create_user_mcp_server_impl(
         definition = normalize_remote_definition(
             {k: v for k, v in definition_in.items() if k != "name" and v is not None}
         )
+        definition["url"] = await avalidate_outbound_url(definition["url"])
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -525,6 +527,7 @@ async def update_user_mcp_server_impl(
             {k: v for k, v in definition_in.items() if k != "name" and v is not None},
             existing=servers[server_name],
         )
+        definition["url"] = await avalidate_outbound_url(definition["url"])
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 

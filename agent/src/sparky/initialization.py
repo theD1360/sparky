@@ -86,6 +86,24 @@ async def create_langchain_toolchain(
                     disabled=bool(cfg.get("disabled", False)),
                 )
 
+        # Re-check every url-based server right before connecting: covers entries stored
+        # before the guard existed and DNS changes after registration.
+        from services.url_guard import avalidate_outbound_url, safe_url_label
+
+        to_check = [(n, c) for n, c in servers.items() if c.url and not c.command]
+        results = await asyncio.gather(
+            *(avalidate_outbound_url(c.url) for _, c in to_check), return_exceptions=True
+        )
+        for (name, cfg), res in zip(to_check, results):
+            if isinstance(res, ValueError):
+                logger.warning(
+                    f"[{log_prefix}] Skipping MCP server '{name}' "
+                    f"({safe_url_label(cfg.url)}): {res}"
+                )
+                del servers[name]
+            elif isinstance(res, BaseException):
+                raise res
+
         if not servers:
             error_msg = "No MCP servers configured"
             logger.error(f"[{log_prefix}] {error_msg}")
