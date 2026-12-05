@@ -28,6 +28,12 @@ Environment variables (all optional):
     ``SPARKY_MAX_MODEL_CALLS``). Tool calls keep ``SPARKY_MAX_TOOL_CALLS``.
 ``SPARKY_SUBAGENT_MAX_TOOL_CALLS`` / ``SPARKY_SUBAGENT_MAX_MODEL_CALLS``
     Per-run limits of each sub-agent run (defaults 60 / 40).
+``SPARKY_APPROVE_SHELL``
+    ``true`` (default): interactive shell-mode turns pause for the user's approval before
+    every ``execute`` call (Deep Agents / LangChain human-in-the-loop). ``false`` runs
+    commands without asking.
+``SPARKY_APPROVAL_TTL_SECONDS``
+    How long a pending approval waits before it is rejected as expired (default 600).
 """
 
 import logging
@@ -42,6 +48,7 @@ from deepagents.backends import (
 )
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from langchain.agents.middleware import (
+    InterruptOnConfig,
     ModelCallLimitMiddleware,
     ToolCallLimitMiddleware,
 )
@@ -53,6 +60,13 @@ BACKEND_SHELL = "shell"
 BACKEND_FILESYSTEM = "filesystem"
 BACKEND_STATE = "state"
 BACKEND_MODES = (BACKEND_SHELL, BACKEND_FILESYSTEM, BACKEND_STATE)
+
+APPROVE_SHELL_ENV = "SPARKY_APPROVE_SHELL"
+APPROVAL_TTL_ENV = "SPARKY_APPROVAL_TTL_SECONDS"
+DEFAULT_APPROVAL_TTL_SECONDS = 600
+EXECUTE_TOOL = "execute"
+NO_APPROVER_MESSAGE = "No approver available: approve shell commands from the web UI"
+MAX_AUTO_REJECTS = 25
 
 DEFAULT_WORKSPACE = "/app"
 DEFAULT_EXECUTE_TIMEOUT = 120
@@ -105,6 +119,24 @@ def agent_backend_mode() -> str:
     return mode
 
 
+def effective_backend_mode(mode: Optional[str], unattended: bool = False) -> str:
+    """The backend an agent really gets: an unattended run never gets ``shell``.
+
+    Nobody can approve an ``execute`` call in an unattended run (a scheduled task), so
+    a ``shell`` request is replaced by ``filesystem`` (file tools, no ``execute``).
+    """
+    mode = mode or agent_backend_mode()
+    if unattended and mode == BACKEND_SHELL:
+        logger.warning(
+            "Unattended run asked for the %s backend (no one can approve commands); "
+            "using %s (no execute)",
+            BACKEND_SHELL,
+            BACKEND_FILESYSTEM,
+        )
+        return BACKEND_FILESYSTEM
+    return mode
+
+
 def build_backend(mode: Optional[str] = None) -> Optional[Any]:
     """Backend for ``create_deep_agent`` (``None`` = Deep Agents' state backend).
 
@@ -145,7 +177,8 @@ def build_permissions(mode: Optional[str] = None) -> Optional[List[FilesystemPer
 
     Paths are virtual: ``/`` is the workspace root. Rules cover ``write_file``,
     ``edit_file``, ``delete`` (write) and ``read_file``/``ls``/``glob``/``grep``
-    (read) of the matching files. They do NOT cover ``execute``.
+    (read) of the matching files. They do NOT cover ``execute``: an approved shell
+    command is unconfined.
     """
     mode = mode or agent_backend_mode()
     if mode == BACKEND_STATE:
@@ -166,6 +199,26 @@ def build_permissions(mode: Optional[str] = None) -> Optional[List[FilesystemPer
         # Version control internals.
         FilesystemPermission(
             operations=["write"], paths=["/**/.git", "/**/.git/**"], mode="deny"
+        ),
+        # The agent's own safety code and the build / deploy definitions: a file tool
+        # must not be able to turn the approval gate off or change what gets built.
+        FilesystemPermission(
+            operations=["write"],
+            paths=[
+                "/**/sparky/agent_runtime.py",
+                "/**/servers/chat/turns.py",
+                "/**/servers/chat/mcp/**",
+                "/**/Dockerfile*",
+                "/**/docker-compose*.yml",
+                "/**/.github/**",
+                "/**/pyproject.toml",
+                "/**/web_ui/package.json",
+                "/**/package-lock.json",
+                "/**/yarn.lock",
+                "/**/poetry.lock",
+                "/**/uv.lock",
+            ],
+            mode="deny",
         ),
         # Database schema and state.
         FilesystemPermission(
@@ -226,3 +279,42 @@ def read_only_subagent_middleware() -> List[Any]:
         FilesystemMiddleware(backend=StateBackend(), tools=["read_file"]),
         *build_call_limits(subagent=True),
     ]
+
+
+def approve_shell_enabled() -> bool:
+    """``SPARKY_APPROVE_SHELL`` (default true): ask before running shell commands."""
+    raw = (os.getenv(APPROVE_SHELL_ENV) or "true").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def approval_ttl_seconds() -> int:
+    """Seconds a pending approval stays valid (``SPARKY_APPROVAL_TTL_SECONDS``)."""
+    return max(1, _int_env(APPROVAL_TTL_ENV, DEFAULT_APPROVAL_TTL_SECONDS))
+
+
+def _execute_description(tool_call: Any, state: Any, runtime: Any) -> str:
+    """Text shown with the approval request: the complete command, never shortened."""
+    command = (tool_call.get("args") or {}).get("command")
+    return f"Run shell command:\n{command}" if command is not None else "Run a shell command"
+
+
+def build_interrupt_on(
+    mode: Optional[str] = None, unattended: bool = False
+) -> Optional[dict]:
+    """``interrupt_on`` for ``create_deep_agent``: pause before ``execute``.
+
+    Only interactive shell-mode agents are gated (an unattended run has nobody to ask
+    and no ``execute``; the other backend modes have no ``execute``). Declarative
+    sub-agents inherit the top-level setting, so their ``execute`` calls pause too.
+    The only decisions offered are approve and reject.
+    """
+    if unattended or not approve_shell_enabled():
+        return None
+    if (mode or agent_backend_mode()) != BACKEND_SHELL:
+        return None
+    return {
+        EXECUTE_TOOL: InterruptOnConfig(
+            allowed_decisions=["approve", "reject"],
+            description=_execute_description,
+        )
+    }

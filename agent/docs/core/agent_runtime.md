@@ -49,8 +49,88 @@ with an `execute`-capable backend when every rule path starts with a
 `CompositeBackend` route; `build_backend` therefore adds a catch-all `/` route. That
 is what makes the rules enforceable, it does not add protection for `execute`.
 Use `SPARKY_AGENT_BACKEND=filesystem` when the agent must not run commands. Real
-isolation of `execute` would need a sandbox backend or human-in-the-loop approval
-(`interrupt_on`).
+isolation of `execute` would need a sandbox backend; until then every `execute`
+call waits for the user's approval (see "Shell approval" below).
+
+## Shell approval (human in the loop)
+
+`execute` is gated with stock Deep Agents / LangChain human-in-the-loop:
+`build_interrupt_on(mode, unattended)` returns `{"execute": InterruptOnConfig(
+allowed_decisions=["approve", "reject"], description=<shows the full command>)}` and
+`create_deep_agent(interrupt_on=...)` receives it for interactive shell-mode agents.
+Declarative sub-agents (including `general-purpose`) inherit it, so their `execute`
+calls pause too. File tools are not gated (they have the path permissions).
+Unattended runs (scheduled tasks) never get `execute`: an unattended agent whose backend
+resolves to `shell` (the environment default, or `SPARKY_SCHED_BACKEND=shell`) is coerced to
+`filesystem` with a logged warning, by the scheduler and again by the provider
+(`effective_backend_mode`). They have no gate because they have no `execute`.
+
+Flow: the graph returns `__interrupt__` instead of a reply. The provider keeps the
+checkpoint (no rollback) and `TurnResponse.interrupt` carries the actions. The
+`TurnRunner` stores a pending-approval record (run id, actions with the full command,
+`approval_id`, `anchor`, `created_at`, `expires_at`; Redis `sparky:approval:<user>:<chat>`, so it survives a
+restart), sets the run status to `awaiting_approval` and sends an `approval_request`
+frame to the chat's tabs. The user answers with `approval_decision` (one `approve` or
+`reject` per action, decided together); the same run resumes with
+`Command(resume={"decisions": [...]})` and ends normally. An `approval_resolved` frame
+closes the card in every tab.
+
+* Ownership: the pending record is keyed by `(user, chat)`; a decision must come from that
+  user and name the waiting `run_id` **and** `approval_id`, else it is refused with an
+  `error` frame. Each pause has its own `approval_id` (a resumed run keeps its `run_id`, so
+  a run that runs two commands shows two requests, one after the other).
+* Claiming is atomic: load, validation and removal of the record run under a per
+  `(user, chat)` asyncio lock and delete with Redis `GETDEL`, so two tabs (or two server
+  processes) approving at once resume the turn exactly once. The resumed turn is registered
+  on the connection manager before anything else is awaited. If the resume fails before it
+  reaches the agent, the request is put back and shown again; a failed request frame leaves
+  the request pending (replayed when a tab opens the chat); an error after a pause closes
+  the pause with a rejection.
+* `get_run` reconciles `awaiting_approval` with the pending record: no record is reported
+  `cancelled`, an overdue one `expired`.
+* A new user message while a request is pending rejects it ("user sent a new message"):
+  every tool call of the paused AI message gets a failed tool result, no model call is
+  made, and the new message proceeds. The provider does the same by itself when it finds a
+  thread still paused, so a lost record can never leave a dangling tool call.
+* Expiry (`SPARKY_APPROVAL_TTL_SECONDS`, default 600): an overdue request is rejected
+  lazily (decision, new message, reconnect/replay) and by the 5 minute server sweep.
+* Reconnect, reload or switching to the chat replays the pending `approval_request`.
+* A resume that fails or is cancelled leaves a valid thread. While nothing approved has run,
+  the turn is rolled back to its `anchor` (the thread's message count when the turn started,
+  kept in the pending record so it survives a restart). Once an approved command has run, its
+  messages are kept and the turn is closed with an AI message saying the run failed or was
+  cancelled after the command ran, so history never hides what the command did.
+* Closing a pause is serialized per thread, re-reads the checkpoint under the lock and writes
+  its tool results with ids derived from the `tool_call_id`, so the expiry sweep and a new
+  message cannot both add a result.
+* No approver: callers that cannot show a request (agent tasks, scheduled runs, the terminal
+  chat in `agent_orchestrator.main`) are auto-rejected inside the orchestrator
+  (`interactive_approvals` is False; only the chat server sets it). The agent sees "No
+  approver available" as the command's result and carries on, so no thread is left paused.
+  The terminal CLI does not prompt on stdin: it rejects (the simpler, safer choice).
+* Turns started through the MCP `send_message` tool never ask the web UI.
+  Each request is auto-rejected with "No approver available: approve shell commands from
+  the web UI", the agent continues its turn with that tool result, and `get_run` /
+  `send_message` list it under `approvals`. An MCP client can never approve.
+* Audit: one structured log line per request and decision on logger `sparky.approvals`
+  (user, chat, run, decision, who decided, command SHA-256 prefix, first 200 characters).
+
+`SPARKY_APPROVE_SHELL=false` removes the gate (commands run immediately, as before).
+
+### Residual risk
+
+The gate covers `execute` only. Plainly:
+
+* An approved command is unconfined: it runs as the server's user and can read or change
+  anything that user can, including `.env`, `.git` and the safety code itself. Approve only
+  what you have read in full (the card shows hidden characters as escapes and lists other
+  arguments such as `timeout`).
+* File writes are **not** approval-gated. `write_file` / `edit_file` / `delete` act freely
+  inside the workspace except for the deny rules above, which now also cover the agent's own
+  safety code and build/deploy definitions (`agent_runtime.py`, `servers/chat/turns.py`,
+  `servers/chat/mcp/**`, `Dockerfile*`, `docker-compose*.yml`, `.github/**`, `pyproject.toml`,
+  `web_ui/package.json` and lockfiles). Gating file writes is the owner's decision.
+* The git MCP server (and any other MCP tool) is not approval-gated either.
 
 ## Sub-agents
 
@@ -59,7 +139,8 @@ isolation of `execute` would need a sandbox backend or human-in-the-loop approva
   that only exposes `read_file` (to page evicted tool results). No `execute`, no
   writes, no workspace.
 * `general-purpose`: same tools as the main agent without the memory tools, so it
-  can use the backend (including `execute`) like the main agent.
+  can use the backend (including `execute`) like the main agent. Its `execute` calls
+  need approval like the main agent's.
 
 ## Call limits
 

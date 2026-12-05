@@ -128,6 +128,16 @@ class AgentOrchestrator:
         self._autonomous = False  # worker run: no persona read or learned
         self._loaded_tools: Optional[list] = None  # last tools the agent was built with
         self._chat_started = False
+        # Set while the turn waits for the user's approval (``{"actions": [...]}``).
+        self.pending_interrupt: Optional[Dict[str, Any]] = None
+        # True only for bots whose caller can show an approval request (the chat
+        # server). Every other caller (agent tasks, scheduled runs, the terminal CLI)
+        # has no approver: a pause is rejected automatically and the agent carries on.
+        self.interactive_approvals: bool = False
+        self._turn_system_context: Optional[str] = None
+        self._turn_text: str = ""  # what the user typed in the paused/running turn
+        self._turn_query: str = ""
+        self._turn_extra_context: Optional[str] = None
         self._history_checked = False  # legacy-history seeding decided for this thread
         self._tools_loaded = False
         self.context_assembler = context_assembler or ContextAssembler()
@@ -1041,34 +1051,42 @@ class AgentOrchestrator:
             thread_id=self._thread_id,
         )
 
-        # The memory tools read the asking user from this ContextVar (set for the
-        # duration of the turn only; None for autonomous runs: domain-only search).
+        self.pending_interrupt = None
+        self._turn_system_context = system_context
+        self._turn_text = research_question if research_question is not None else message
+        self._turn_query = context_query
+        self._turn_extra_context = extra_system_context
+        return await self._run_provider_turn(
+            mode,
+            lambda: self.provider.send_message(
+                processed_message,
+                events=self.events,
+                executed_tool_calls=executed_tool_calls,
+                thread_id=self._thread_id,
+                system_context=system_context,
+                **({"seed_messages": seed_messages} if seed_messages else {}),
+            ),
+        )
+
+    async def _run_provider_turn(self, mode: str, call: Any) -> str:
+        """Run ``call`` (a provider turn or resume) with the turn's ContextVars set, then
+        finish the turn: events, token usage and the background compile."""
         from knowledge_graph.recall import (
             CURRENT_THREAD_ID,
             CURRENT_USER_ID,
             CURRENT_USER_TEXT,
         )
 
+        # The memory tools read the asking user from this ContextVar (set for the
+        # duration of the turn only; None for autonomous runs: domain-only search).
         user_token = CURRENT_USER_ID.set(self._context_user_id())
         # What the user typed this turn (never attachments or tool output): the
         # `remember` tool only stores what this text supports.
         thread_token = CURRENT_THREAD_ID.set(self._thread_id)
-        text_token = CURRENT_USER_TEXT.set(
-            research_question if research_question is not None else message
-        )
+        text_token = CURRENT_USER_TEXT.set(self._turn_text)
         try:
-            kwargs: Dict[str, Any] = {}
-            if seed_messages:
-                kwargs["seed_messages"] = seed_messages
-            # Pass events and executed_tool_calls to provider for callback setup
-            response = await self.provider.send_message(
-                processed_message,
-                events=self.events,
-                executed_tool_calls=executed_tool_calls,
-                thread_id=self._thread_id,
-                system_context=system_context,
-                **kwargs,
-            )
+            response = await call()
+            response = await self._reject_pauses(response)
         except Exception as e:
             # The provider rolled the thread back, so the failed turn left nothing
             # behind. No retry (it would add a message the user never wrote), no
@@ -1088,6 +1106,16 @@ class AgentOrchestrator:
         # Tool/thought rows are written in the background; wait (bounded) for them
         # so they precede the answer in the history and survive a page refresh.
         await self._drain_writer()
+
+        interrupt = getattr(response, "interrupt", None)
+        if interrupt:
+            # Paused for the user's approval: the turn is not over (no reply to store,
+            # nothing to compile). ``resume_approval`` / ``abandon_approval`` end it.
+            token_usage = self.token_service.extract_actual_usage(response)
+            if token_usage:
+                await self.token_service.emit_usage(token_usage)
+            self.pending_interrupt = interrupt
+            return ""
 
         text = self.provider.extract_text(response)
 
@@ -1114,6 +1142,82 @@ class AgentOrchestrator:
         self._current_source = None
 
         return text
+
+    async def _reject_pauses(self, response: Any) -> Any:
+        """Without an approver, reject every approval pause so the agent carries on.
+
+        The agent sees "No approver available" as the command's result and reports it;
+        no thread is left paused. A runaway loop of requests is closed and fails.
+        """
+        from .agent_runtime import MAX_AUTO_REJECTS, NO_APPROVER_MESSAGE
+
+        rejects = 0
+        while getattr(response, "interrupt", None) and not self.interactive_approvals:
+            interrupt = response.interrupt
+            if rejects >= MAX_AUTO_REJECTS:
+                await self.provider.abandon_pending(self._thread_id, NO_APPROVER_MESSAGE)
+                raise RuntimeError("too many rejected approval requests")
+            rejects += 1
+            actions = interrupt.get("actions") or [{}]
+            logger.warning(
+                "Rejecting %d command approval(s) of chat %s: %s",
+                len(actions),
+                self._chat_id,
+                NO_APPROVER_MESSAGE,
+            )
+            response = await self.provider.resume_message(
+                [{"type": "reject", "message": NO_APPROVER_MESSAGE} for _ in actions],
+                events=self.events,
+                executed_tool_calls=[],
+                thread_id=self._thread_id,
+                system_context=self._turn_system_context,
+                anchor=interrupt.get("anchor"),
+            )
+        return response
+
+    async def resume_approval(
+        self,
+        decisions: List[Dict[str, Any]],
+        *,
+        source: Optional[Dict[str, Any]] = None,
+        anchor: Optional[int] = None,
+    ) -> str:
+        """Continue a turn paused for approval with the human's ``decisions``.
+
+        Returns the reply text, or ``""`` when the turn paused again
+        (``pending_interrupt`` is then set).
+        """
+        if not self._chat_started:
+            raise ValueError("Chat not initialized - call start_chat() first")
+        await self._drain_writer()
+        self._current_source = source
+        self.pending_interrupt = None
+        system_context = await self.context_assembler.assemble(
+            self._context_user_id(),
+            self._turn_query,
+            extra_system_context=self._turn_extra_context,
+            thread_id=self._thread_id,
+        )
+        self._turn_system_context = system_context
+        executed_tool_calls: list = []
+        return await self._run_provider_turn(
+            "chat",
+            lambda: self.provider.resume_message(
+                decisions,
+                events=self.events,
+                executed_tool_calls=executed_tool_calls,
+                thread_id=self._thread_id,
+                system_context=system_context,
+                anchor=anchor,
+            ),
+        )
+
+    async def abandon_approval(self, message: str) -> bool:
+        """End a paused turn without running its actions (see ``abandon_pending``)."""
+        self.pending_interrupt = None
+        self._current_file_id = None
+        self._current_source = None
+        return await self.provider.abandon_pending(self._thread_id, message)
 
     # -- background graph compilation -----------------------------------------
 

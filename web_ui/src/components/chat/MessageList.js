@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { Box } from '@mui/material';
 import ChatMessage from './ChatMessage';
 import ToolGroup from './ToolGroup';
+import ApprovalCard from './ApprovalCard';
 import { pulseSx } from './animations';
 import { groupMessages, TOOL_ROLES } from './groupMessages';
 
@@ -27,7 +28,7 @@ function TypingIndicator({ label }) {
 /**
  * Scrolling transcript in a centred column. `scrollRef` is attached to the scroll container.
  */
-function MessageList({ messages, isTyping, scrollRef, loading = false }) {
+function MessageList({ messages, isTyping, scrollRef, loading = false, onApprovalDecision }) {
   const itemsRef = useRef([]);
   const items = useMemo(() => groupMessages(messages, itemsRef.current), [messages]);
   useEffect(() => {
@@ -60,6 +61,16 @@ function MessageList({ messages, isTyping, scrollRef, loading = false }) {
         {items.map((item, i) =>
           item.type === 'tools' ? (
             <ToolGroup key={item.key} messages={item.messages} active={isTyping && i === lastIndex} />
+          ) : item.message.role === 'approval' ? (
+            <ApprovalCard
+              key={item.key}
+              runId={item.message.runId}
+              approvalId={item.message.approvalId}
+              actions={item.message.actions}
+              expiresAt={item.message.expiresAt}
+              state={item.message.state}
+              onDecide={onApprovalDecision}
+            />
           ) : (
             <ChatMessage
               key={item.key}

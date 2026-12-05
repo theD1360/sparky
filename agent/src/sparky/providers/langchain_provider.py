@@ -32,8 +32,10 @@ from langchain_core.messages import (
     HumanMessage,
     RemoveMessage,
     SystemMessage,
+    ToolMessage,
 )
 from langchain_core.tools import BaseTool
+from langgraph.types import Command
 
 from ..chat_models import (
     GOOGLE_PROVIDER,
@@ -48,10 +50,11 @@ from ..gemini_schema import (
     tools_with_gemini_safe_arg_schemas,
 )
 from ..agent_runtime import (
-    agent_backend_mode,
     build_backend,
     build_call_limits,
+    build_interrupt_on,
     build_permissions,
+    effective_backend_mode,
     read_only_subagent_middleware,
 )
 from .base import LLMProvider, ProviderConfig
@@ -154,8 +157,13 @@ class TurnResponse:
         compacted: bool = False,
         checkpoint_id_before: Optional[str] = None,
         checkpoint_id: Optional[str] = None,
+        interrupt: Optional[Dict[str, Any]] = None,
     ):
         self.content = content
+        # Set when the agent paused for human approval: ``{"actions": [{name, args,
+        # description}, ...]}`` (flat over every pending interrupt). The turn's
+        # messages stay in the checkpoint; ``resume_message`` continues it.
+        self.interrupt = interrupt
         self.tool_calls: List[Any] = []  # the agent already ran every tool call
         self.new_messages = new_messages or []
         self.usage_metadata = usage_metadata
@@ -442,7 +450,9 @@ class LangChainProvider(LLMProvider):
             # secrets and state from the file tools. Middleware passed here is
             # merged by name, so sparky's SummarizationMiddleware (when
             # configured) replaces the Deep Agents default one.
-            backend_mode = self.config.backend_mode or agent_backend_mode()
+            backend_mode = effective_backend_mode(
+                self.config.backend_mode, self.config.unattended
+            )
             self.agent = create_deep_agent(
                 model=llm,
                 tools=wrapped_tools,
@@ -450,6 +460,7 @@ class LangChainProvider(LLMProvider):
                 subagents=self._resolve_subagents(subagents, wrapped_tools),
                 backend=build_backend(backend_mode),
                 permissions=build_permissions(backend_mode),
+                interrupt_on=build_interrupt_on(backend_mode, self.config.unattended),
                 checkpointer=checkpointer,
             )
 
@@ -634,6 +645,12 @@ class LangChainProvider(LLMProvider):
                 )
             )
 
+        # A thread still paused for approval (e.g. the pending record was lost in a
+        # restart) must be closed first: its tool call has no result yet, and the
+        # model would reject that history.
+        if await self.abandon_pending(thread_id, "user sent a new message"):
+            logger.info("Closed a paused turn on thread %s before a new message", thread_id)
+
         before = await self.get_thread_messages(thread_id)
         before_ids = {m.id for m in before if getattr(m, "id", None)}
         checkpoint_id_before = await self.get_checkpoint_id(thread_id)
@@ -648,21 +665,258 @@ class LangChainProvider(LLMProvider):
                 msg.id = str(uuid.uuid4())
         input_ids = {m.id for m in input_messages}
 
+        return await self._run_graph(
+            {"messages": input_messages},
+            callbacks=callbacks,
+            thread_id=thread_id,
+            system_context=system_context,
+            before_ids=before_ids,
+            input_ids=input_ids,
+            checkpoint_id_before=checkpoint_id_before,
+            anchor=len(before),
+        )
+
+    async def resume_message(
+        self,
+        decisions: List[Dict[str, Any]],
+        events: Optional[Any] = None,
+        executed_tool_calls: Optional[List[Dict[str, Any]]] = None,
+        *,
+        thread_id: str,
+        system_context: Optional[str] = None,
+        anchor: Optional[int] = None,
+    ) -> TurnResponse:
+        """Continue a turn that paused for approval (``TurnResponse.interrupt``).
+
+        ``decisions`` are the human's answers, positional over the pending actions:
+        ``{"type": "approve"}`` or ``{"type": "reject", "message": "..."}``. The result is
+        like ``send_message``'s (the turn may pause again). ``anchor`` is the number of
+        messages the thread had before the turn started (from the interrupt).
+
+        A failed or cancelled resume leaves a valid thread: when nothing approved ran
+        the whole turn is rolled back to ``anchor``; once an approved command has run
+        its messages are kept and the turn is closed with an AI message saying so.
+        """
+        if self.agent is None or self._checkpointer is None:
+            raise ValueError("Model not initialized. Call initialize_model() first.")
+        callbacks = []
+        if events and executed_tool_calls is not None:
+            callbacks.append(
+                LangChainEventCallbackHandler(
+                    events,
+                    executed_tool_calls,
+                    wrapped_tool_names=self._reporting_tool_names,
+                )
+            )
+        snapshot = await self.agent.aget_state(self._thread_config(thread_id))
+        interrupts = list(getattr(snapshot, "interrupts", None) or ())
+        if not interrupts:
+            raise ValueError("No pending approval for this thread")
+        if len(interrupts) == 1:
+            resume: Any = {"decisions": list(decisions)}
+        else:
+            # Parallel sub-agents paused: decisions are positional over all actions.
+            resume, offset = {}, 0
+            for it in interrupts:
+                n = len((it.value or {}).get("action_requests") or [])
+                resume[it.id] = {"decisions": list(decisions[offset : offset + n])}
+                offset += n
+        current = await self.get_thread_messages(thread_id)
+        before_ids = {m.id for m in current if getattr(m, "id", None)}
+        return await self._run_graph(
+            Command(resume=resume),
+            callbacks=callbacks,
+            thread_id=thread_id,
+            system_context=system_context,
+            before_ids=before_ids,
+            input_ids=set(),
+            checkpoint_id_before=await self.get_checkpoint_id(thread_id),
+            rollback_turn=True,
+            anchor=anchor,
+            approved=any(d.get("type") == "approve" for d in decisions),
+        )
+
+    async def get_pending_actions(self, thread_id: str) -> List[Dict[str, Any]]:
+        """Actions the thread's graph is paused on (empty when it is not paused)."""
+        if self.agent is None or self._checkpointer is None:
+            return []
+        snapshot = await self.agent.aget_state(self._thread_config(thread_id))
+        return self._interrupt_actions(list(getattr(snapshot, "interrupts", None) or ()))
+
+    @staticmethod
+    def _interrupt_actions(interrupts: List[Any]) -> List[Dict[str, Any]]:
+        actions: List[Dict[str, Any]] = []
+        for it in interrupts:
+            for req in (getattr(it, "value", None) or {}).get("action_requests") or []:
+                actions.append(
+                    {
+                        "name": req.get("name"),
+                        "args": req.get("args") or {},
+                        "description": req.get("description") or "",
+                    }
+                )
+        return actions
+
+    def _thread_lock(self, thread_id: str) -> asyncio.Lock:
+        """One lock per thread for the operations that close or rewrite a pause."""
+        locks = self.__dict__.setdefault("_thread_locks", {})
+        lock = locks.get(thread_id)
+        if lock is None:
+            lock = locks[thread_id] = asyncio.Lock()
+        return lock
+
+    @staticmethod
+    def _dangling_results(messages: List[Any], text: str) -> List[Any]:
+        """Failed ``ToolMessage`` for every tool call without a result.
+
+        The id is derived from the ``tool_call_id``: writing the same result twice
+        (two callers closing one pause) replaces it instead of adding a duplicate.
+        """
+        answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+        results = []
+        for m in messages:
+            for c in getattr(m, "tool_calls", None) or []:
+                cid = c.get("id")
+                if cid and cid not in answered:
+                    answered.add(cid)
+                    results.append(
+                        ToolMessage(
+                            content=text,
+                            tool_call_id=cid,
+                            name=c.get("name"),
+                            status="error",
+                            id=f"closed-tool-{cid}",
+                        )
+                    )
+        return results
+
+    async def abandon_pending(self, thread_id: str, message: str) -> bool:
+        """Close a paused turn without running anything and without a model call.
+
+        Every tool call of the paused AI message gets a failed ``ToolMessage`` carrying
+        ``message``, so the history stays valid (no tool call without a result) and the
+        thread accepts the next user message. Returns False when nothing was paused.
+        Serialized per thread and re-read under the lock: two callers (the expiry
+        sweep and a new message) close the pause once.
+        """
+        if self.agent is None or self._checkpointer is None:
+            return False
+        config = self._thread_config(thread_id)
+        async with self._thread_lock(thread_id):
+            snapshot = await self.agent.aget_state(config)
+            if not getattr(snapshot, "interrupts", None):
+                return False
+            messages = list((snapshot.values or {}).get("messages") or [])
+            results = self._dangling_results(messages, message)
+            # ``as_node="tools"``: the paused step counts as done, so the graph no
+            # longer waits on the human.
+            await self.agent.aupdate_state(
+                config, {"messages": results}, as_node="tools"
+            )
+            return True
+
+    async def _close_after_executed(
+        self, thread_id: str, reason: str
+    ) -> None:
+        """End a turn whose approved command already ran, keeping what it did.
+
+        Dangling tool calls get a failed result and an AI message states that the run
+        stopped, so the history is valid and does not hide the command's effects.
+        """
+        config = self._thread_config(thread_id)
+        snapshot = await self.agent.aget_state(config)
+        messages = list((snapshot.values or {}).get("messages") or [])
+        results = self._dangling_results(messages, f"The run {reason} before this finished.")
+        last_id = getattr(messages[-1], "id", None) if messages else None
+        closing = AIMessage(
+            content=(
+                f"This run {reason} after an approved command ran. The command's "
+                "output is above; nothing else was done in this turn."
+            ),
+            id=f"closed-turn-{last_id or thread_id}",
+        )
+        await self.agent.aupdate_state(
+            config, {"messages": [*results, closing]}, as_node="tools"
+        )
+
+    async def _finish_failed_resume(
+        self,
+        thread_id: str,
+        before_ids: set,
+        anchor: Optional[int],
+        exc: BaseException,
+        approved: bool,
+    ) -> None:
+        """Leave a valid thread after a resume failed or was cancelled (never raises)."""
+        try:
+            async with self._thread_lock(thread_id):
+                current = await self.get_thread_messages(thread_id)
+                executed = approved and any(
+                    isinstance(m, ToolMessage) and getattr(m, "id", None) not in before_ids
+                    for m in current
+                )
+                if not executed:
+                    await self._rollback_paused_turn(thread_id, anchor)
+                    return
+                reason = (
+                    "was cancelled"
+                    if isinstance(exc, asyncio.CancelledError)
+                    else f"failed ({(str(exc) or type(exc).__name__)[:200]})"
+                )
+                await self._close_after_executed(thread_id, reason)
+        except BaseException as inner:  # noqa: BLE001
+            if isinstance(inner, (KeyboardInterrupt, SystemExit)):
+                raise
+            logger.warning("Could not close the failed resume on %s: %s", thread_id, inner)
+
+    async def _run_graph(
+        self,
+        graph_input: Any,
+        *,
+        callbacks: List[Any],
+        thread_id: str,
+        system_context: Optional[str],
+        before_ids: set,
+        input_ids: set,
+        checkpoint_id_before: Optional[str],
+        rollback_turn: bool = False,
+        anchor: Optional[int] = None,
+        approved: bool = False,
+    ) -> TurnResponse:
         token = _TURN_SYSTEM_CONTEXT.set(system_context or None)
         try:
             result = await self.agent.ainvoke(
-                {"messages": input_messages},
+                graph_input,
                 config=self._thread_config(thread_id, callbacks=callbacks),
             )
         except BaseException as exc:
             # LangGraph has already checkpointed this turn's input (and any
             # partial output): leave nothing of the failed or cancelled turn.
             if isinstance(exc, (Exception, asyncio.CancelledError)):
-                await self._rollback_thread(thread_id, before_ids)
+                if rollback_turn:
+                    await self._finish_failed_resume(
+                        thread_id, before_ids, anchor, exc, approved
+                    )
+                else:
+                    await self._rollback_thread(thread_id, before_ids)
             raise
         finally:
             _TURN_SYSTEM_CONTEXT.reset(token)
         checkpoint_id = await self.get_checkpoint_id(thread_id)
+
+        interrupts = list(result.get("__interrupt__") or ())
+        if interrupts:
+            # Paused for approval: keep the checkpoint (no rollback); the turn
+            # continues through ``resume_message`` (or ends via ``abandon_pending``).
+            return TurnResponse(
+                "",
+                checkpoint_id_before=checkpoint_id_before,
+                checkpoint_id=checkpoint_id,
+                interrupt={
+                    "actions": self._interrupt_actions(interrupts),
+                    "anchor": anchor,
+                },
+            )
 
         response_messages = result.get("messages", [])
         if not response_messages:
@@ -710,6 +964,33 @@ class LangChainProvider(LLMProvider):
             checkpoint_id_before=checkpoint_id_before,
             checkpoint_id=checkpoint_id,
         )
+
+    async def _rollback_paused_turn(
+        self, thread_id: str, anchor: Optional[int] = None
+    ) -> None:
+        """Remove the turn a resume belongs to, back to the state before it started.
+
+        ``anchor`` is the message count recorded when the turn started (it survives a
+        restart in the pending approval record). Without one the last user message
+        marks the start.
+        """
+        try:
+            current = await self.get_thread_messages(thread_id)
+            if anchor is not None and 0 <= anchor <= len(current):
+                start: Optional[int] = anchor
+            else:
+                start = max(
+                    (i for i, m in enumerate(current) if isinstance(m, HumanMessage)),
+                    default=None,
+                )
+            if start is None:
+                return
+            keep = {m.id for m in current[:start] if getattr(m, "id", None)}
+            await self._rollback_thread(thread_id, keep)
+        except BaseException as exc:  # noqa: BLE001
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            logger.warning("Could not roll back paused turn on %s: %s", thread_id, exc)
 
     async def _rollback_thread(self, thread_id: str, keep_ids: set) -> None:
         """Remove every message that was not in the thread before the turn.

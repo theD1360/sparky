@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -109,6 +109,43 @@ class UserMessagePayload(BaseModel):
     )
 
 
+class ApprovalAction(BaseModel):
+    name: str = Field(description="Tool the agent wants to run, e.g. 'execute'")
+    args: Dict[str, Any] = Field(default_factory=dict, description="Complete arguments (for execute: the full command)")
+    description: str = Field("", description="Text for the reviewer")
+
+
+class ApprovalRequestPayload(BaseModel):
+    """The agent paused: it needs the user's decision before running ``actions``."""
+
+    run_id: str
+    approval_id: str = Field(description="Unique per pause: a resumed turn keeps its run_id but gets a new approval_id each time it pauses")
+    actions: List[ApprovalAction]
+    expires_at: str = Field(description="UTC ISO-8601 time after which the request is rejected as expired")
+
+
+class ApprovalDecision(BaseModel):
+    type: Literal["approve", "reject"]
+    message: Optional[str] = Field(None, max_length=500, description="Optional reason for a reject")
+
+
+class ApprovalDecisionPayload(BaseModel):
+    """The user's answer: one decision per action, in order."""
+
+    run_id: str
+    approval_id: str = Field(description="The approval_id of the request being answered")
+    decisions: List[ApprovalDecision] = Field(min_length=1)
+
+
+class ApprovalResolvedPayload(BaseModel):
+    """The request is closed (decided by any tab, expired or superseded): clear the card."""
+
+    run_id: str
+    approval_id: str
+    resolution: Literal["approved", "denied", "expired", "superseded", "auto_rejected"]
+    message: Optional[str] = None
+
+
 Payload = Union[
     PersonalityPayload,
     ChatMessagePayload,
@@ -126,6 +163,9 @@ Payload = Union[
     TokenUsagePayload,
     ResourceEventPayload,
     UserMessagePayload,
+    ApprovalRequestPayload,
+    ApprovalDecisionPayload,
+    ApprovalResolvedPayload,
 ]
 
 
@@ -220,6 +260,12 @@ class WSMessage(BaseModel):
             payload = ResourceEventPayload.model_validate(data if isinstance(data, dict) else {})
         elif mt == MessageType.user_message:
             payload = UserMessagePayload.model_validate(data if isinstance(data, dict) else {"text": str(data)})
+        elif mt == MessageType.approval_request:
+            payload = ApprovalRequestPayload.model_validate(data if isinstance(data, dict) else {})
+        elif mt == MessageType.approval_decision:
+            payload = ApprovalDecisionPayload.model_validate(data if isinstance(data, dict) else {})
+        elif mt == MessageType.approval_resolved:
+            payload = ApprovalResolvedPayload.model_validate(data if isinstance(data, dict) else {})
         else:
             # Fallback shouldn't happen due to Enum, but keep for safety
             payload = StatusPayload(message=str(data))
@@ -308,6 +354,8 @@ class WSMessage(BaseModel):
             }
         elif isinstance(self.data, UserMessagePayload):
             data = {"text": self.data.text, "source": self.data.source}
+        elif isinstance(self.data, (ApprovalRequestPayload, ApprovalDecisionPayload, ApprovalResolvedPayload)):
+            data = self.data.model_dump(exclude_none=True)
         else:
             # As last resort
             data = (

@@ -84,7 +84,7 @@ Schedules (`services/schedule_math.py`), always evaluated in the task's time zon
 * Runs as the owner only (`user_id` of the task), never as a service user.
 * Unattended: `autonomous=True` (no persona read or learned, domain-only memory search),
   workspace backend `SPARKY_SCHED_BACKEND` (default `filesystem`: file tools **without** shell
-  `execute`), model-call limit `SPARKY_SCHED_MAX_MODEL_CALLS` (default 60) on top of the
+  `execute`; `shell` is never honoured for an unattended run, it is coerced to `filesystem` with a logged warning because nobody can approve commands), model-call limit `SPARKY_SCHED_MAX_MODEL_CALLS` (default 60) on top of the
   usual tool-call limit.
 * The scheduling tools are not given to scheduled runs, sub-agents or autonomous worker
   tasks, so a schedule cannot create schedules.
@@ -150,7 +150,7 @@ Resource events (`docs/core/ws_models.md`): `scheduled_task` (`created`, `update
 | `SPARKY_SCHED_MIN_INTERVAL_SECONDS` | `900` | Minimum gap between runs |
 | `SPARKY_SCHED_MISSED_GRACE` | `86400` | Past-due runs older than this are `skipped` |
 | `SPARKY_SCHED_RUN_TIMEOUT` | `900` | Seconds before a run is `timed_out` |
-| `SPARKY_SCHED_BACKEND` | `filesystem` | `filesystem`, `shell` or `state` for unattended runs |
+| `SPARKY_SCHED_BACKEND` | `filesystem` | `filesystem` or `state` for unattended runs (`shell` is coerced to `filesystem`: no one can approve commands) |
 | `SPARKY_SCHED_MAX_MODEL_CALLS` | `60` | Model calls per unattended run |
 | `SPARKY_SCHED_RETENTION_DAYS` | `90` | How long finished runs are kept |
 | `SPARKY_SCHED_MAX_CONCURRENT` | `2` | Scheduled runs executing at once per worker process |

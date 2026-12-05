@@ -21,6 +21,7 @@ This enum defines all possible types of messages that can be sent.
 
 -   **`connect`**: The initial message sent by a client to establish a session. It can contain an existing `session_id` to resume a session, or it can be empty to request a new one. It may also include an initial personality prompt and chat history.
 -   **`message`**: A standard user chat message. This is the primary way a user communicates with me.
+-   **`approval_decision`**: The user's answer to an `approval_request`. Payload: `{"run_id": str, "approval_id": str, "decisions": [{"type": "approve" | "reject", "message"?: str}]}` with exactly one decision per requested action, in order (all actions are decided together). The frame's `chat_id` names the chat. Only the chat's owner can decide and `run_id` and `approval_id` must be those of the request that is waiting (a run that runs two commands pauses twice: same `run_id`, a new `approval_id` each time); otherwise the server answers with an `error` frame and nothing runs. Model: `ApprovalDecisionPayload`.
 
 ### Server-to-Client Messages
 
@@ -34,6 +35,9 @@ These messages are how I communicate my internal state and responses to the clie
 -   **`status`**: A general-purpose message used to inform the client of my current status (e.g., "Thinking...", "Previous message cancelled").
 -   **`error`**: Sent if an error occurs during message processing.
 -   **`user_message`**: A user message that did **not** come from this tab, sent to every tab that has the chat open *before* the turn starts, so the tab can show the incoming message and then the streamed reply. Payload: `{"text": str, "source": {"kind": "mcp", "client": "<client name>"} | null}`; the frame carries `user_id` and `chat_id`. It is sent for messages submitted through the remote MCP server (see [mcp_server.md](mcp_server.md)) and never for a message the tab itself sent over the WebSocket. The same `source` is stored on the user message and returned as `source` by `GET /api/chats/{id}/messages`.
+
+-   **`approval_request`**: The agent paused before running a shell command (`execute`) and waits for the user. Payload: `{"run_id": str, "approval_id": str, "actions": [{"name": "execute", "args": {"command": "<full command>"}, "description": str}], "expires_at": "<UTC ISO-8601>"}`. The command is never shortened. The run status is `awaiting_approval` until a decision, expiry or a new user message. It is sent to every tab that has the chat open and again (replayed) when a tab opens, switches to or reconnects to the chat while the request is pending. Turns started through MCP are never asked (they are rejected automatically). Model: `ApprovalRequestPayload`.
+-   **`approval_resolved`**: The request is closed: `{"run_id": str, "approval_id": str, "resolution": "approved" | "denied" | "expired" | "superseded" | "auto_rejected", "message"?: str}`. Sent to every tab so each one clears its card (`superseded` = a new user message replaced it). After `approved`/`denied` the turn continues and ends with the usual `message` frame. Model: `ApprovalResolvedPayload`.
 
 ## Resource events
 
