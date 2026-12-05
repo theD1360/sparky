@@ -99,6 +99,43 @@ def _is_git_server(name: str, connection: Any) -> bool:
     return "mcp-server-git" in text
 
 
+def _git_path_update(tool: BaseTool) -> Dict[str, Any]:
+    """Make ``repo_path`` of a git tool optional and path-translating (see
+    ``sparky.workspace_paths``): the schema and description say so, and the call maps the
+    path into the workspace repository or refuses it, before the server sees it."""
+    import copy
+    import functools
+
+    from langchain_core.tools import ToolException
+
+    from .workspace_paths import ROOT_NOTE, PathRefused, translate_git_args
+
+    update: Dict[str, Any] = {}
+    schema = getattr(tool, "args_schema", None)
+    has_repo = not isinstance(schema, dict) or "repo_path" in (schema.get("properties") or {})
+    if isinstance(schema, dict) and has_repo:
+        schema = copy.deepcopy(schema)
+        schema["required"] = [r for r in schema.get("required", []) if r != "repo_path"]
+        schema["properties"]["repo_path"]["description"] = (
+            "Optional. Omit it for the workspace repository. " + ROOT_NOTE
+        )
+        update["args_schema"] = schema
+        update["description"] = f"{tool.description or ''} {ROOT_NOTE}".strip()
+    coroutine = getattr(tool, "coroutine", None)
+    if coroutine is not None:
+
+        @functools.wraps(coroutine)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            try:
+                kwargs = translate_git_args(kwargs, fill_repo=has_repo)
+            except PathRefused as exc:
+                raise ToolException(str(exc)) from exc  # TOOL_RESULT status "error"
+            return await coroutine(*args, **kwargs)
+
+        update["coroutine"] = run
+    return update
+
+
 class LangChainToolchain:
     """Wrapper around MultiServerMCPClient for LangChain integration.
 
@@ -301,7 +338,10 @@ class LangChainToolchain:
                     "tool": tool.name,
                     "builtin": is_builtin,
                 }
-                out.append(tool.model_copy(update={"name": exposed, "metadata": meta}))
+                update: Dict[str, Any] = {"name": exposed, "metadata": meta}
+                if is_git:
+                    update.update(_git_path_update(tool))
+                out.append(tool.model_copy(update=update))
                 self.registry.add(
                     ToolEntry(exposed, server, tool.name, is_builtin, is_git)
                 )

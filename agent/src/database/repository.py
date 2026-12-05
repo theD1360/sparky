@@ -27,6 +27,13 @@ from .standards import normalize_edge_type, normalize_node_type
 logger = logging.getLogger(__name__)
 
 
+def _clean_speaker(value: Any) -> Optional[str]:
+    """A stored chat speaker as safe single-line data (None = the owner speaks)."""
+    from knowledge_graph.schema import clean_chat_speaker
+
+    return clean_chat_speaker(value)
+
+
 def _chunks(items: List[str], size: int = 1000):
     """Yield ``items`` in slices of ``size`` (keeps IN clauses under bind-parameter limits)."""
     for i in range(0, len(items), size):
@@ -3172,6 +3179,8 @@ class KnowledgeRepository:
                     "scheduled_task": props.get("scheduled_task"),
                     # "Don't learn from this chat" (default: learning on).
                     "learning_enabled": props.get("learning_enabled") is not False,
+                    # Someone other than the owner is driving this chat (None = owner).
+                    "speaker": _clean_speaker(props.get("speaker")),
                     "last_read_at": props.get("last_read_at"),
                 }
                 chats.append(chat_dict)
@@ -3513,6 +3522,29 @@ class KnowledgeRepository:
                 return None
             props = dict(db_node.properties or {})
             props["learning_enabled"] = bool(enabled)
+            db_node.properties = props
+            flag_modified(db_node, "properties")
+            await session.commit()
+            await session.refresh(db_node)
+            session.expunge(db_node)
+            return db_node
+
+    async def set_chat_speaker(
+        self, chat_id: str, speaker: Optional[str]
+    ) -> Optional[Node]:
+        """Persist the chat's ``speaker`` (None = the owner speaks). Leaves
+        ``updated_at`` alone."""
+        chat_node_id = f"chat:{chat_id}"
+        async with self.db_manager.get_session() as session:
+            result = await session.execute(select(Node).filter(Node.id == chat_node_id))
+            db_node = result.scalar_one_or_none()
+            if not db_node:
+                return None
+            props = dict(db_node.properties or {})
+            if speaker:
+                props["speaker"] = speaker
+            else:
+                props.pop("speaker", None)
             db_node.properties = props
             flag_modified(db_node, "properties")
             await session.commit()

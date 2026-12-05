@@ -20,6 +20,7 @@ from sqlalchemy import text
 from knowledge_graph import claims as _claims
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph import relevance as _relevance
+from knowledge_graph.summaries import adds_information
 from knowledge_graph.schema import (
     ABOUT_RELATION,
     ENTITY_NODE_TYPE,
@@ -156,7 +157,7 @@ def merge_node_provenance(
 def _merge_summary(existing: Optional[str], new: Optional[str]) -> str:
     existing = (existing or "").strip()
     new = (new or "").strip()
-    if not new or new in existing:
+    if not new or new in existing or not adds_information(existing, new):
         return existing
     if not existing:
         return new[:SUMMARY_CAP]
@@ -760,12 +761,16 @@ class KGStore:
         user_id: Optional[str] = None,
         per_entity: int = 4,
         eligible_only: bool = False,
+        include_owner_persona: bool = False,
         session: Any = None,
     ) -> Dict[uuid.UUID, List[Dict[str, Any]]]:
         """The strongest notes about each entity, by edge relevance, for PROMPTS
         and tools: cited shared notes, the caller's private domain notes and the
-        caller's notes about OTHER people. Never the owner's own persona notes
-        (the persona gate decides those), another user's notes, or private notes
+        caller's notes about OTHER people. The owner's own persona notes only with
+        ``include_owner_persona`` (tools and the brain map; prompts leave them to
+        the persona gate) and then only those that pass that gate (the user's anchor
+        links them with at least ``persona_min_evidence()``). Never another user's
+        notes, or private notes
         of a tainted thread or with instruction-shaped text. With
         ``eligible_only`` (prompts) a note about ANOTHER person must also pass the
         persona evidence gate like owner items: at least
@@ -786,6 +791,22 @@ class KGStore:
             )
             ent_scope = "(t.user_id IS NULL OR t.user_id = :user_id)"
             params["user_id"] = user_id
+            if include_owner_persona:
+                note_scope = (
+                    f"({note_scope} OR (n.namespace = CAST('persona' AS kg_namespace) "
+                    "AND n.user_id = :user_id "
+                    "AND COALESCE(n.provenance->'subject'->>'key', '') = '' "
+                    "AND EXISTS (SELECT 1 FROM kg_edges pe "
+                    "JOIN kg_nodes pa ON pa.id = pe.source_id "
+                    "AND pa.namespace = CAST('persona' AS kg_namespace) "
+                    "AND pa.node_type = 'user' AND pa.user_id = :user_id "
+                    "WHERE pe.target_id = n.id "
+                    "AND pe.namespace = CAST('persona' AS kg_namespace) "
+                    "AND (pe.evidence_count >= :min_evidence "
+                    "OR COALESCE(n.provenance->'sources', '[]'::jsonb) "
+                    "@> CAST('[{\"source\": \"remember\"}]' AS jsonb)))))"
+                )
+                params["min_evidence"] = persona_min_evidence()
         else:
             note_scope = (
                 "(n.namespace = CAST('domain' AS kg_namespace) AND n.user_id IS NULL)"
@@ -1017,6 +1038,25 @@ class KGStore:
                 )
             ).first()
         return not (row is not None and row[0] == "false")
+
+    async def chat_speaker(self, thread_id: str, *, session: Any = None) -> Optional[str]:
+        """Who is talking in the chat when it is not the account owner (the
+        ``speaker`` property of the chat node), else None. Worker task threads
+        follow their chat. Errors propagate."""
+        chat_id = str(thread_id).split(":task:", 1)[0]
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT CAST(properties AS jsonb)->>'speaker' "
+                        "FROM nodes WHERE id = :id"
+                    ),
+                    {"id": f"chat:{chat_id}"},
+                )
+            ).first()
+        from knowledge_graph.schema import clean_chat_speaker
+
+        return clean_chat_speaker(row[0]) if row is not None else None
 
     async def get_or_create_user_anchor(
         self, user_id: str, session: Any = None
@@ -1853,7 +1893,7 @@ class KGStore:
             DELETE FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
               AND user_id = :user_id
-              AND provenance->>'origin' = 'conversation'
+              AND provenance->>'origin' IN ('conversation', 'tool_finding')
             """
         )
         async with self.session(session) as s:
@@ -1987,6 +2027,223 @@ class KGStore:
                 ).scalar()
                 or 0
             )
+
+    # -- findings (note_finding) -------------------------------------------------
+
+    async def save_finding(
+        self,
+        user_id: str,
+        label: str,
+        summary: str,
+        embedding: Sequence[float],
+        provenance: Dict[str, Any],
+        *,
+        max_findings: int,
+        threshold: float = 0.88,
+        session: Any = None,
+    ) -> Tuple[Optional[uuid.UUID], str]:
+        """Store one finding of ``user_id`` (a private ``finding`` node), or refresh
+        the user's most similar existing finding (the newer wording and evidence
+        replace the old; findings never merge with any other node type).
+        Returns ``(id, "created" | "updated")``, or ``(None, "full")`` when the user
+        holds ``max_findings`` already and this one is new. Oldest are never deleted."""
+        if not user_id:
+            raise ValueError("save_finding requires a user_id")
+        async with self.session(session) as s:
+            await self.lock_scope("domain", user_id, private=True, session=s)
+            match = await self.find_similar(
+                "domain", embedding, user_id=user_id, threshold=threshold, limit=1,
+                node_types=["finding"], private=True, session=s,
+            )
+            if match:
+                node_id = match[0]["id"]
+                old = match[0]
+                old_prov = old.get("provenance") if isinstance(old.get("provenance"), dict) else {}
+                # keep the replaced wording, one level deep (its own `previous` is dropped)
+                provenance = {
+                    **provenance,
+                    "previous": {
+                        "label": str(old.get("label") or "")[:120],
+                        "summary": str(old.get("summary") or "")[:600],
+                        "evidence": str(old_prov.get("evidence") or "")[:300],
+                        "chat_id": old_prov.get("chat_id"),
+                    },
+                }
+                await s.execute(
+                    text(
+                        "UPDATE kg_nodes SET label = :label, summary = :summary, "
+                        "embedding = CAST(:embedding AS vector), "
+                        "provenance = CAST(:prov AS jsonb), updated_at = now() "
+                        "WHERE id = :id AND user_id = :user_id"
+                    ),
+                    {
+                        "label": label, "summary": summary[:SUMMARY_CAP],
+                        "embedding": vector_literal(embedding),
+                        "prov": json.dumps(provenance), "id": node_id,
+                        "user_id": user_id,
+                    },
+                )
+                return node_id, "updated"
+            if await self.count_findings(user_id, session=s) >= max_findings:
+                return None, "full"
+            node_id = await self.insert_node(
+                "domain", "finding", label, summary, embedding, provenance,
+                user_id=user_id, private=True, session=s,
+            )
+            return node_id, "created"
+
+    async def count_findings(self, user_id: str, *, session: Any = None) -> int:
+        if not user_id:
+            return 0
+        async with self.session(session) as s:
+            return int(
+                (
+                    await s.execute(
+                        text(
+                            "SELECT count(*) FROM kg_nodes "
+                            "WHERE namespace = CAST('domain' AS kg_namespace) "
+                            "AND user_id = :user_id AND node_type = 'finding'"
+                        ),
+                        {"user_id": user_id},
+                    )
+                ).scalar()
+                or 0
+            )
+
+    async def search_findings(
+        self,
+        user_id: str,
+        embedding: Sequence[float],
+        *,
+        k: int = 5,
+        min_similarity: float = 0.0,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The caller's OWN findings by similarity (never another user's)."""
+        if not user_id:
+            return []
+        sql = text(
+            """
+            SELECT id, node_type, label, summary, provenance, user_id, updated_at,
+                   1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND node_type = 'finding' AND user_id = :user_id
+              AND embedding IS NOT NULL
+              AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :min_similarity
+            ORDER BY similarity DESC
+            LIMIT :k
+            """
+        )
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    sql,
+                    {
+                        "embedding": vector_literal(embedding), "user_id": user_id,
+                        "min_similarity": min_similarity, "k": max(1, k),
+                    },
+                )
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def finding_find(
+        self,
+        user_id: str,
+        *,
+        node_id: Optional[uuid.UUID] = None,
+        embedding: Optional[Sequence[float]] = None,
+        query: Optional[str] = None,
+        k: int = 5,
+        min_similarity: float = 0.6,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The caller's own findings by id, or matching ``query`` by meaning or words
+        (for ``forget_memory``: no screen, this is for showing and removing)."""
+        if not user_id:
+            raise ValueError("finding_find requires a user_id")
+        params: Dict[str, Any] = {"user_id": user_id, "k": max(1, k)}
+        select = "SELECT id, node_type, label, summary, provenance, updated_at"
+        base = """
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'finding'
+        """
+        if node_id is not None:
+            params["id"] = node_id
+            sql = text(select + base + " AND id = :id")
+        else:
+            conds = []
+            sim = "NULL::double precision"
+            text_match = "FALSE"
+            if embedding is not None:
+                params["embedding"] = vector_literal(embedding)
+                params["min_similarity"] = min_similarity
+                sim = "1 - (embedding <=> CAST(:embedding AS vector))"
+                conds.append(
+                    "(embedding IS NOT NULL AND "
+                    "1 - (embedding <=> CAST(:embedding AS vector)) >= :min_similarity)"
+                )
+            q = " ".join((query or "").split())
+            if len(q) >= 3:
+                params["pat"] = (
+                    "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                )
+                text_match = "(label ILIKE :pat ESCAPE '\\' OR summary ILIKE :pat ESCAPE '\\')"
+                conds.append(text_match)
+            if not conds:
+                return []
+            sql = text(
+                f"{select}, {sim} AS similarity, {text_match} AS text_match {base} "
+                f"AND ({' OR '.join(conds)}) "
+                "ORDER BY similarity DESC NULLS LAST, updated_at DESC LIMIT :k"
+            )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def delete_findings_for_threads(
+        self, user_id: str, thread_ids: Sequence[str], *, session: Any = None
+    ) -> int:
+        """Delete the findings of ``user_id`` saved in these chats (a task thread
+        ``<chat>:task:<id>`` counts as its chat)."""
+        if not user_id:
+            raise ValueError("delete_findings_for_threads requires a user_id")
+        chats = sorted({str(t).split(":task:", 1)[0] for t in thread_ids or [] if t})
+        if not chats:
+            return 0
+        sql = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'finding'
+              AND split_part(COALESCE(provenance->>'chat_id', ''), ':task:', 1) = ANY(:chats)
+            """
+        )
+        async with self.session(session) as s:
+            return int((await s.execute(sql, {"user_id": user_id, "chats": chats})).rowcount or 0)
+
+    async def delete_findings(
+        self, user_id: str, node_ids: Sequence[uuid.UUID], *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Delete these findings of ``user_id``; nothing else qualifies."""
+        if not user_id:
+            raise ValueError("delete_findings requires a user_id")
+        ids = list(node_ids or [])
+        if not ids:
+            return []
+        sql = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'finding'
+              AND id = ANY(:ids)
+            RETURNING id, node_type, label, summary, provenance
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, {"user_id": user_id, "ids": ids})).mappings().all()
+        return [dict(r) for r in rows]
 
     async def threads_tainted(
         self, thread_ids: Sequence[str], *, session: Any = None
@@ -2457,7 +2714,7 @@ class KGStore:
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
-              AND node_type <> 'entity'
+              AND node_type NOT IN ('entity', 'finding')
               AND {scope}
               {origin_sql}
               AND (COALESCE(provenance->>'origin', '') <> 'conversation'
@@ -2504,6 +2761,7 @@ class KGStore:
                     SELECT {_relevance.relevance_sql("u", "a", "n")} AS relevance
                 ) rel
                 WHERE {neighbor_scope}
+                  AND n.node_type <> 'finding'
                   AND rel.relevance >= :min_relevance
             ) ranked
             WHERE rn <= 5

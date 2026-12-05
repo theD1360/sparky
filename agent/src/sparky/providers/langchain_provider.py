@@ -52,6 +52,7 @@ from ..gemini_schema import (
 from ..tool_names import is_researcher_tool
 from ..turn_notes import (
     CURRENT_TURN,
+    human_message,
     NOTE_MARKER,
     SIGNATURE_KEY,
     cancel_note,
@@ -73,6 +74,7 @@ from ..agent_runtime import (
 )
 from .base import LLMProvider, ProviderConfig
 from .langchain_callbacks import LangChainEventCallbackHandler
+from ..workspace_paths import WorkspacePathMiddleware
 from .middleware_tool_wrapper import MiddlewareToolWrapper
 
 logger = logging.getLogger(__name__)
@@ -261,7 +263,7 @@ class LangChainProvider(LLMProvider):
 
     @staticmethod
     def _with_memory_tools(
-        tools: Optional[List[BaseTool]],
+        tools: Optional[List[BaseTool]], unattended: bool = False
     ) -> Optional[List[BaseTool]]:
         """Add the in-process long-term memory tools (``search_knowledge``,
         ``get_knowledge_node``) when a database is configured.
@@ -277,7 +279,8 @@ class LangChainProvider(LLMProvider):
         from knowledge_graph.recall import build_memory_tools, is_knowledge_tool_name
 
         kept = [t for t in (tools or []) if not is_knowledge_tool_name(t.name)]
-        return kept + build_memory_tools()
+        # note_finding keeps tool-derived text: never in an unattended run
+        return kept + build_memory_tools(findings=not unattended)
 
     def _provider_model_kwargs(self) -> Dict[str, Any]:
         """Extra model kwargs that only apply to the resolved provider."""
@@ -379,7 +382,9 @@ class LangChainProvider(LLMProvider):
             self._safe_to_original = {}
             self._original_tools = {}
             wrapped_tools: List[BaseTool] = []
-            langchain_tools = self._with_memory_tools(langchain_tools)
+            langchain_tools = self._with_memory_tools(
+                langchain_tools, unattended=bool(self.config.unattended)
+            )
             langchain_tools = self._with_schedule_tools(langchain_tools)
             if langchain_tools:
                 if self.provider_name == GOOGLE_PROVIDER:
@@ -416,6 +421,9 @@ class LangChainProvider(LLMProvider):
             # Build middleware list. The turn-context middleware comes first so every
             # model call (including after tool calls) carries the turn's context.
             middleware: List[Any] = [TurnContextMiddleware()]
+            # File and git tools share one path language (``/`` = the workspace); the
+            # translation runs before the approval gates and permission rules.
+            middleware.append(WorkspacePathMiddleware(wrapped_tools))
 
             # Per-run tool/model call limits: end the run with a final message
             # instead of raising (see sparky.agent_runtime).
@@ -570,6 +578,10 @@ class LangChainProvider(LLMProvider):
                     for t in spec["tools"]
                     if not main_agent_only(getattr(t, "name", "") or "")
                 ]
+            if spec.get("name") != RESEARCHER_SUBAGENT_NAME:  # it has no workspace
+                spec["middleware"] = [
+                    *(spec.get("middleware") or []), WorkspacePathMiddleware(spec["tools"])
+                ]
             resolved.append(spec)
         if not any(sp.get("name") == GENERAL_PURPOSE_SUBAGENT["name"] for sp in resolved):
             # Deep Agents auto-adds a `general-purpose` sub-agent that inherits
@@ -582,7 +594,10 @@ class LangChainProvider(LLMProvider):
                 {
                     **GENERAL_PURPOSE_SUBAGENT,
                     "tools": list(safe_tools),
-                    "middleware": build_call_limits(subagent=True),
+                    "middleware": [
+                        *build_call_limits(subagent=True),
+                        WorkspacePathMiddleware(safe_tools),
+                    ],
                 },
             )
         return resolved
@@ -684,7 +699,7 @@ class LangChainProvider(LLMProvider):
 
             if seed_messages and not before:
                 input_messages.extend(seed_messages)
-            input_messages.append(HumanMessage(content=message))
+            input_messages.append(human_message(message))
             for msg in input_messages:
                 if not getattr(msg, "id", None):
                     msg.id = str(uuid.uuid4())
@@ -1263,7 +1278,7 @@ class LangChainProvider(LLMProvider):
             inputs: List[Any] = []
             if seed_messages and not current:
                 inputs.extend(seed_messages)
-            inputs.append(HumanMessage(content=message))
+            inputs.append(human_message(message))
             for m in inputs:
                 if not getattr(m, "id", None):
                     m.id = str(uuid.uuid4())

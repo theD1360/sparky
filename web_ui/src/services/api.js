@@ -304,6 +304,17 @@ export const setChatLearning = async (userId, chatId, enabled) =>
   });
 
 /**
+ * Name who is talking in this chat when it is not the account owner (`null`/empty clears it).
+ * @returns {Promise<{chat_id: string, speaker: string|null}>}
+ */
+export const setChatSpeaker = async (userId, chatId, speaker) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/chats/${encodeURIComponent(chatId)}/speaker`, {
+    method: 'PATCH',
+    body: { speaker: speaker || null },
+    fallback: 'Failed to update who is talking in this chat',
+  });
+
+/**
  * Mark a chat read (`unread` false: last_read_at = now) or unread again (`unread` true).
  * @returns {Promise<{chat_id: string, read: boolean}>}
  */

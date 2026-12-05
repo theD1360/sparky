@@ -66,6 +66,14 @@ NODE_TYPES: Tuple[NodeTypeSpec, ...] = (
             "it comes from cited knowledge)"
         ),
     ),
+    NodeTypeSpec(
+        "finding", DOMAIN, emittable=False,
+        description=(
+            "a diagnosis or root cause the agent established with tools, kept "
+            "privately for one user and unverified (written by note_finding only; "
+            "never merged, never shown in the per-turn context)"
+        ),
+    ),
     # -- persona (per user)
     NodeTypeSpec(
         "preference", PERSONA, mergeable=True, default_relation="PREFERS",

@@ -61,6 +61,7 @@ async def merge_duplicates(
     dry_run: bool = False,
     judge: Optional[Any] = None,
     compiler: Optional[Any] = None,
+    apply_summaries: bool = False,
 ) -> Dict[str, Any]:
     """Apply the insert-time duplicate rules to a user's EXISTING data.
 
@@ -73,6 +74,9 @@ async def merge_duplicates(
        "same claim"; a private domain note also merges without the judge at
        cosine >= 0.80 with high label overlap (the insert-time rule) and any
        same-type pair at >= 0.88. A failing judge never merges.
+
+    4. repeated summaries are only REPORTED (``summaries_cleaned`` counts them) unless
+       ``apply_summaries`` is set (CLI ``--apply``).
 
     Idempotent. With ``dry_run`` nothing is written and no cache is touched.
     Returns ``{"exact": report, "entities": [...], "claims": [...], "removed": n}``.
@@ -91,6 +95,7 @@ async def merge_duplicates(
         "removed": exact["removed"] + sum(len(e["removed"]) for e in ent_report),
         "judge_errors": 0,
         "first_name_aliases_removed": repaired,
+        "summaries_cleaned": 0,
     }
     threshold = claims.same_claim_threshold()
     low = claims.private_note_merge_threshold()
@@ -184,7 +189,14 @@ async def merge_duplicates(
                 about.setdefault(target["id"], set()).update(
                     about.get(note["id"], set())
                 )
-    if report["removed"] and not dry_run:
+    # Earlier merges appended every rephrasing of a claim to the note's summary: keep
+    # the fullest wording of each claim (see ``knowledge_graph.summaries``).
+    report["summaries_cleaned"] = await clean_note_summaries(
+        store, user_id,
+        [n for n in await store.cleanup_notes(user_id) if n["id"] not in gone],
+        dry_run=dry_run or not apply_summaries,
+    )
+    if (report["removed"] or (report["summaries_cleaned"] and apply_summaries)) and not dry_run:
         if compiler is None:
             from knowledge_graph.compiler import GraphCompiler
 
@@ -194,6 +206,68 @@ async def merge_duplicates(
 
         await flush_resource_events()
     return report
+
+
+async def clean_note_summaries(
+    store: KGStore, user_id: str, notes: List[Dict[str, Any]], *, dry_run: bool = True
+) -> int:
+    """Rewrite the summaries of ``notes`` that repeat themselves; returns how many were
+    (or, by default, only would be) rewritten. Dry run unless told otherwise."""
+    from knowledge_graph.summaries import clean_summary
+
+    todo = []
+    for n in notes:
+        old = n.get("summary") or ""
+        new = clean_summary(old)
+        if new != old:
+            todo.append((n["id"], new))
+    if todo and not dry_run:
+        async with store.session() as s:
+            for node_id, summary in todo:
+                await s.execute(
+                    text(
+                        "UPDATE kg_nodes SET summary = :summary, updated_at = now() "
+                        "WHERE id = :id AND user_id = :user_id"
+                    ),
+                    {"summary": summary, "id": node_id, "user_id": user_id},
+                )
+    return len(todo)
+
+
+async def remove_empty_legacy_nodes(
+    store: KGStore, *, dry_run: bool = False
+) -> List[Dict[str, Any]]:
+    """Delete shared nodes that migration 010 copied from the old graph with no text:
+    a ``concept`` / ``fact`` with a blank summary, no embedding-bearing content, no edge
+    of any kind and no recorded sources (nothing links to them and nothing was learned
+    from them). Their description, if any, only lives in ``provenance.legacy_properties``.
+    Anything with an edge or evidence is kept. Returns the nodes removed (or found)."""
+    where = """
+        n.namespace = CAST('domain' AS kg_namespace)
+          AND n.user_id IS NULL
+          AND n.node_type IN ('concept', 'fact')
+          AND COALESCE(BTRIM(n.summary), '') = ''
+          AND n.provenance ? 'legacy_node_id'
+          AND COALESCE(jsonb_array_length(
+                CASE WHEN jsonb_typeof(n.provenance->'sources') = 'array'
+                     THEN n.provenance->'sources' ELSE '[]'::jsonb END), 0) = 0
+          AND NOT EXISTS (SELECT 1 FROM kg_edges e
+                          WHERE e.source_id = n.id OR e.target_id = n.id)
+    """
+    async with store.session() as s:
+        if dry_run:
+            sql = text(
+                "SELECT n.id, n.node_type, n.label, n.provenance->>'legacy_node_id' AS legacy_id "
+                f"FROM kg_nodes n WHERE {where} ORDER BY n.created_at, n.id"
+            )
+        else:
+            # The whole predicate again in the DELETE: an edge or source added since
+            # a listing keeps its node.
+            sql = text(
+                f"DELETE FROM kg_nodes n WHERE {where} "
+                "RETURNING n.id, n.node_type, n.label, n.provenance->>'legacy_node_id' AS legacy_id"
+            )
+        return [dict(r) for r in (await s.execute(sql)).mappings().all()]
 
 
 async def merge_duplicate_entities(

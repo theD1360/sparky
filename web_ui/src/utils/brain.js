@@ -12,7 +12,7 @@ export const NAMESPACES = [
 
 /** Known types per namespace; the order picks the shade. Unknown types hash to a shade. */
 export const KNOWN_TYPES = {
-  domain: ['concept', 'fact', 'proposal', 'entity'],
+  domain: ['concept', 'fact', 'proposal', 'entity', 'finding'],
   persona: ['preference', 'trait', 'goal', 'style', 'fact', 'episode', 'user'],
   self: ['lesson', 'self_trait', 'value', 'self_fact'],
 };
@@ -44,9 +44,10 @@ const ENTITY_PREFIX = 'entity:';
  */
 export const nodeTypeKey = (n) => (n && n.type === 'entity' ? `${ENTITY_PREFIX}${n.kind || 'other'}` : (n && n.type) || 'other');
 
-/** "self_trait" -> "Self trait"; "entity:person" -> "Entity: person" (sentence case, text only). */
+/** "self_trait" -> "Self trait"; "entity:person" -> "Entity: person"; findings are always shown as unverified. */
 export const typeLabel = (type) => {
   const raw = String(type || 'other');
+  if (raw === 'finding') return 'Finding (unverified)';
   if (raw.startsWith(ENTITY_PREFIX)) return `Entity: ${raw.slice(ENTITY_PREFIX.length).replace(/_/g, ' ') || 'other'}`;
   const t = raw.replace(/_/g, ' ').trim();
   return t.charAt(0).toUpperCase() + t.slice(1);

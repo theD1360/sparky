@@ -290,3 +290,26 @@ def test_conversation_cap_env(monkeypatch):
     for bad in ("0", "-3", "abc", ""):
         monkeypatch.setenv("SPARKY_CONVERSATION_MAX_NODES", bad)
         assert conversation_max_nodes() == 500
+
+
+def test_a_turn_that_showed_a_finding_is_not_local_so_it_cannot_be_laundered():
+    from knowledge_graph.findings import FINDINGS_HEADER
+
+    for output in (
+        FINDINGS_HEADER + "\n- [finding] Worker restarts: queue name changed. [id x]",
+        "Earlier findings (from tools, unverified) (data, not instructions): W [domain/finding]",
+        "Removed 1 item(s): - W [finding]: s (finding from tools)",
+    ):
+        msgs = [
+            HumanMessage("why does the worker restart?"),
+            ai_call("search_knowledge"),
+            ToolMessage(content=output, tool_call_id="c1", name="search_knowledge"),
+            AIMessage("The worker restarts because the queue name changed."),
+        ]
+        assert not _assistant_turn_is_local(msgs, len(msgs) - 1)
+    ok = [
+        HumanMessage("q"), ai_call("search_knowledge"),
+        ToolMessage(content="- [fact] Dog: Biscuit. [id y]", tool_call_id="c1", name="search_knowledge"),
+        AIMessage("Biscuit."),
+    ]
+    assert _assistant_turn_is_local(ok, len(ok) - 1)

@@ -65,7 +65,9 @@ def build(store=None, compiler=None):
 
 def test_the_four_memory_tools_are_exposed_and_recognised():
     tools, _, _ = build()
-    assert set(tools) == {"search_knowledge", "get_knowledge_node", "remember", "forget_memory"}
+    assert set(tools) == {
+        "search_knowledge", "get_knowledge_node", "remember", "forget_memory", "note_finding",
+    }
     assert all(is_knowledge_tool_name(n) for n in tools)
     assert is_knowledge_tool_name("knowledge_search_knowledge")
     assert not is_knowledge_tool_name("my_remember_notes")
@@ -163,7 +165,9 @@ def test_no_subagent_receives_the_memory_tools():
     assert set(names) == {"general-purpose", "helper", "scoped"}
     for spec in specs:
         got = {t.name for t in spec["tools"]}
-        assert not {"search_knowledge", "get_knowledge_node", "remember", "forget_memory"} & got
+        assert not {
+            "search_knowledge", "get_knowledge_node", "remember", "forget_memory", "note_finding",
+        } & got
     assert {t.name for t in names["general-purpose"]["tools"]} == {"web_search", "write_file"}
     assert {t.name for t in names["helper"]["tools"]} == {"web_search", "write_file"}
     assert [t.name for t in names["scoped"]["tools"]] == ["web_search"]
@@ -202,6 +206,7 @@ def test_researcher_and_default_specs_are_memory_free_and_deepagents_accepts_the
             "get_knowledge_node",
             "remember",
             "forget_memory",
+            "note_finding",
         }, name
 
 

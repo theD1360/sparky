@@ -1,0 +1,63 @@
+# Code map
+
+This page maps the repository: where each part of Sparky lives and what to read first for common changes.
+
+```text
+sparky/
+├── agent/                 Python backend (package root is agent/src)
+│   ├── src/               Source (importable with PYTHONPATH=agent/src)
+│   ├── tests/             pytest suite
+│   ├── prompts/           LLM prompt files (identity, research, compiler prompts)
+│   ├── scripts/           init-sparky-db.sql and one-off maintenance scripts
+│   ├── mcp.example.json   Template for agent/mcp.json
+│   └── pyproject.toml     Dependencies and tool settings (Poetry)
+├── web_ui/                React app (Create React App)
+├── docs/                  This documentation (MkDocs)
+├── docker-compose.yml     Development stack
+├── Dockerfile             Backend image
+├── Makefile               build-ui, deploy-ui, clean
+└── .env.example           Environment template
+```
+
+## Backend, `agent/src`
+
+| Folder | What is in it |
+|--------|---------------|
+| `servers/chat/` | The FastAPI app. `chat_server.py` holds the app, the WebSocket endpoint, file upload, and the `ConnectionManager`. `turns.py` is the `TurnRunner` (detached turns, stop, approvals). `routes/` has one module per area (auth, chats, user, admin, user_management, brain, self_model, scheduled_tasks, oauth_apps, models, prompts, resources, health). `mcp/` is the remote MCP server and OAuth. |
+| `sparky/` | The agent. `agent_orchestrator.py` (a turn), `providers/langchain_provider.py` (the Deep Agents graph), `agent_runtime.py` (backend, permissions, approvals, call limits), `context_assembler.py`, `checkpointing.py`, `chat_models.py`, `langchain_toolchain.py` and `mcp_toolkit.py` (MCP tools), `middleware/` (message middleware), `task_queue.py`, `turn_notes.py`. |
+| `knowledge_graph/` | The memory system: `compiler.py`, `store.py`, `schema.py`, `kg_types.py` (the type registry), `recall.py` (the agent's memory tools), `self_model.py`, `relevance.py`, `brain.py`, `retention.py`, `backfill.py`, `maintenance.py`. |
+| `commands/` | The command bus and the worker: `worker.py`, `commands.py`, `handlers/`, `idle_compile.py`, `scheduled_sweep.py`, `reconcile.py`, `enqueue.py`. |
+| `services/` | Business logic: auth, users, chats, files, messages, model catalog, scheduling (`schedule_math.py`, `scheduled_task_service.py`, `schedule_tools.py`), `url_guard.py`, `user_mcp.py`. |
+| `database/` | SQLAlchemy models (`models.py`, `kg_models.py`, `auth_models.py`, `oauth_models.py`), `repository.py`, `embeddings.py`, and `migrations/versions/` (Alembic). |
+| `models/` | Pydantic models for the WebSocket (`websocket.py`, `enums.py`). |
+| `events/` | The internal event bus and resource events. |
+| `middleware/` | `auth_middleware.py`: JWT dependencies and `require_admin`. |
+| `cli/` | The `sparky` command (Typer). |
+| `client/` | The terminal client. |
+| `tools/knowledge/` | The `knowledge` MCP server (workflows and prompts). |
+| `badmcp/` | MCP configuration loading (`config.py`, `mcp_json.py`). The name is historical. |
+| `utils/` | Small helpers. |
+
+The type registry in `knowledge_graph/kg_types.py` is the one place that defines node types and relations. A test keeps the tables in [The knowledge graph](../concepts/knowledge-graph.md) in sync with it.
+
+## Where to start
+
+| To change | Start in |
+|-----------|----------|
+| What the agent is told | `agent/prompts/identity_prompt.md`, `context_assembler.py` |
+| What needs approval or is blocked | `sparky/agent_runtime.py` (`SENSITIVE_WRITE_PATHS`, `build_permissions`) |
+| How a chat turn runs | `sparky/agent_orchestrator.py`, `servers/chat/turns.py` |
+| What Sparky learns | `knowledge_graph/compiler.py`, the extraction prompt, `kg_types.py` |
+| An API route | `servers/chat/routes/<area>.py`, then register it in `chat_server.py` |
+| A remote MCP tool | `servers/chat/mcp/tools_<area>.py`, see [Remote MCP server](../reference/mcp-server.md#adding-a-tool) |
+| A CLI command | `cli/<group>.py`, register in `cli/__init__.py` |
+| The database schema | a new file in `database/migrations/versions/` (`sparky db create`) |
+| A background job | `commands/` |
+
+## Frontend
+
+See [Web UI architecture](web-ui-architecture.md).
+
+## Naming leftovers
+
+The project used to be called BadRobot. You will still see `badmcp`, `tests/badrobot`, the `metamcp_*` default database names and `badrobot_ui_node_modules` in comments. They are harmless historical names.

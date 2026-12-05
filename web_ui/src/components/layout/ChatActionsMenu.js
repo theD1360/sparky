@@ -8,10 +8,11 @@ import {
   Check as CheckIcon,
   PsychologyAltOutlined as LearningIcon,
   MarkChatUnreadOutlined as UnreadIcon,
+  RecordVoiceOverOutlined as SpeakerIcon,
 } from '@mui/icons-material';
 
 /** Rename / archive / don't-learn toggle / delete menu for a chat (unarchive / delete for archived chats). */
-function ChatActionsMenu({ anchorEl, archived, learningEnabled = true, onToggleLearning, onMarkUnread, onClose, onExited, onRename, onArchive, onUnarchive, onDelete }) {
+function ChatActionsMenu({ anchorEl, archived, learningEnabled = true, onToggleLearning, onSetSpeaker, onMarkUnread, onClose, onExited, onRename, onArchive, onUnarchive, onDelete }) {
   const items = archived
     ? [
         <MenuItem key="unarchive" onClick={onUnarchive}>
@@ -44,6 +45,12 @@ function ChatActionsMenu({ anchorEl, archived, learningEnabled = true, onToggleL
           <ListItemIcon><LearningIcon fontSize="small" /></ListItemIcon>
           <ListItemText>Don&apos;t learn from this chat</ListItemText>
           {!learningEnabled && <CheckIcon fontSize="small" sx={{ ml: 1.5 }} />}
+        </MenuItem>
+      )}
+      {onSetSpeaker && !archived && (
+        <MenuItem key="speaker" onClick={onSetSpeaker}>
+          <ListItemIcon><SpeakerIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>Someone else is talking…</ListItemText>
         </MenuItem>
       )}
       <Divider key="divider" />

@@ -83,11 +83,19 @@ DROP_CONVERSATION_CAP = "conversation_over_cap"
 DROP_TOOL_DERIVED_TEXT = "tool_derived_text"
 # The owner already holds ``SPARKY_CONVERSATION_MAX_NODES`` private notes.
 DROP_CONVERSATION_USER_CAP = "conversation_user_cap"
+# A persona fact/preference about the account owner extracted from a chat that
+# someone else (a named speaker) is driving.
+DROP_SPEAKER_NOT_OWNER = "speaker_not_owner"
 
 # ``provenance.origin`` of a domain node learned from a conversation instead of
 # a cited source. Such a node is PRIVATE to the chat owner (``user_id`` set).
 ORIGIN_CONVERSATION = "conversation"
 CONVERSATION_NODE_TYPES = ("concept", "fact")
+# ``provenance.origin`` of a ``finding`` node: something the agent established with
+# tools (``note_finding``). Private to one user, unverified, kept apart from the
+# conversation-derived notes (it is neither merged with them nor screened as them).
+ORIGIN_TOOL_FINDING = "tool_finding"
+FINDING_NODE_TYPE = "finding"
 MAX_CONVERSATION_NODES_PER_COMPILE = 8
 # A conversation-derived note needs a verified snippet of at least this many
 # normalised characters (a 3-letter snippet such as "the" matches any text).
@@ -432,6 +440,49 @@ def subject_key_of(provenance: Any) -> str:
         if isinstance(subject, dict):
             return str(subject.get("key") or "")
     return ""
+
+
+MAX_CHAT_SPEAKER_CHARS = 60
+
+
+def clean_chat_speaker(value: Any) -> Optional[str]:
+    """The per-chat "someone else is talking" name as safe single-line data.
+
+    Control characters and newlines are dropped, quotes and angle brackets are
+    removed (it is quoted into prompts), whitespace is collapsed and the result is
+    capped at ``MAX_CHAT_SPEAKER_CHARS``. ``None``/empty means the owner speaks.
+    """
+    if not isinstance(value, str):
+        return None
+    text = "".join(
+        " " if ch.isspace() else ch
+        for ch in value
+        if ch.isspace() or unicodedata.category(ch)[0] != "C"
+    )
+    text = re.sub(r"[\"`<>():;\[\]{}*#]", "", text)
+    text = " ".join(text.split())[:MAX_CHAT_SPEAKER_CHARS].strip()
+    return text or None
+
+
+# Names that would pass for the owner or the system itself.
+RESERVED_SPEAKER_NAMES = frozenset({
+    "user", "the user", "owner", "the owner", "account owner", "the account owner",
+    "me", "i", "system", "assistant", "sparky", "human",
+})
+
+
+def check_chat_speaker(value: Any, owner_names: Any = ()) -> Optional[str]:
+    """``clean_chat_speaker`` that raises ``ValueError`` for a reserved name (the
+    owner, the system, the assistant) or one of the owner's own names."""
+    name = clean_chat_speaker(value)
+    if name is None:
+        return None
+    folded = name.casefold()
+    if folded in RESERVED_SPEAKER_NAMES or folded in {
+        " ".join(str(n).split()).casefold() for n in (owner_names or ()) if n
+    }:
+        raise ValueError("that name cannot be used: it means the account owner or the system")
+    return name
 
 
 def clean_speaker(value: Any) -> str:

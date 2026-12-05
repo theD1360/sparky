@@ -4,7 +4,7 @@ import ReconnectingWebSocket from 'reconnecting-websocket';
 import { apiUrl, getChatWsUrl } from './config';
 import { Box, CircularProgress, Drawer, useMediaQuery, useTheme } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { Composer, ChatHeader, MessageList, EmptyHeading, Suggestions } from './components/chat';
+import { Composer, ChatHeader, MessageList, EmptyHeading, Suggestions, SpeakerDialog } from './components/chat';
 import { buildMessagesFromHistory, cancelledStatusText, isDuplicateReply, isIdleStatus, isRunningStatus, userMessageFromFrame } from './components/chat/chatHistory';
 import { applyApprovalResolved, approvalEntryFromFrame, resumesTurn, upsertApproval, withPendingApprovals } from './components/chat/approval';
 import SpeechOutput from './components/chat/SpeechOutput';
@@ -25,7 +25,7 @@ import { deleteChat } from './services/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { qk } from './query/keys';
 import { applyResourceEvent } from './query/resourceEvents';
-import { addOptimisticRow, isLearningEnabled, removeOptimisticRow, setModelInList } from './query/chatCache';
+import { addOptimisticRow, chatSpeaker, isLearningEnabled, removeOptimisticRow, setModelInList } from './query/chatCache';
 import { useChats } from './query/hooks/useChats';
 import { useModels } from './query/hooks/useModels';
 import {
@@ -35,6 +35,7 @@ import {
   useDeleteChat,
   useSetChatModel,
   useSetChatLearning,
+  useSetChatSpeaker,
   useMarkChatUnread,
 } from './query/hooks/useChatMutations';
 import { DEFAULT_CHAT_NAME, provisionalTitle } from './components/chat/chatTitle';
@@ -86,6 +87,8 @@ function App({ onAppearanceChange }) {
   const deleteChatMutation = useDeleteChat();
   const setChatModelMutation = useSetChatModel();
   const setChatLearningMutation = useSetChatLearning();
+  const setChatSpeakerMutation = useSetChatSpeaker();
+  const [speakerDialogChatId, setSpeakerDialogChatId] = useState(null);
   const markChatUnreadMutation = useMarkChatUnread();
 
   // Responsive design
@@ -1966,6 +1969,7 @@ function App({ onAppearanceChange }) {
               maxTokens={MAX_TOKENS}
               isSmallMobile={isSmallMobile}
               learningEnabled={isOnTasksRoute || isOnBrainRoute || isLearningEnabled(titleChat)}
+              speaker={isOnTasksRoute || isOnBrainRoute ? '' : chatSpeaker(titleChat)}
             />
 
             {isOnTasksRoute ? (
@@ -2105,6 +2109,10 @@ function App({ onAppearanceChange }) {
               setChatLearningMutation.mutate({ chatId: chatMenu.chatId, enabled: !isLearningEnabled(menuChat) });
               closeChatMenu();
             }}
+            onSetSpeaker={() => {
+              setSpeakerDialogChatId(chatMenu.chatId);
+              closeChatMenu();
+            }}
             onMarkUnread={() => {
               suppressToastFor(chatMenu.chatId);
               holdUnread(chatMenu.chatId);
@@ -2142,6 +2150,20 @@ function App({ onAppearanceChange }) {
               setDeleteTarget(chatMenu.chatId);
               closeChatMenu();
             }}
+          />
+
+          <SpeakerDialog
+            open={Boolean(speakerDialogChatId)}
+            speaker={chatSpeaker(userChats.find((c) => c.chat_id === speakerDialogChatId))}
+            onSave={(name) => {
+              setChatSpeakerMutation.mutate({ chatId: speakerDialogChatId, speaker: name });
+              setSpeakerDialogChatId(null);
+            }}
+            onClear={() => {
+              setChatSpeakerMutation.mutate({ chatId: speakerDialogChatId, speaker: null });
+              setSpeakerDialogChatId(null);
+            }}
+            onClose={() => setSpeakerDialogChatId(null)}
           />
 
           <ConfirmDialog

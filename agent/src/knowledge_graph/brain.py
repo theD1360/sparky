@@ -61,7 +61,12 @@ from urllib.parse import urlsplit
 from sqlalchemy import text
 
 from knowledge_graph import relevance as _relevance
-from knowledge_graph.schema import ENTITY_NODE_TYPE, ORIGIN_CONVERSATION, PERSONA_NODE_TYPES
+from knowledge_graph.schema import (
+    ENTITY_NODE_TYPE,
+    ORIGIN_CONVERSATION,
+    ORIGIN_TOOL_FINDING,
+    PERSONA_NODE_TYPES,
+)
 from knowledge_graph.self_model import SELF_NAMESPACE
 from knowledge_graph.store import EDGE_WEIGHT_MAX, persona_min_evidence
 
@@ -355,8 +360,8 @@ async def load_visible(
                 "active": True,
                 "degree": int(r["degree"] or 0),
             }
-            if r["origin"] == ORIGIN_CONVERSATION:
-                nodes[str(r["id"])]["origin"] = ORIGIN_CONVERSATION
+            if r["origin"] in (ORIGIN_CONVERSATION, ORIGIN_TOOL_FINDING):
+                nodes[str(r["id"])]["origin"] = r["origin"]
             if r["node_type"] == ENTITY_NODE_TYPE:
                 nodes[str(r["id"])]["kind"] = r["kind"] or "other"
     sql_ids = set(nodes)
@@ -658,8 +663,8 @@ def _public_node(n: Dict[str, Any], pos: Optional[List[float]]) -> Dict[str, Any
         "y": y,
         "z": z,
     }
-    if n.get("origin") == ORIGIN_CONVERSATION:
-        out["origin"] = ORIGIN_CONVERSATION  # private, learned from a chat
+    if n.get("origin") in (ORIGIN_CONVERSATION, ORIGIN_TOOL_FINDING):
+        out["origin"] = n["origin"]  # private: learned from a chat / found with tools
     if n.get("kind"):
         out["kind"] = n["kind"]  # entities: person, project, organisation, ...
     return out
@@ -819,7 +824,7 @@ def can_forget(node: Dict[str, Any], admin: bool) -> bool:
     if node["namespace"] == "persona":  # only the caller's own nodes are loaded
         return node["type"] in PERSONA_NODE_TYPES
     if node["namespace"] == "domain":  # only the caller's own private nodes are loaded
-        return node.get("origin") == ORIGIN_CONVERSATION
+        return node.get("origin") in (ORIGIN_CONVERSATION, ORIGIN_TOOL_FINDING)
     if node["namespace"] == SELF_NAMESPACE:
         return admin
     return False
@@ -883,6 +888,13 @@ async def get_node_detail(
             ):
                 node["origin"] = ORIGIN_CONVERSATION
                 node["speaker"] = prov.get("speaker")
+            elif (
+                r["namespace"] == "domain"
+                and r["node_type"] == "finding"
+                and isinstance(prov, dict)
+                and prov.get("origin") == ORIGIN_TOOL_FINDING
+            ):
+                node["origin"] = ORIGIN_TOOL_FINDING
             if r["node_type"] == ENTITY_NODE_TYPE and isinstance(prov, dict):
                 ent = prov.get("entity") if isinstance(prov.get("entity"), dict) else {}
                 node["kind"] = ent.get("kind") or "other"
@@ -1008,6 +1020,11 @@ async def get_node_detail(
         public["origin"] = ORIGIN_CONVERSATION
         public["speaker"] = node.get("speaker") or "user"
         public["uncited"] = True
+    elif node.get("origin") == ORIGIN_TOOL_FINDING:
+        # found by the agent with tools: private, no speaker, not verified
+        public["origin"] = ORIGIN_TOOL_FINDING
+        public["uncited"] = True
+        public["unverified"] = True
     if node.get("kind"):
         public["kind"] = node["kind"]
         public["aliases"] = node.get("aliases") or []

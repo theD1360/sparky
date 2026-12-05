@@ -32,7 +32,7 @@ from .logging_config import setup_logging
 from .middleware import BaseMiddleware, MiddlewareRegistry, ToolCallContext
 from .providers import LLMProvider
 from .tool_registry import ToolResult
-from .turn_notes import CURRENT_TURN
+from .turn_notes import CURRENT_SPEAKER, CURRENT_TURN
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -55,6 +55,7 @@ SYNTHETIC_USER_IDS = frozenset({"agent", "default"})
 
 class AgentOrchestrator:
     _last_add_task_time = None
+    _turn_speaker: Optional[str] = None  # non-owner speaker of the turn in progress
     """Agent orchestrator that coordinates chat interactions with LLM providers.
 
     This class serves as the orchestration layer, tying together:
@@ -141,6 +142,7 @@ class AgentOrchestrator:
         # has no approver: a pause is rejected automatically and the agent carries on.
         self.interactive_approvals: bool = False
         self._turn_system_context: Optional[str] = None
+        self._turn_speaker: Optional[str] = None  # non-owner speaker of the turn in progress
         self._turn_text: str = ""  # what the user typed in the paused/running turn
         self._turn_query: str = ""
         self._turn_extra_context: Optional[str] = None
@@ -946,6 +948,15 @@ class AgentOrchestrator:
             return None
         return self._user_id
 
+    async def _chat_speaker(self) -> Optional[str]:
+        """Who is talking in this chat when it is not the account owner (set per
+        chat by the owner), else None. Never raises."""
+        try:
+            return await self._get_self_store().chat_speaker(self._thread_id)
+        except Exception:
+            logger.debug("Could not read the chat speaker", exc_info=True)
+            return None
+
     def _runtime_facts(self) -> Dict[str, Any]:
         """Facts the code knows for certain about this turn (the "Runtime" lines of
         the context block): the model id serving it, the backend mode, whether shell
@@ -1084,6 +1095,8 @@ class AgentOrchestrator:
         stored = False  # the user's message reached the chat history
         seed_messages = None
         try:
+            # Who is talking, fixed for the whole turn and stamped on its human message.
+            self._turn_speaker = await self._chat_speaker()
             # Rows of a cancelled earlier turn may still be queued; write them now so
             # they cannot land after this turn's user row.
             await self._drain_writer()
@@ -1143,7 +1156,7 @@ class AgentOrchestrator:
                 context_query,
                 extra_system_context=extra_system_context,
                 thread_id=self._thread_id,
-                runtime=self._runtime_facts(),
+                runtime={**self._runtime_facts(), "speaker": self._turn_speaker},
             )
         except (Exception, asyncio.CancelledError) as exc:
             # Cancelled or failed before the graph saw the message: the thread must still
@@ -1204,7 +1217,11 @@ class AgentOrchestrator:
                 await self.events.async_dispatch(BotEvents.MESSAGE_SENT, message)
             record = getattr(self.provider, "record_unstarted_turn", None)
             if record is not None:
-                await record(self._thread_id, message, exc, seed_messages)
+                speaker_token = CURRENT_SPEAKER.set(self._turn_speaker)
+                try:
+                    await record(self._thread_id, message, exc, seed_messages)
+                finally:
+                    CURRENT_SPEAKER.reset(speaker_token)
             await self._drain_writer()
         except BaseException as inner:  # noqa: BLE001
             if isinstance(inner, (KeyboardInterrupt, SystemExit)):
@@ -1234,6 +1251,7 @@ class AgentOrchestrator:
         # Set explicitly per top-level turn (the default is False): only an
         # attended, non-MCP turn may write self notes.
         self_token = CURRENT_SELF_WRITES_OK.set(self._self_writes_allowed())
+        speaker_token = CURRENT_SPEAKER.set(self._turn_speaker)
         try:
             response = await call()
             response = await self._reject_pauses(response)
@@ -1252,6 +1270,7 @@ class AgentOrchestrator:
             CURRENT_USER_TEXT.reset(text_token)
             CURRENT_THREAD_ID.reset(thread_token)
             CURRENT_SELF_WRITES_OK.reset(self_token)
+            CURRENT_SPEAKER.reset(speaker_token)
         self._history_checked = True
 
         # Tool/thought rows are written in the background; wait (bounded) for them
@@ -1345,12 +1364,13 @@ class AgentOrchestrator:
         self.pending_interrupt = None
         if self._is_mcp_source():
             await self._taint_self_evidence()
+        self._turn_speaker = await self._chat_speaker()
         system_context = await self.context_assembler.assemble(
             self._context_user_id(),
             self._turn_query,
             extra_system_context=self._turn_extra_context,
             thread_id=self._thread_id,
-            runtime=self._runtime_facts(),
+            runtime={**self._runtime_facts(), "speaker": self._turn_speaker},
         )
         self._turn_system_context = system_context
         executed_tool_calls: list = []
