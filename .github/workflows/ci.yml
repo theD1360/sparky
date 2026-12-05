@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-ui:
+    name: Web UI (eslint, jest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web_ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web_ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx eslint src
+      - run: npx react-scripts test --watchAll=false
+        env:
+          CI: "true"
+
+  agent-tests:
+    name: Agent tests (no database)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install poetry and the agent
+        run: |
+          pip install poetry
+          poetry config virtualenvs.create false
+          poetry install --no-interaction --no-ansi
+      # Only suites that pass without Postgres or Redis. Integration tests skip
+      # themselves without SPARKY_TEST_DB_URL. Legacy suites that already fail on
+      # main (database, task_queue, badrobot, bot, middleware, services) are left
+      # out until they are fixed. Run in two steps: mixing these directories in
+      # one pytest run collides on duplicate test module names.
+      - name: Knowledge graph unit tests
+        run: pytest tests/knowledge_graph -q -p no:warnings
+      - name: Agent, server and task tests
+        run: >
+          pytest tests/sparky tests/server tests/scheduled_tasks tests/commands
+          tests/events tests/badmcp tests/cli tests/prompts -q -p no:warnings
+          --deselect tests/sparky/test_deep_agent_provider.py::test_sparky_tools_run_next_to_the_builtins

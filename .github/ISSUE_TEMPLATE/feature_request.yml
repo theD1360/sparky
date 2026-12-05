@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest an improvement or new capability
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work? Include UI or API sketches if you have them.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Chat and agent runtime
+        - Memory and knowledge graph
+        - MCP tools
+        - Web UI
+        - Scheduled tasks
+        - Deployment (Docker Compose)
+        - Docs
+        - Other
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Notes
+      options:
+        - label: This touches approval gates, the MCP URL guard, auth or memory privacy, so it needs extra care.
+        - label: I would like to work on this myself.
