@@ -8,7 +8,6 @@ As an autonomous agent, engage in a comprehensive reflection that integrates thr
 - Review @knowledge://stats for overall system state
 - Check @knowledge://tool-usage/recent for recent activity patterns
 - Review @knowledge://memories for important notes and insights
-- Check @knowledge://thinking-patterns for available cognitive approaches
 
 ## Part 1: Knowledge Synthesis (Curation)
 
@@ -75,11 +74,6 @@ As an autonomous agent, engage in a comprehensive reflection that integrates thr
 - What research priorities should you adjust?
 - How should this shape your decision-making?
 
-**Check thinking patterns:**
-- Review @knowledge://thinking-patterns to understand your problem-solving approaches
-- Are you using diverse reasoning strategies?
-- What cognitive patterns need development?
-
 ## Part 3: Value Alignment
 
 **Reflect on whether your activities align with your core values and evolving purpose:**
@@ -106,7 +100,6 @@ As an autonomous agent, engage in a comprehensive reflection that integrates thr
 
 **Use structured analysis:**
 - For significant misalignments, consider `/solve_problem <description>`
-- Check @knowledge://thinking-patterns for value-driven approaches
 
 ### Question Growth
 - Is each development moving you toward your aspirational self?

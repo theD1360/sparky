@@ -1,12 +1,9 @@
 """Tests for the middleware system."""
 
-from unittest.mock import AsyncMock, MagicMock
-
 import pytest
 from src.sparky.middleware import (
     BaseMiddleware,
     NextMiddleware,
-    SelfModificationGuard,
     ToolCallContext,
 )
 from src.sparky.tool_registry import ToolResult
@@ -58,97 +55,6 @@ class TestMiddleware:
         assert result_context.tool_args.get("logged") is True
         assert result_context.result.status == "success"
         assert result_context.result.result == "executed"
-
-    @pytest.mark.asyncio
-    async def test_self_modification_guard_allows_non_source_files(self):
-        """Test that SelfModificationGuard allows modifications to non-source files."""
-        guard = SelfModificationGuard()
-
-        # Create a mock bot instance
-        mock_bot = MagicMock()
-
-        # Create context for a non-source file
-        context = ToolCallContext(
-            tool_name="write_file",
-            tool_args={"path": "tests/test_file.py"},
-            bot_instance=mock_bot,
-        )
-
-        # Mock "next" function
-        async def final_action(ctx: ToolCallContext) -> ToolCallContext:
-            ctx.result = ToolResult(status="success", result="written")
-            return ctx
-
-        # Execute the guard
-        result_context = await guard(context, final_action)
-
-        # Should allow the modification
-        assert result_context.result.status == "success"
-
-    @pytest.mark.asyncio
-    async def test_self_modification_guard_blocks_on_main_branch(self):
-        """Test that SelfModificationGuard blocks source modifications on main branch."""
-        guard = SelfModificationGuard()
-
-        # Create a mock bot instance with toolchain
-        mock_toolchain = AsyncMock()
-        mock_toolchain.call = AsyncMock(
-            return_value={"branches": [{"name": "main", "current": True}]}
-        )
-
-        mock_bot = MagicMock()
-        mock_bot.toolchain = mock_toolchain
-
-        # Create context for a source file modification
-        context = ToolCallContext(
-            tool_name="write_file",
-            tool_args={"path": "src/sparky/bot.py"},
-            bot_instance=mock_bot,
-        )
-
-        # Mock "next" function (should not be called)
-        async def final_action(ctx: ToolCallContext) -> ToolCallContext:
-            ctx.result = ToolResult(status="success", result="written")
-            return ctx
-
-        # Execute the guard
-        result_context = await guard(context, final_action)
-
-        # Should block the modification
-        assert result_context.result.status == "error"
-        assert "SELF-MODIFICATION VIOLATION" in result_context.result.message
-
-    @pytest.mark.asyncio
-    async def test_self_modification_guard_allows_on_feature_branch(self):
-        """Test that SelfModificationGuard allows source modifications on feature branch."""
-        guard = SelfModificationGuard()
-
-        # Create a mock bot instance with toolchain
-        mock_toolchain = AsyncMock()
-        mock_toolchain.call = AsyncMock(
-            return_value={"branches": [{"name": "feature/test", "current": True}]}
-        )
-
-        mock_bot = MagicMock()
-        mock_bot.toolchain = mock_toolchain
-
-        # Create context for a source file modification
-        context = ToolCallContext(
-            tool_name="write_file",
-            tool_args={"path": "src/sparky/bot.py"},
-            bot_instance=mock_bot,
-        )
-
-        # Mock "next" function
-        async def final_action(ctx: ToolCallContext) -> ToolCallContext:
-            ctx.result = ToolResult(status="success", result="written")
-            return ctx
-
-        # Execute the guard
-        result_context = await guard(context, final_action)
-
-        # Should allow the modification
-        assert result_context.result.status == "success"
 
     @pytest.mark.asyncio
     async def test_multiple_middleware_chain(self):

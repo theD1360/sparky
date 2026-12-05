@@ -1,35 +1,5 @@
 {
   "mcpServers": {
-    "network": {
-      "command": "python",
-      "args": [
-        "src/tools/network/server.py"
-      ],
-      "description": "Comprehensive network tools: HTTP requests, WHOIS, DNS, subdomain enumeration, IP info, web stack detection",
-      "env": {
-        "PYTHONPATH": "${PYTHONPATH:-/app/agent/src}"
-      }
-    },
-    "code": {
-      "command": "python",
-      "args": [
-        "src/tools/code/server.py"
-      ],
-      "description": "Guarded code editing, execution, lint, and graph-powered code intelligence",
-      "env": {
-        "PYTHONPATH": "${PYTHONPATH:-/app/agent/src}",
-        "SPARKY_DB_URL": "${SPARKY_DB_URL}"
-      }
-    },
-    "filesystem": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-filesystem",
-        "${SPARKY_WORKSPACE:-/app}"
-      ],
-      "description": "Official filesystem MCP (browse/read/write/search within allowed workspace paths)"
-    },
     "git": {
       "command": "uvx",
       "args": [
@@ -38,26 +8,6 @@
         "${SPARKY_WORKSPACE:-/app}"
       ],
       "description": "Official git MCP (status, diff, log, commit, branch, checkout)"
-    },
-    "shell": {
-      "command": "python",
-      "args": [
-        "src/tools/shell/server.py"
-      ],
-      "description": "Shell command execution tools",
-      "env": {
-        "PYTHONPATH": "${PYTHONPATH:-/app/agent/src}"
-      }
-    },
-    "update": {
-      "command": "python",
-      "args": [
-        "src/tools/update/server.py"
-      ],
-      "description": "Update functionality",
-      "env": {
-        "PYTHONPATH": "${PYTHONPATH:-/app/agent/src}"
-      }
     },
     "fetch": {
       "command": "uvx",
@@ -78,20 +28,10 @@
       "args": [
         "src/tools/knowledge/server.py"
       ],
-      "description": "Tasks, workflows, thinking patterns and read-only knowledge search",
+      "description": "Tasks and workflows",
       "env": {
         "PYTHONPATH": "${PYTHONPATH:-/app/agent/src}",
         "SPARKY_DB_URL": "${SPARKY_DB_URL}"
-      }
-    },
-    "introspection": {
-      "command": "python",
-      "args": [
-        "src/tools/introspection/server.py"
-      ],
-      "description": "Introspection tools for system and self-monitoring",
-      "env": {
-        "PYTHONPATH": "${PYTHONPATH:-/app/agent/src}"
       }
     },
     "duckduckgo": {

@@ -1020,28 +1020,6 @@ class AgentOrchestrator:
         )
         await self.events.async_dispatch(BotEvents.MESSAGE_SENT, message)
 
-        # Estimate tokens for user message and expected response
-        try:
-            # Estimate user message tokens
-            message_tokens = self.token_service.estimate_user_message(message)
-            await self.token_service.emit_estimate(message_tokens, "message")
-
-            # Estimate expected response tokens
-            is_complex = self.token_service.detect_complexity(message)
-            response_tokens = self.token_service.estimate_expected_response(
-                message, is_complex
-            )
-            await self.token_service.emit_estimate(response_tokens, "expected_response")
-
-            logger.debug(
-                "Estimated %d tokens for message, %d for expected response (complex=%s)",
-                message_tokens,
-                response_tokens,
-                is_complex,
-            )
-        except Exception as e:
-            logger.warning("Failed to estimate message tokens: %s", e)
-
         executed_tool_calls = []
 
         # Small per-turn context block (directives, persona, relevant knowledge).

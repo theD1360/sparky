@@ -100,9 +100,11 @@ The middleware is automatically registered in:
 - **Task Server** (`src/servers/task/task_server.py`)
 
 Order of middlewares:
-1. `SelfModificationGuard()` - Prevents unauthorized modifications
-2. `ResourceFetchingMiddleware()` - Fetches resource content
-3. `CommandPromptMiddleware()` - Processes commands
+1. `ResourceFetchingMiddleware()` - Fetches resource content
+2. `CommandPromptMiddleware()` - Processes commands
+
+Protection of secrets and state is not a middleware any more: it is done by the
+Deep Agents `permissions` rules (see [agent_runtime.md](../core/agent_runtime.md)).
 
 ## Testing
 

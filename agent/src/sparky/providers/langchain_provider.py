@@ -47,29 +47,18 @@ from ..gemini_schema import (
     gemini_automatic_function_calling_kwarg,
     tools_with_gemini_safe_arg_schemas,
 )
+from ..agent_runtime import (
+    agent_backend_mode,
+    build_backend,
+    build_call_limits,
+    build_permissions,
+    read_only_subagent_middleware,
+)
 from .base import LLMProvider, ProviderConfig
 from .langchain_callbacks import LangChainEventCallbackHandler
 from .middleware_tool_wrapper import MiddlewareToolWrapper
 
 logger = logging.getLogger(__name__)
-
-# Tool names Deep Agents owns (file system, shell and sub-agents). A sparky tool
-# with one of these names is dropped so the built-in is used as-is. `execute` is
-# only offered by Deep Agents when its backend is a sandbox; on the default
-# backend it hides any tool with that name, so a sparky `execute` can't be kept.
-DEEP_AGENT_BUILTIN_TOOL_NAMES = frozenset(
-    {
-        "ls",
-        "read_file",
-        "write_file",
-        "edit_file",
-        "delete",
-        "glob",
-        "grep",
-        "execute",
-        "task",
-    }
-)
 
 # Used when neither config, env nor the model profile gives a context window.
 DEFAULT_CONTEXT_WINDOW = 128_000
@@ -92,7 +81,7 @@ _TURN_SYSTEM_CONTEXT: contextvars.ContextVar[Optional[str]] = contextvars.Contex
 
 # Sub-agent used by research mode (``/research``).
 RESEARCHER_SUBAGENT_NAME = "researcher"
-RESEARCHER_TOOL_HINTS = ("fetch", "search", "duckduckgo", "http_get")
+RESEARCHER_TOOL_HINTS = ("fetch", "search", "duckduckgo")
 RESEARCHER_SYSTEM_PROMPT = (
     "You are a research assistant. You receive one focused research task. "
     "Search the web and read the relevant pages with your tools. Report concrete "
@@ -194,6 +183,7 @@ class LangChainProvider(LLMProvider):
         super().__init__(config)
         self._safe_to_original: Dict[str, str] = {}
         self._original_tools: Dict[str, BaseTool] = {}
+        self._reporting_tool_names: frozenset = frozenset()
         self.agent: Optional[Any] = None  # Deep agent created with create_deep_agent
         self._checkpointer: Optional[Any] = None
         self._event_handler: Optional[Any] = None
@@ -354,23 +344,6 @@ class LangChainProvider(LLMProvider):
                         tools_with_gemini_safe_arg_schemas(langchain_tools)
                         or langchain_tools
                     )
-                shadowed = sorted(
-                    tool.name
-                    for tool in langchain_tools
-                    if tool.name in DEEP_AGENT_BUILTIN_TOOL_NAMES
-                )
-                if shadowed:
-                    logger.warning(
-                        "[langchain_provider] Dropping tools that clash with Deep "
-                        "Agents built-ins (the built-in is used instead): %s",
-                        shadowed,
-                    )
-                    langchain_tools = [
-                        tool
-                        for tool in langchain_tools
-                        if tool.name not in DEEP_AGENT_BUILTIN_TOOL_NAMES
-                    ]
-
                 # Store original tools for middleware access
                 for tool in langchain_tools:
                     self._original_tools[tool.name] = tool
@@ -387,6 +360,11 @@ class LangChainProvider(LLMProvider):
                     wrapped_tools = list(langchain_tools)
 
             self._wrapped_tools = wrapped_tools
+            # Tools that report their own TOOL_USE / TOOL_RESULT events (through
+            # the orchestrator); the callback handler reports all the others.
+            self._reporting_tool_names = (
+                frozenset(self._original_tools) if execute_tool_callback else frozenset()
+            )
             self._llm = llm
             self._checkpointer = checkpointer
             self._subagent_specs = subagents
@@ -394,6 +372,10 @@ class LangChainProvider(LLMProvider):
             # Build middleware list. The turn-context middleware comes first so every
             # model call (including after tool calls) carries the turn's context.
             middleware: List[Any] = [TurnContextMiddleware()]
+
+            # Per-run tool/model call limits: end the run with a final message
+            # instead of raising (see sparky.agent_runtime).
+            middleware.extend(build_call_limits())
 
             if ToolRetryMiddleware is not None:
                 middleware.append(
@@ -436,22 +418,28 @@ class LangChainProvider(LLMProvider):
                 )
 
             # Create a deep agent: sparky's tools plus Deep Agents' built-in file
-            # system and `task` sub-agent tools. Middleware passed here is merged
-            # by name, so sparky's SummarizationMiddleware (when configured)
-            # replaces the Deep Agents default one.
+            # tools, `execute` and `task` sub-agent tool. The backend decides
+            # whether those act on the real workspace; permissions protect
+            # secrets and state from the file tools. Middleware passed here is
+            # merged by name, so sparky's SummarizationMiddleware (when
+            # configured) replaces the Deep Agents default one.
+            backend_mode = agent_backend_mode()
             self.agent = create_deep_agent(
                 model=llm,
                 tools=wrapped_tools,
                 middleware=middleware,
                 subagents=self._resolve_subagents(subagents, wrapped_tools),
+                backend=build_backend(backend_mode),
+                permissions=build_permissions(backend_mode),
                 checkpointer=checkpointer,
             )
 
             logger.info(
                 "[langchain_provider] Created deep agent with %d LangChain tools "
-                "and %d custom middleware (checkpointer=%s)",
+                "and %d custom middleware (backend=%s, checkpointer=%s)",
                 len(wrapped_tools),
                 len(middleware),
+                backend_mode,
                 type(checkpointer).__name__ if checkpointer else None,
             )
 
@@ -511,6 +499,8 @@ class LangChainProvider(LLMProvider):
                         )
                         continue
                     spec["tools"] = web_tools
+                # Reads untrusted pages: no workspace, no execute, no writes.
+                spec.setdefault("middleware", read_only_subagent_middleware())
                 prompt = spec.get("system_prompt") or ""
                 if SAFETY_DIRECTIVES not in prompt:
                     spec["system_prompt"] = f"{prompt}\n\n{SAFETY_DIRECTIVES}".strip()
@@ -532,7 +522,12 @@ class LangChainProvider(LLMProvider):
             # memory tools; it keeps the same default middleware (filesystem,
             # summarisation) because declarative specs get that base stack.
             resolved.insert(
-                0, {**GENERAL_PURPOSE_SUBAGENT, "tools": list(safe_tools)}
+                0,
+                {
+                    **GENERAL_PURPOSE_SUBAGENT,
+                    "tools": list(safe_tools),
+                    "middleware": build_call_limits(subagent=True),
+                },
             )
         return resolved
 
@@ -607,7 +602,13 @@ class LangChainProvider(LLMProvider):
 
         callbacks = []
         if events and executed_tool_calls is not None:
-            callbacks.append(LangChainEventCallbackHandler(events, executed_tool_calls))
+            callbacks.append(
+                LangChainEventCallbackHandler(
+                    events,
+                    executed_tool_calls,
+                    wrapped_tool_names=self._reporting_tool_names,
+                )
+            )
 
         before = await self.get_thread_messages(thread_id)
         before_ids = {m.id for m in before if getattr(m, "id", None)}

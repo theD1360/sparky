@@ -18,7 +18,6 @@ This class contains events directly related to the bot's core operations and its
 *   `THOUGHT`: Emitted when the bot has an internal thought or reasoning step.
 *   `SUMMARIZED`: Defined, but not dispatched by the current code (summarization is done by `SummarizationMiddleware` inside the graph).
 *   `TOKEN_USAGE`: Actual token usage of a turn.
-*   `TOKEN_ESTIMATE`: Estimated tokens for a message or expected response.
 
 There are no knowledge or memory events any more. Knowledge is compiled in the background by the `CompileGraph` command (see [two_tier_memory.md](../architecture/two_tier_memory.md)), which is a command-bus message, not an event.
 

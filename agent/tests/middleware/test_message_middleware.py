@@ -8,7 +8,6 @@ from sparky.middleware import (
     MessageContext,
     MiddlewareType,
     ResponseContext,
-    ResponseFormatterMiddleware,
 )
 
 
@@ -359,21 +358,6 @@ class TestResponseMiddleware:
         )
         assert context.user_message == "hello"
         assert context.metadata == metadata
-
-    @pytest.mark.asyncio
-    async def test_response_formatter_middleware(self):
-        """Test the built-in ResponseFormatterMiddleware."""
-        middleware = ResponseFormatterMiddleware()
-
-        async def mock_next(ctx):
-            return ctx
-
-        context = ResponseContext(response="Hello World")
-        result = await middleware(context, mock_next)
-
-        # Should pass through unchanged by default
-        assert result.response == "Hello World"
-        assert result.modified_response is None
 
     @pytest.mark.asyncio
     async def test_custom_response_middleware(self):

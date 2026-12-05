@@ -55,7 +55,6 @@ Model Response
 ResponseDispatcher
     ↓
 [Response Middleware Chain]
-    - ResponseFormatterMiddleware (format output)
     - TranslationMiddleware (translate)
     - CustomMiddleware (your logic)
     ↓
@@ -72,7 +71,6 @@ Model wants to call tool
 ToolDispatcher
     ↓
 [Tool Middleware Chain]
-    - SelfModificationGuard (security)
     - ValidationMiddleware (validate args)
     - CustomMiddleware (your logic)
     ↓
@@ -123,9 +121,9 @@ Back to Model
 ### Implementation Layer
 
 **Files:**
-- `tool_middlewares.py` - Tool middleware implementations
+- `tool_middlewares.py` - (removed; no built-in tool middleware)
 - `message_middlewares.py` - Message middleware implementations
-- `response_middlewares.py` - Response middleware implementations
+- `response_middlewares.py` - (removed; no built-in response middleware)
 
 **Responsibility:** Concrete middleware behaviors
 

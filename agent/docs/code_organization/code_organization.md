@@ -14,7 +14,8 @@ The core bot logic and foundational components:
 - `initialization.py` - System initialization and setup
 - `task_queue.py` - Task queue management (stores tasks in knowledge graph)
 - `scheduled_tasks.py` - Scheduled task definitions and loading
-- `middleware.py` - Request/response middleware (e.g., SelfModificationGuard)
+- `middleware/` - Message middleware (slash commands, resource fetching, file attachments)
+- `agent_runtime.py` - Deep Agents backend, permissions and call limits
 - `event_types.py` - Event type definitions
 - `async_util.py` - Async utility functions
 - `constants.py` - Application constants
@@ -65,32 +66,18 @@ Command-line interface for managing the system:
 
 ### Tools (`src/tools/`)
 
-MCP tool servers organized by category:
+MCP tool servers written for Sparky:
 
-- `advanced_networking/` - Advanced networking tools
-- `calculator/` - Calculator tools
-- `code/` - Code editing and analysis tools
-- `encryption/` - Encryption/decryption tools
-- `filesystem/` - File system operations
-- `git_tool/` - Git operations
-- `introspection/` - System introspection
-- `knowledge_graph/` - Knowledge graph operations
-- `linter/` - Code linting
-- `miscellaneous/` - Miscellaneous utilities
-- `network/` - Network operations
-- `self_correction/` - Self-correction capabilities
-- `self_update/` - Self-update functionality
-- `shell/` - Shell command execution
-- `strings/` - String manipulation
+- `knowledge/` - Tasks and workflows
+
+Everything else comes from standard sources: third-party MCP servers listed in
+`mcp.json` (`git`, `fetch`, `time`, `duckduckgo`), the in-process memory tools
+(`knowledge_graph/recall.py`) and the Deep Agents built-ins (file tools,
+`execute`, `task`).
 
 ### Utilities (`src/utils/`)
 
 Shared utility modules:
-
-#### File Operations (`src/utils/file_ops/`)
-- `diff_edit.py` - Tolerant file editing with whitespace/indentation handling
-- `search_replace.py` - Search-replace parsing and validation
-- `__init__.py` - Exports file operation functions
 
 #### Event System (`src/utils/events/`)
 - Event bus and event handling utilities
@@ -147,9 +134,6 @@ from servers.task import TaskServer, AgentLoop, run_agent_loop
 from sparky.bot import Bot
 from sparky.knowledge import Knowledge
 from sparky.task_queue import create_task_queue
-
-# File operations
-from utils.file_ops import search_replace_edit_file
 ```
 
 ### Backward Compatibility
@@ -166,7 +150,6 @@ For backward compatibility, the server `__init__.py` files provide aliases:
 - `src/sparky/task_server.py` → `src/servers/task/task_server.py`
 - `src/sparky/textual_client.py` → `src/client/textual_client.py`
 - `src/sparky/ws_models.py` → `src/models/websocket.py`
-- `src/sparky/file_ops/` → `src/utils/file_ops/`
 - `src/tools/mcp_response.py` → `src/models/mcp.py`
 
 ### Breaking Changes

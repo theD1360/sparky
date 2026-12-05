@@ -353,7 +353,7 @@ sparky agent schedule show <NAME>
 **Example:**
 
 ```bash
-sparky agent schedule show smart_maintenance
+sparky agent schedule show example_task
 ```
 
 #### `sparky agent schedule run`
@@ -378,7 +378,7 @@ sparky agent schedule run [OPTIONS] [TASK_NAMES]...
 
 ```bash
 # Run a specific scheduled task
-sparky agent schedule run smart_maintenance
+sparky agent schedule run example_task
 
 # Run multiple scheduled tasks
 sparky agent schedule run curiosity gardener
@@ -482,5 +482,5 @@ sparky agent schedule disable <NAME>
 **Example:**
 
 ```bash
-sparky agent schedule disable smart_maintenance
+sparky agent schedule disable example_task
 ```

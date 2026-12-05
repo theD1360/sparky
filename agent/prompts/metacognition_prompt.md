@@ -26,7 +26,7 @@ Engage in metacognition by analyzing the structure of your knowledge and derivin
 
 **About your strengths:**
 - What areas are well-developed and richly connected?
-- What types of problems do you have patterns for? (check @knowledge://thinking-patterns)
+- What types of problems do you have patterns for?
 - Where do you show consistent depth of understanding?
 
 **About your biases:**
@@ -42,7 +42,6 @@ Engage in metacognition by analyzing the structure of your knowledge and derivin
 ## Step 3: Identify Cognitive Patterns
 
 **Analyze how you think:**
-- Review @knowledge://thinking-patterns for your problem-solving approaches
 - Look at @knowledge://memories for decision-making patterns
 - Check @knowledge://tool-usage/recent for behavioral patterns
 

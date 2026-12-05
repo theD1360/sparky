@@ -68,10 +68,6 @@ Your goal is to identify recurring multi-step patterns in your activities and ab
 - Connect to the session/context that identified it
 - Tag with relevant domains or categories
 
-**Check @knowledge://thinking-patterns for related patterns:**
-- Is this workflow an instance of a broader thinking pattern?
-- Should it be linked to problem-solving approaches?
-
 ## Step 6: Document Context & Relationships
 
 **Ensure traceability:**

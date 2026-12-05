@@ -1,13 +1,17 @@
 """LangChain callback handlers for event dispatching."""
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List, Optional
 
 from events import BotEvents
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.outputs import LLMResult
 
 logger = logging.getLogger(__name__)
+
+# Built-in tool output sent to the UI / stored in the history (the model still
+# receives the full output).
+MAX_BUILTIN_RESULT_CHARS = 20_000
 
 
 def _normalize_llm_content(content: Any) -> str:
@@ -36,16 +40,27 @@ def _normalize_llm_content(content: Any) -> str:
 class LangChainEventCallbackHandler(AsyncCallbackHandler):
     """Callback handler that dispatches events for tool calls and thoughts."""
 
-    def __init__(self, events: Any, executed_tool_calls: List[Dict[str, Any]]):
+    def __init__(
+        self,
+        events: Any,
+        executed_tool_calls: List[Dict[str, Any]],
+        wrapped_tool_names: Optional[Iterable[str]] = None,
+    ):
         """Initialize the callback handler.
 
         Args:
             events: Events system for dispatching events
             executed_tool_calls: List to append executed tool calls to
+            wrapped_tool_names: Names of the tools that report their own TOOL_USE /
+                TOOL_RESULT events through ``AgentOrchestrator.execute_tool_call``.
+                Every other tool (the Deep Agents built-ins: file tools,
+                ``execute``, ``task``) is reported from here instead.
         """
         super().__init__()
         self.events = events
         self.executed_tool_calls = executed_tool_calls
+        self._wrapped_tool_names = frozenset(wrapped_tool_names or ())
+        self._builtin_runs: Dict[Any, str] = {}
 
     async def on_llm_start(
         self, serialized: Dict[str, Any], prompts: List[str], **kwargs: Any
@@ -83,11 +98,15 @@ class LangChainEventCallbackHandler(AsyncCallbackHandler):
     ) -> None:
         """Called when a tool starts running.
 
-        Tool UI/persistence events are emitted from AgentOrchestrator.execute_tool_call
-        (reliable with MiddlewareToolWrapper). Here we only track executed_tool_calls.
+        Wrapped (MCP / in-process) tools emit their UI/persistence events from
+        AgentOrchestrator.execute_tool_call, so for them this only tracks
+        executed_tool_calls. Built-in tools are reported here.
         """
-        tool_name = serialized.get("name", "")
-        if isinstance(input_str, dict):
+        tool_name = serialized.get("name", "") or kwargs.get("name", "")
+        inputs = kwargs.get("inputs")
+        if isinstance(inputs, dict):
+            tool_args = inputs
+        elif isinstance(input_str, dict):
             tool_args = input_str
         else:
             try:
@@ -99,10 +118,24 @@ class LangChainEventCallbackHandler(AsyncCallbackHandler):
 
         self.executed_tool_calls.append({"name": tool_name, "arguments": tool_args})
 
-    async def on_tool_end(self, output: str, **kwargs: Any) -> None:
-        """Called when a tool finishes — events handled in execute_tool_call."""
-        return
+        if tool_name and tool_name not in self._wrapped_tool_names:
+            self._builtin_runs[kwargs.get("run_id")] = tool_name
+            await self.events.async_dispatch(BotEvents.TOOL_USE, tool_name, tool_args)
 
-    async def on_tool_error(self, error: Exception, **kwargs: Any) -> None:
-        """Called when a tool errors — events handled in execute_tool_call."""
-        return
+    async def _finish_builtin(self, run_id: Any, output: Any, status: str) -> None:
+        tool_name = self._builtin_runs.pop(run_id, None)
+        if tool_name is None:
+            return
+        content = getattr(output, "content", output)
+        text = content if isinstance(content, str) else str(content)
+        if len(text) > MAX_BUILTIN_RESULT_CHARS:
+            text = text[:MAX_BUILTIN_RESULT_CHARS] + "\n...[truncated]"
+        await self.events.async_dispatch(BotEvents.TOOL_RESULT, tool_name, text, status)
+
+    async def on_tool_end(self, output: Any, **kwargs: Any) -> None:
+        """Called when a tool finishes (built-in tools only; see on_tool_start)."""
+        await self._finish_builtin(kwargs.get("run_id"), output, "success")
+
+    async def on_tool_error(self, error: BaseException, **kwargs: Any) -> None:
+        """Called when a tool errors (built-in tools only; see on_tool_start)."""
+        await self._finish_builtin(kwargs.get("run_id"), str(error), "error")

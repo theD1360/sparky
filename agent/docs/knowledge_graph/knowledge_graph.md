@@ -1,8 +1,8 @@
 # Knowledge MCP Server
 
 `src/tools/knowledge/server.py` is the `knowledge` MCP server. It exposes
-tasks, workflows, thinking patterns and read-only search over the compiled
-knowledge graph.
+tasks and workflows. Read-only search over the compiled knowledge graph
+(`search_knowledge`, `get_knowledge_node`) is provided in-process.
 
 The agent cannot write to the knowledge graph. Its contents are compiled in the
 background from past conversations and research. Items of type `proposal` are
@@ -15,7 +15,6 @@ generated hypotheses, not verified facts.
 | Knowledge (read-only) | `search_knowledge`, `get_knowledge_node` |
 | Tasks | `add_task`, `list_tasks`, `get_task`, `delete_task`, `update_task`, `get_task_stats` |
 | Workflows | `save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow` |
-| Thinking | `create_thinking_pattern`, `apply_sequential_thinking`, `get_thinking_patterns`, `save_problem_solution` |
 
 - `search_knowledge(query, top_k=5)` embeds the query and returns the closest
   items in the shared (domain) knowledge, each with label, type, summary,

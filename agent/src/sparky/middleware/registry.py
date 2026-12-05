@@ -23,10 +23,8 @@ class MiddlewareRegistry:
 
     Example:
         registry = MiddlewareRegistry(bot_instance)
-        registry.register(SelfModificationGuard())
         registry.register(CommandPromptMiddleware())
         registry.register(ResourceFetchingMiddleware())
-        registry.register(ResponseFormatterMiddleware())
 
         # All middlewares automatically routed to correct dispatchers
     """

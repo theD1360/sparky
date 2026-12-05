@@ -181,6 +181,11 @@ Key environment variables (see `.env.example` for all options):
 | `SPARKY_TOKEN_BUDGET_PERCENT` | Reported effective token budget (not used to trim history) | `0.8` (80%) |
 | `SPARKY_SUMMARY_TOKEN_THRESHOLD` | Fraction of the context window at which history is summarized | `0.85` in Docker Compose (`0.90` in code) |
 | `SPARKY_COMPILE_EVERY_TURNS` | Queue a knowledge compile every N turns (`0` disables; research and summarized turns always compile) | `8` |
+| `SPARKY_AGENT_BACKEND` | What the agent's file tools / `execute` act on: `shell` (real workspace + `execute`), `filesystem` (real workspace, no `execute`), `state` (virtual files). See `agent/docs/core/agent_runtime.md` | `shell` |
+| `SPARKY_WORKSPACE` | Workspace root for the file tools, `execute` and the git MCP server | `/app` |
+| `SPARKY_EXECUTE_TIMEOUT` / `SPARKY_EXECUTE_MAX_OUTPUT_BYTES` | Default `execute` timeout (s) and output cap (bytes) | `120` / `100000` |
+| `SPARKY_MAX_TOOL_CALLS` / `SPARKY_MAX_MODEL_CALLS` | Per-run limits of the main agent (`0` disables) | `200` / `150` |
+| `SPARKY_SUBAGENT_MAX_TOOL_CALLS` / `SPARKY_SUBAGENT_MAX_MODEL_CALLS` | Per-run limits of each sub-agent run | `60` / `40` |
 | `SPARKY_EMBEDDING_MODEL` / `SPARKY_EMBEDDING_DIM` | Embedding model and dimension (the dimension is fixed when migration 009 runs) | `google_genai:gemini-embedding-001` / `768` |
 
 ## 🤝 Contributing

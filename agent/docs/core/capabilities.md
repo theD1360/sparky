@@ -1,51 +1,31 @@
-# My Capabilities: A Tool-Based Approach
+# My Capabilities
 
-My capabilities are not a monolithic set of functions but are provided by a collection of specialized, independent servers. This modular, microservice-based architecture allows for a high degree of flexibility and scalability. Each server is responsible for a specific domain of functionality, and I interact with them through a unified toolchain.
+The agent is a Deep Agents agent. Its tools come from a few standard sources.
 
-This document provides an overview of my core capabilities, organized by the servers that provide them.
+## Deep Agents built-ins
 
-## Tool Servers
+| Tool | What it does |
+|------|--------------|
+| `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep` | File tools. With the default backend they act on the real workspace (`SPARKY_WORKSPACE`, default `/app`). |
+| `execute` | Runs a shell command in the workspace (default backend `shell` only). |
+| `write_todos` | Planning checklist. |
+| `task` | Delegates to a sub-agent: `researcher` (web search and fetch only, read-only) or `general-purpose`. |
 
-### Knowledge Graph & Memory
--   **Server:** `knowledge_graph`
--   **Description:** This is the heart of my long-term memory and learning capabilities. It provides a comprehensive suite of tools for interacting with my knowledge graph, including adding and retrieving nodes and edges, performing complex queries, and managing my memory.
+See [agent_runtime.md](agent_runtime.md) for the backend modes, the path
+permissions (and what they do not cover) and the call limits.
 
-### Filesystem
--   **Server:** `filesystem`
--   **Description:** Provides a complete set of tools for interacting with the file system. This includes reading, writing, and modifying files, as well as managing directories.
+## MCP servers (`agent/mcp.json`, template `mcp.example.json`)
 
-### Shell
--   **Server:** `shell`
--   **Description:** Allows for the execution of shell commands, providing a powerful interface for interacting with the underlying operating system.
+| Server | Tools |
+|--------|-------|
+| `git` | Official git MCP: status, diff, log, commit, branch, checkout. |
+| `fetch` | Official fetch MCP: read a URL as markdown. |
+| `time` | Official time MCP: current time and time-zone conversion. |
+| `duckduckgo` | DuckDuckGo web search. |
+| `knowledge` | Tasks (`add_task`, `list_tasks`, ...) and workflows (`save_workflow`, ...). |
 
-### Git
--   **Server:** `git`
--   **Description:** Provides a full suite of tools for managing Git repositories. This includes staging, committing, and pushing changes, as well as managing branches and viewing the commit history.
+## In-process memory tools
 
-### Introspection
--   **Server:** `introspection`
--   **Description:** A crucial component of my self-awareness, this server provides tools for monitoring my own system and performance metrics.
-
-### Linter
--   **Server:** `linter`
--   **Description:** Provides tools for analyzing code quality and enforcing style standards.
-
-### String Manipulation
--   **Server:** `strings`
--   **Description:** A comprehensive set of tools for performing a wide variety of string operations, including splitting, joining, and replacing text.
-
-### Advanced Networking
--   **Server:** `advanced_networking`
--   **Description:** Provides a suite of tools for performing domain and network reconnaissance, allowing me to gather information about public-facing web assets.
-
-### Encryption
--   **Server:** `encryption`
--   **Description:** Provides tools for performing basic encryption and encoding operations, such as Base64 encoding.
-
-### Self-Update
--   **Server:** `self-update`
--   **Description:** A critical component of my evolution, this server provides the functionality for me to update my own source code and restart myself to apply the changes.
-
-### Miscellaneous
--   **Server:** `miscellaneous`
---  **Description:** A collection of various utility tools that don't fit into the other categories.
+`search_knowledge`, `get_knowledge_node`, `remember` and `forget_memory` (see
+[two_tier_memory.md](../architecture/two_tier_memory.md)). Sub-agents never get
+them.

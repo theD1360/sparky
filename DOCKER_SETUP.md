@@ -147,6 +147,19 @@ docker-compose down
 docker-compose down -v
 ```
 
+## Agent tools and workspace
+
+The server and worker mount the repository at `/app` (`SPARKY_WORKSPACE`). The
+agent's built-in file tools and `execute` operate on that directory, so it can read
+and edit the code in the bind mount and run commands in the container.
+`SPARKY_AGENT_BACKEND` (set it in `.env`) changes this: `shell` (default),
+`filesystem` (file tools only, no `execute`) or `state` (virtual files). The file
+tools cannot write `.env*`, `.git`, `agent/mcp.json` or database/migration files
+(`execute` is not covered by those rules). Tool/model call limits and the other
+variables are listed in `.env.example` and `agent/docs/core/agent_runtime.md`.
+Environment changes need `docker compose up -d server worker` (a plain `restart`
+keeps the old environment); code changes need only `docker compose restart server worker`.
+
 ## Shared Data
 
 The following directories and files are shared between services:

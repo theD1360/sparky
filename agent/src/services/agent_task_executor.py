@@ -16,7 +16,6 @@ from sparky.langchain_toolchain import LangChainToolchain
 from sparky.middleware import (
     CommandPromptMiddleware,
     ResourceFetchingMiddleware,
-    SelfModificationGuard,
 )
 from sparky.providers import LangChainProvider, ProviderConfig
 from sparky.task_queue import TaskQueue
@@ -174,7 +173,6 @@ Upon task completion, update your knowledge graph with your results and insights
                     token_service=services["token_service"],
                     langchain_toolchain=self.toolchain,
                     middlewares=[
-                        SelfModificationGuard(),
                         ResourceFetchingMiddleware(),
                         CommandPromptMiddleware(),
                     ],

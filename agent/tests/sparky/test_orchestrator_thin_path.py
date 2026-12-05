@@ -45,10 +45,8 @@ def make_services() -> dict:
     user_service = MagicMock()
     user_service.get_user = AsyncMock(return_value=object())
     token_service = MagicMock()
-    token_service.emit_estimate = AsyncMock()
     token_service.emit_usage = AsyncMock()
     token_service.extract_actual_usage.return_value = {"total_tokens": 7}
-    token_service.detect_complexity.return_value = False
     return {
         "message_service": message_service,
         "chat_service": chat_service,
@@ -573,14 +571,6 @@ async def test_token_service_is_moved_onto_the_orchestrator_bus(monkeypatch):
     bot, *_ = await build(monkeypatch, provider=provider, services=services)
 
     assert token_service.events is bot.events
-    seen = []
-
-    async def on_estimate(tokens, source):
-        seen.append(source)
-
-    bot.events.subscribe(BotEvents.TOKEN_ESTIMATE, on_estimate)
-    await bot.events.async_dispatch(BotEvents.TOOL_USE, "t", {"a": 1})
-    assert "tool_call" in seen  # the service's own TOOL_USE handler now fires
 
 
 @pytest.mark.asyncio

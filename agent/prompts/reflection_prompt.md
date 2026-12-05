@@ -36,7 +36,6 @@ As an autonomous agent, your primary directive is to continuously improve and ad
 
 **Use structured problem-solving:**
 - For any issues identified, consider using `/solve_problem <description>`
-- Check @knowledge://thinking-patterns for relevant approaches
 
 ## Step 4: Generate & Prioritize Tasks
 
