@@ -548,12 +548,15 @@ def test_empty_sections_donate_their_budget():
     assert len(out) <= ca.MAX_BLOCK_CHARS
     # knowledge is not held to its 700 floor: it takes the whole spare room
     assert out.count("- K") > 4
-    # and an empty retrieved set lets the persona exceed its own 2500 limit
+    # but an empty retrieved set never lets the persona past its own 2500 limit
+    # (QA measured a 2993 character persona section: spare room used to be
+    # donated to it); the rendered section, header and tags included, is capped
     parts = _dev_like(k_n=0, c_n=0, e_n=0, persona_n=30)
     parts["knowledge"] = parts["conversation"] = parts["episodes"] = None
     out = ContextAssembler._fit(**parts)
-    persona = out[out.index(f"<{ca.PERSONA_TAG}>") : out.index(f"</{ca.PERSONA_TAG}>")]
-    assert len(persona) > ca.PERSONA_MAX_CHARS and len(out) <= ca.MAX_BLOCK_CHARS
+    start = out.index("## About this user")
+    persona = out[start : out.index(f"</{ca.PERSONA_TAG}>") + len(ca.PERSONA_TAG) + 3]
+    assert 0 < len(persona) <= ca.PERSONA_MAX_CHARS and len(out) <= ca.MAX_BLOCK_CHARS
 
 
 def test_total_never_exceeds_the_cap_and_trims_whole_entries():
@@ -778,3 +781,31 @@ async def test_size_cap_drops_knowledge_then_episodes_then_persona():
     out = await assembler(store=store, redis_client=redis_client).assemble("u1", "x")
     assert len(out) <= ca.MAX_BLOCK_CHARS
     assert "Dog's name [fact]" in out
+
+
+def test_knowledge_is_not_starved_when_the_budget_cannot_honour_every_floor():
+    # QA saw knowledge at 0 with the block full: directives + persona + the other
+    # sections left it nothing. When the floors do not all fit, persona goes first,
+    # then episodes and conversation notes: knowledge keeps its floor.
+    for directives in (6500, 6900, 7200, 7500):
+        parts = _dev_like(directives=directives, self_n=8)
+        out = ContextAssembler._fit(**parts)
+        assert len(out) <= ca.MAX_BLOCK_CHARS
+        assert "- K0 " in out, directives
+        k = out[out.index(f"<{ca.KNOWLEDGE_TAG}>") : out.index(f"</{ca.KNOWLEDGE_TAG}>")]
+        assert len(k) > 400, directives
+
+
+def test_persona_section_never_exceeds_its_cap_whatever_else_is_present():
+    for k_n, c_n, e_n in ((0, 0, 0), (5, 3, 3), (1, 0, 0)):
+        parts = _dev_like(persona_n=40, k_n=k_n, c_n=c_n, e_n=e_n)
+        for name, n in (("knowledge", k_n), ("conversation", c_n), ("episodes", e_n)):
+            if not n:
+                parts[name] = None
+        out = ContextAssembler._fit(**parts)
+        if "## About this user" not in out:
+            continue
+        start = out.index("## About this user")
+        persona = out[start : out.index(f"</{ca.PERSONA_TAG}>") + len(ca.PERSONA_TAG) + 3]
+        assert len(persona) <= ca.PERSONA_MAX_CHARS, (k_n, c_n, e_n, len(persona))
+        assert len(out) <= ca.MAX_BLOCK_CHARS

@@ -20,6 +20,7 @@ import {
   mergeGraph,
   selectionAfterMerge,
   namespaceCounts,
+  nodeTypeKey,
   paletteEqual,
   readBrainPalette,
   readFilters,
@@ -32,6 +33,7 @@ import {
   writeFilters,
   writeShowEpisodes,
   KNOWN_TYPES,
+  ENTITY_KINDS,
 } from '../utils/brain';
 
 /**
@@ -125,11 +127,11 @@ function Brain({ socketUp = true }) {
     const out = {};
     graph.nodes.forEach((n) => {
       if (!out[n.namespace]) out[n.namespace] = new Set();
-      out[n.namespace].add(n.type);
+      out[n.namespace].add(nodeTypeKey(n));
     });
     const ordered = {};
     Object.keys(out).forEach((ns) => {
-      const known = KNOWN_TYPES[ns] || [];
+      const known = (KNOWN_TYPES[ns] || []).flatMap((t) => (t === 'entity' ? ENTITY_KINDS.map((k) => `entity:${k}`) : [t]));
       ordered[ns] = Array.from(out[ns]).sort((a, b) => {
         const ia = known.indexOf(a);
         const ib = known.indexOf(b);
@@ -249,6 +251,7 @@ function Brain({ socketUp = true }) {
             key={selectedId}
             id={selectedId}
             includeEpisodes={showEpisodes}
+            minRelevance={minRelevance}
             palette={palette}
             sx={panelSx}
             onClose={() => setSelectedId(null)}

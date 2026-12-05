@@ -17,9 +17,12 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import text
 
+from knowledge_graph import claims as _claims
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph import relevance as _relevance
 from knowledge_graph.schema import (
+    ABOUT_RELATION,
+    ENTITY_NODE_TYPE,
     EPISODE_NODE_TYPE,
     ORIGIN_CONVERSATION,
     PERSONA_NODE_TYPES,
@@ -388,9 +391,15 @@ class KGStore:
         threshold: float = 0.88,
         replace_summary: bool = False,
         private: bool = False,
+        merge_into: Optional[uuid.UUID] = None,
         session: Any = None,
     ) -> Tuple[uuid.UUID, bool]:
         """Insert a node, or merge into a near-duplicate. Returns (id, created).
+
+        ``merge_into`` is a node of the SAME scope the caller (the compiler's
+        same-claim judge) decided is the same claim: the new sighting merges
+        into it whatever the similarity (the better label and summary are kept).
+        It is ignored when that node is not in this scope any more.
 
         A persona node whose normalised label (casefold, whitespace collapsed)
         equals an existing node's label of the same owner, type and subject
@@ -411,7 +420,13 @@ class KGStore:
         _check_scope(namespace, user_id, private)
         async with self.session(session) as s:
             matches: List[Dict[str, Any]] = []
-            if namespace == "persona":
+            same_claim = False
+            if merge_into is not None:
+                matches = await self._scoped_node(
+                    namespace, merge_into, user_id, private, session=s
+                )
+                same_claim = bool(matches)
+            if namespace == "persona" and not matches:
                 matches = await self.find_exact_label(
                     user_id,
                     node_type,
@@ -463,11 +478,23 @@ class KGStore:
                         }
                     merged_prov = merge_node_provenance(match.get("provenance"), new_prov)
                 else:
-                    merged_summary = (
-                        (summary or "").strip()[:SUMMARY_CAP]
-                        if replace_summary and (summary or "").strip()
-                        else _merge_summary(match.get("summary"), summary)
+                    explicit_replace = bool(
+                        replace_summary and (summary or "").strip()
                     )
+                    if explicit_replace:
+                        merged_summary = (summary or "").strip()[:SUMMARY_CAP]
+                    elif same_claim:
+                        # One claim, two wordings: keep the fuller statement
+                        # instead of gluing both together.
+                        old_s = (match.get("summary") or "").strip()
+                        new_s = (summary or "").strip()
+                        merged_summary = (
+                            new_s[:SUMMARY_CAP]
+                            if len(new_s) > len(old_s) * 1.2
+                            else old_s or new_s[:SUMMARY_CAP]
+                        )
+                    else:
+                        merged_summary = _merge_summary(match.get("summary"), summary)
                     merged_prov = merge_node_provenance(
                         match.get("provenance"), provenance
                     )
@@ -476,6 +503,10 @@ class KGStore:
                         and (summary or "").strip()
                         and (label or "").strip()
                     )
+                    if same_claim and not replaced:
+                        kept = _claims.better_label(match.get("label"), label)
+                        if kept and kept != (match.get("label") or ""):
+                            label, replaced = kept, True
                 await s.execute(
                     text(
                         """
@@ -508,6 +539,463 @@ class KGStore:
                 session=s,
             )
             return node_id, True
+
+    async def _scoped_node(
+        self,
+        namespace: str,
+        node_id: uuid.UUID,
+        user_id: Optional[str],
+        private: bool,
+        *,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The node ``node_id`` as a one-element list when it lives in exactly this
+        scope (shared domain, a user's private domain, a user's persona, self)."""
+        scope = (
+            "user_id = :user_id"
+            if namespace == "persona" or private
+            else "user_id IS NULL"
+        )
+        params: Dict[str, Any] = {"id": node_id, "namespace": namespace}
+        if namespace == "persona" or private:
+            params["user_id"] = user_id
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT id, node_type, label, summary, provenance FROM kg_nodes "
+                        "WHERE id = :id AND namespace = CAST(:namespace AS kg_namespace) "
+                        f"AND node_type <> 'user' AND {scope}"
+                    ),
+                    params,
+                )
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
+    # -- entities (the things notes are about) ---------------------------------
+
+    @staticmethod
+    def _entity_scope(user_id: Optional[str], private: bool) -> str:
+        if private:
+            return "user_id = :user_id AND provenance->>'origin' = 'conversation'"
+        return "user_id IS NULL"
+
+    async def find_entities(
+        self,
+        keys: Sequence[str],
+        *,
+        user_id: Optional[str] = None,
+        private: bool = False,
+        first_names: bool = False,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """Entities of one scope (shared, or a user's private ones) whose key or
+        any alias key is in ``keys``, oldest first. ``first_names`` also matches a
+        person by the first word of their name (for finding who a message names;
+        never used to decide that two entities are the same)."""
+        keys = sorted({k for k in keys or [] if k})
+        if not keys:
+            return []
+        _check_scope("domain", user_id, private)
+        params: Dict[str, Any] = {"keys": keys}
+        if private:
+            params["user_id"] = user_id
+        first_sql = (
+            "OR (provenance->'entity'->>'kind' = 'person' AND "
+            "split_part(provenance->'entity'->>'key', ' ', 1) = ANY(:keys))"
+            if first_names
+            else ""
+        )
+        sql = text(
+            f"""
+            SELECT id, label, summary, provenance, created_at
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND node_type = '{ENTITY_NODE_TYPE}'
+              AND {self._entity_scope(user_id, private)}
+              AND (provenance->'entity'->>'key' = ANY(:keys)
+                   OR EXISTS (
+                       SELECT 1 FROM jsonb_array_elements_text(
+                           COALESCE(provenance->'entity'->'alias_keys', '[]'::jsonb)) a
+                       WHERE a = ANY(:keys))
+                   {first_sql})
+            ORDER BY created_at, id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def list_entities(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        private: bool = False,
+        kind: Optional[str] = None,
+        limit: int = 1000,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """Entities of one scope (optionally of one kind), oldest first."""
+        _check_scope("domain", user_id, private)
+        params: Dict[str, Any] = {"limit": limit}
+        if private:
+            params["user_id"] = user_id
+        kind_sql = ""
+        if kind:
+            kind_sql = "AND provenance->'entity'->>'kind' = :kind"
+            params["kind"] = kind
+        sql = text(
+            f"""
+            SELECT id, label, summary, provenance, created_at
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND node_type = '{ENTITY_NODE_TYPE}'
+              AND {self._entity_scope(user_id, private)} {kind_sql}
+            ORDER BY created_at, id LIMIT :limit
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def update_entity(
+        self,
+        entity_id: uuid.UUID,
+        *,
+        provenance: Dict[str, Any],
+        label: Optional[str] = None,
+        embedding: Optional[Sequence[float]] = None,
+        session: Any = None,
+    ) -> None:
+        sets = ["provenance = CAST(:prov AS jsonb)", "updated_at = now()"]
+        params: Dict[str, Any] = {"prov": json.dumps(provenance), "id": entity_id}
+        if label is not None:
+            sets.append("label = :label")
+            params["label"] = label
+        if embedding is not None:
+            sets.append("embedding = CAST(:emb AS vector)")
+            params["emb"] = vector_literal(embedding)
+        async with self.session(session) as s:
+            await s.execute(
+                text(
+                    f"UPDATE kg_nodes SET {', '.join(sets)} WHERE id = :id "
+                    f"AND node_type = '{ENTITY_NODE_TYPE}'"
+                ),
+                params,
+            )
+
+    async def merge_entities(
+        self,
+        keep: Dict[str, Any],
+        dups: List[Dict[str, Any]],
+        *,
+        session: Any = None,
+    ) -> Dict[str, Any]:
+        """Merge duplicate entities (rows from ``find_entities``) into ``keep``:
+        edges are re-pointed (a twin edge sums its evidence), provenance sources
+        and URLs unioned, aliases and alias keys unioned (each duplicate's own
+        name becomes an alias), the duplicates deleted. Returns the kept entity's
+        merged provenance (already written)."""
+        async with self.session(session) as s:
+            await self._merge_group(s, keep, dups)
+            prov = (
+                await s.execute(
+                    text("SELECT provenance FROM kg_nodes WHERE id = :id"),
+                    {"id": keep["id"]},
+                )
+            ).scalar()
+            prov = dict(prov or {})
+            ent = dict(prov.get("entity") or {})
+            aliases = list(ent.get("aliases") or [])
+            keys = list(ent.get("alias_keys") or [])
+            names = [(d.get("label") or "", (d.get("provenance") or {}).get("entity") or {})
+                     for d in dups]
+            asrc = dict(ent.get("alias_sources") or {})
+            for (label, dent), d in zip(names, dups):
+                threads = [
+                    str(x["thread_id"])
+                    for x in ((d.get("provenance") or {}).get("sources") or [])
+                    if isinstance(x, dict) and x.get("thread_id")
+                ]
+                for name in [label, *(dent.get("aliases") or [])]:
+                    from knowledge_graph.schema import entity_key
+
+                    k = entity_key(name)
+                    if k and k != ent.get("key") and k not in keys:
+                        keys.append(k)
+                        aliases.append(name)
+                        if threads:
+                            asrc[k] = threads[-20:]
+            ent["aliases"] = aliases[:10]
+            ent["alias_keys"] = keys[:10]
+            ent["alias_sources"] = {k: v for k, v in asrc.items() if k in keys[:10]}
+            prov["entity"] = ent
+            await s.execute(
+                text(
+                    "UPDATE kg_nodes SET provenance = CAST(:prov AS jsonb), "
+                    "updated_at = now() WHERE id = :id"
+                ),
+                {"prov": json.dumps(prov), "id": keep["id"]},
+            )
+        return prov
+
+    async def link_about(
+        self,
+        note_id: uuid.UUID,
+        entity_id: uuid.UUID,
+        provenance: Dict[str, Any],
+        *,
+        session: Any = None,
+    ) -> Dict[str, Any]:
+        """Link a note to the entity it is about (reinforces on repeat). The edge
+        is always stored on the domain namespace, whatever the note's."""
+        return await self.upsert_edge(
+            note_id, entity_id, "domain", ABOUT_RELATION, provenance, session=session
+        )
+
+    async def entity_notes(
+        self,
+        entity_ids: Sequence[uuid.UUID],
+        *,
+        user_id: Optional[str] = None,
+        per_entity: int = 4,
+        eligible_only: bool = False,
+        session: Any = None,
+    ) -> Dict[uuid.UUID, List[Dict[str, Any]]]:
+        """The strongest notes about each entity, by edge relevance, for PROMPTS
+        and tools: cited shared notes, the caller's private domain notes and the
+        caller's notes about OTHER people. Never the owner's own persona notes
+        (the persona gate decides those), another user's notes, or private notes
+        of a tainted thread or with instruction-shaped text. With
+        ``eligible_only`` (prompts) a note about ANOTHER person must also pass the
+        persona evidence gate like owner items: at least
+        ``persona_min_evidence()`` sightings, or one saved with ``remember``. Rows carry the note
+        (id, namespace, node_type, label, summary, provenance, user_id), the
+        edge ``relevance`` and the ``entity_id``."""
+        ids = [i for i in entity_ids or []]
+        if not ids:
+            return {}
+        params: Dict[str, Any] = {"ids": ids}
+        if user_id:
+            note_scope = (
+                "((n.namespace = CAST('domain' AS kg_namespace) "
+                "AND (n.user_id IS NULL OR n.user_id = :user_id)) "
+                "OR (n.namespace = CAST('persona' AS kg_namespace) "
+                "AND n.user_id = :user_id "
+                "AND COALESCE(n.provenance->'subject'->>'key', '') <> ''))"
+            )
+            ent_scope = "(t.user_id IS NULL OR t.user_id = :user_id)"
+            params["user_id"] = user_id
+        else:
+            note_scope = (
+                "(n.namespace = CAST('domain' AS kg_namespace) AND n.user_id IS NULL)"
+            )
+            ent_scope = "t.user_id IS NULL"
+        sql = text(
+            f"""
+            SELECT e.target_id AS entity_id, n.id, CAST(n.namespace AS text) AS namespace,
+                   n.node_type, n.label, n.summary, n.provenance, n.user_id,
+                   e.evidence_count, e.last_reinforced_at,
+                   {_relevance.relevance_sql("e", "n", "t")} AS relevance
+            FROM kg_edges e
+            JOIN kg_nodes n ON n.id = e.source_id
+            JOIN kg_nodes t ON t.id = e.target_id
+            WHERE e.relation = '{ABOUT_RELATION}' AND e.target_id = ANY(:ids)
+              AND n.node_type NOT IN ('{ENTITY_NODE_TYPE}', 'user', 'episode', 'proposal')
+              AND {note_scope} AND {ent_scope}
+            ORDER BY relevance DESC, e.last_reinforced_at DESC, n.id
+            """
+        )
+        async with self.session(session) as s:
+            rows = [dict(r) for r in (await s.execute(sql, params)).mappings().all()]
+            private = [r for r in rows if r.get("user_id")]
+            blocked: set = set()
+            if private:
+                threads = [
+                    str(x["thread_id"])
+                    for r in private
+                    for x in ((r.get("provenance") or {}).get("sources") or [])
+                    if isinstance(x, dict) and x.get("thread_id")
+                ]
+                try:
+                    blocked = await self._tainted_threads_among(threads, session=s)
+                except Exception:
+                    logger.warning("Taint check failed; hiding private notes", exc_info=True)
+                    blocked = None  # type: ignore[assignment]
+        out: Dict[uuid.UUID, List[Dict[str, Any]]] = {}
+        for r in rows:
+            if r.get("user_id"):
+                if blocked is None:
+                    continue
+                if not conversation_text_is_safe(r.get("label"), r.get("summary")):
+                    continue
+                if any(
+                    str(x.get("thread_id")) in blocked
+                    for x in ((r.get("provenance") or {}).get("sources") or [])
+                    if isinstance(x, dict)
+                ):
+                    continue
+            if eligible_only and r["namespace"] == "persona":
+                srcs = [
+                    x
+                    for x in ((r.get("provenance") or {}).get("sources") or [])
+                    if isinstance(x, dict)
+                ]
+                if len(srcs) < persona_min_evidence() and not any(
+                    x.get("source") == "remember" for x in srcs
+                ):
+                    continue
+            bucket = out.setdefault(r["entity_id"], [])
+            if len(bucket) < per_entity:
+                bucket.append(r)
+        return out
+
+    async def prune_orphan_entities(
+        self, user_id: str, *, session: Any = None
+    ) -> int:
+        """Delete the user's private entities that no note is about any more."""
+        if not user_id:
+            return 0
+        async with self.session(session) as s:
+            res = await s.execute(
+                text(
+                    f"""
+                    DELETE FROM kg_nodes n
+                    WHERE n.namespace = CAST('domain' AS kg_namespace)
+                      AND n.node_type = '{ENTITY_NODE_TYPE}'
+                      AND n.user_id = :user_id
+                      AND NOT EXISTS (
+                          SELECT 1 FROM kg_edges e WHERE e.target_id = n.id)
+                    """
+                ),
+                {"user_id": user_id},
+            )
+        return int(res.rowcount or 0)
+
+    async def find_same_claim_candidates(
+        self,
+        namespace: str,
+        embedding: Sequence[float],
+        *,
+        user_id: Optional[str] = None,
+        private: bool = False,
+        node_type: str,
+        subject_key: str = "",
+        entity_ids: Sequence[uuid.UUID] = (),
+        threshold: float = 0.72,
+        limit: int = 4,
+        exclude_ids: Sequence[uuid.UUID] = (),
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """Existing notes that MAY state the same claim as a new one: same scope,
+        compatible type (``claims.type_family``), cosine >= ``threshold`` and
+        either the same subject (persona) or a shared entity (domain). The
+        caller's judge decides; this only narrows the field."""
+        _check_scope(namespace, user_id, private)
+        if namespace not in ("domain", "persona"):
+            return []
+        types = list(_claims.type_family(namespace, node_type))
+        params: Dict[str, Any] = {
+            "embedding": vector_literal(embedding),
+            "namespace": namespace,
+            "types": types,
+            "threshold": threshold,
+            "limit": limit,
+            "exclude": [str(i) for i in exclude_ids],
+        }
+        if namespace == "persona":
+            scope = "n.user_id = :user_id"
+            params["user_id"] = user_id
+            params["subject_key"] = subject_key or ""
+            link = "AND COALESCE(n.provenance->'subject'->>'key', '') = :subject_key"
+            if subject_key and entity_ids:
+                # Two notes about the same PERSON entity are about the same
+                # subject even when spelled "Priya" and "Priya Raman"; a note
+                # about somebody else never joins an owner note (empty key).
+                params["eids"] = [str(i) for i in entity_ids]
+                link = (
+                    "AND (COALESCE(n.provenance->'subject'->>'key', '') = :subject_key "
+                    "OR (COALESCE(n.provenance->'subject'->>'key', '') <> '' "
+                    "AND EXISTS (SELECT 1 FROM kg_edges e WHERE e.source_id = n.id "
+                    f"AND e.relation = '{ABOUT_RELATION}' "
+                    "AND e.target_id = ANY(CAST(:eids AS uuid[])))))"
+                )
+        else:
+            if private:
+                scope = "n.user_id = :user_id AND n.provenance->>'origin' = 'conversation'"
+                params["user_id"] = user_id
+            else:
+                scope = "n.user_id IS NULL"
+            if not entity_ids:
+                return []  # without a shared entity the plain similarity rule applies
+            params["eids"] = [str(i) for i in entity_ids]
+            link = (
+                "AND EXISTS (SELECT 1 FROM kg_edges e WHERE e.source_id = n.id "
+                f"AND e.relation = '{ABOUT_RELATION}' "
+                "AND e.target_id = ANY(CAST(:eids AS uuid[])))"
+            )
+        sql = text(
+            f"""
+            SELECT n.id, n.node_type, n.label, n.summary, n.provenance, n.created_at,
+                   1 - (n.embedding <=> CAST(:embedding AS vector)) AS similarity
+            FROM kg_nodes n
+            WHERE n.namespace = CAST(:namespace AS kg_namespace)
+              AND n.embedding IS NOT NULL AND {scope}
+              AND n.node_type = ANY(:types)
+              AND NOT (n.id::text = ANY(:exclude))
+              {link}
+              AND 1 - (n.embedding <=> CAST(:embedding AS vector)) >= :threshold
+            ORDER BY similarity DESC, n.created_at
+            LIMIT :limit
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def find_thread_remembered(
+        self,
+        user_id: str,
+        thread_id: str,
+        embedding: Sequence[float],
+        *,
+        threshold: float = 0.72,
+        limit: int = 3,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The user's notes (persona or private domain) that the ``remember`` tool
+        saved in THIS chat and that are close in meaning to ``embedding``: the
+        compiler must not store a second copy of them."""
+        sql = text(
+            """
+            SELECT n.id, CAST(n.namespace AS text) AS namespace, n.node_type, n.label,
+                   n.summary, n.provenance,
+                   1 - (n.embedding <=> CAST(:embedding AS vector)) AS similarity
+            FROM kg_nodes n
+            WHERE n.user_id = :user_id AND n.embedding IS NOT NULL
+              AND n.node_type NOT IN ('user', 'episode', 'entity')
+              AND jsonb_typeof(n.provenance->'sources') = 'array'
+              AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(n.provenance->'sources') s
+                  WHERE s->>'source' = 'remember' AND s->>'thread_id' = :thread_id)
+              AND 1 - (n.embedding <=> CAST(:embedding AS vector)) >= :threshold
+            ORDER BY similarity DESC LIMIT :limit
+            """
+        )
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    sql,
+                    {
+                        "user_id": user_id,
+                        "thread_id": thread_id,
+                        "embedding": vector_literal(embedding),
+                        "threshold": threshold,
+                        "limit": limit,
+                    },
+                )
+            ).mappings().all()
+        return [dict(r) for r in rows]
 
     async def chat_learning_enabled(self, thread_id: str, *, session: Any = None) -> bool:
         """False when the chat's owner turned "Don't learn from this chat" on.
@@ -960,6 +1448,187 @@ class KGStore:
                 report["removed"] += len(dups)
         return report
 
+    async def cleanup_notes(
+        self, user_id: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """The user's notes for the duplicate cleanup, oldest first: persona items
+        (owner and third-party, never the anchor or episodes) and private
+        conversation-derived domain notes, with their embedding."""
+        sql = text(
+            """
+            SELECT id, CAST(namespace AS text) AS namespace, node_type, label, summary,
+                   provenance, created_at, CAST(embedding AS text) AS emb
+            FROM kg_nodes
+            WHERE user_id = :user_id AND embedding IS NOT NULL
+              AND ((namespace = CAST('persona' AS kg_namespace)
+                    AND node_type = ANY(:ptypes))
+                   OR (namespace = CAST('domain' AS kg_namespace)
+                       AND node_type = ANY(:dtypes)
+                       AND provenance->>'origin' = 'conversation'))
+            ORDER BY created_at, id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    sql,
+                    {
+                        "user_id": user_id,
+                        "ptypes": list(PERSONA_NODE_TYPES),
+                        "dtypes": ["concept", "fact"],
+                    },
+                )
+            ).mappings().all()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["embedding"] = [float(x) for x in d.pop("emb").strip("[]").split(",")]
+            except (ValueError, AttributeError):
+                continue
+            out.append(d)
+        return out
+
+    async def notes_for_entity_backfill(
+        self, user_id: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """The user's notes not yet scanned for entities (``provenance.entity_scan``
+        unset): persona items and private conversation-derived domain notes."""
+        sql = text(
+            """
+            SELECT id, CAST(namespace AS text) AS namespace, node_type, label, summary,
+                   provenance, created_at
+            FROM kg_nodes
+            WHERE user_id = :user_id
+              AND COALESCE(provenance->>'entity_scan', '') = ''
+              AND ((namespace = CAST('persona' AS kg_namespace)
+                    AND node_type = ANY(:ptypes))
+                   OR (namespace = CAST('domain' AS kg_namespace)
+                       AND node_type = ANY(:dtypes)
+                       AND provenance->>'origin' = 'conversation'))
+            ORDER BY created_at, id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    sql,
+                    {
+                        "user_id": user_id,
+                        "ptypes": list(PERSONA_NODE_TYPES),
+                        "dtypes": ["concept", "fact"],
+                    },
+                )
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def mark_entity_scanned(
+        self, note_id: uuid.UUID, version: str = "v1", *, session: Any = None
+    ) -> None:
+        async with self.session(session) as s:
+            await s.execute(
+                text(
+                    "UPDATE kg_nodes SET provenance = jsonb_set(provenance, "
+                    "'{entity_scan}', to_jsonb(CAST(:v AS text))) WHERE id = :id"
+                ),
+                {"v": version, "id": note_id},
+            )
+
+    async def has_about_edge(
+        self, note_id: uuid.UUID, entity_id: uuid.UUID, *, session: Any = None
+    ) -> bool:
+        async with self.session(session) as s:
+            return bool(
+                (
+                    await s.execute(
+                        text(
+                            "SELECT 1 FROM kg_edges WHERE source_id = :n "
+                            f"AND target_id = :e AND relation = '{ABOUT_RELATION}'"
+                        ),
+                        {"n": note_id, "e": entity_id},
+                    )
+                ).first()
+            )
+
+    async def merge_claim_pair(
+        self,
+        keep: Dict[str, Any],
+        dup: Dict[str, Any],
+        *,
+        session: Any = None,
+    ) -> None:
+        """Merge ``dup`` into the older ``keep`` (same claim): edges re-pointed,
+        provenance sources unioned, the better label and the fuller summary kept,
+        and a persona node left with ONE anchor edge (of its own type)."""
+        async with self.session(session) as s:
+            fresh = {
+                r["id"]: dict(r)
+                for r in (
+                    await s.execute(
+                        text(
+                            "SELECT id, CAST(namespace AS text) AS namespace, node_type, "
+                            "label, summary, provenance FROM kg_nodes "
+                            "WHERE id = ANY(:ids)"
+                        ),
+                        {"ids": [keep["id"], dup["id"]]},
+                    )
+                ).mappings().all()
+            }
+            if keep["id"] not in fresh or dup["id"] not in fresh:
+                return
+            keep, dup = fresh[keep["id"]], fresh[dup["id"]]
+            await self._merge_group(s, keep, [dup])
+            old_s = (keep.get("summary") or "").strip()
+            new_s = (dup.get("summary") or "").strip()
+            summary = new_s if len(new_s) > len(old_s) * 1.2 else old_s or new_s
+            label = _claims.better_label(keep.get("label"), dup.get("label"))
+            await s.execute(
+                text(
+                    "UPDATE kg_nodes SET summary = :summary, label = :label, "
+                    "updated_at = now() WHERE id = :id"
+                ),
+                {"summary": summary[:SUMMARY_CAP], "label": label, "id": keep["id"]},
+            )
+            if keep.get("namespace") == "persona":
+                await self._normalize_anchor_edges(s, keep["id"], keep["node_type"])
+
+    @staticmethod
+    async def _normalize_anchor_edges(
+        session: Any, node_id: uuid.UUID, node_type: str
+    ) -> None:
+        """Leave one anchor -> node edge (relation of the node's own type), with
+        the evidence of all of them summed (weight capped)."""
+        relation = _kg_types.persona_default_relations().get(node_type)
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT e.id, e.relation, e.evidence_count, e.last_reinforced_at "
+                    "FROM kg_edges e JOIN kg_nodes a ON a.id = e.source_id "
+                    "WHERE e.target_id = :id AND a.node_type = 'user' "
+                    "ORDER BY e.id"
+                ),
+                {"id": node_id},
+            )
+        ).mappings().all()
+        if len(rows) < 2:
+            return
+        keep = next((r for r in rows if r["relation"] == relation), rows[0])
+        evidence = sum(int(r["evidence_count"] or 0) for r in rows)
+        weight = min(EDGE_WEIGHT_MAX, 1.0 + EDGE_WEIGHT_STEP * (evidence - 1))
+        latest = max(r["last_reinforced_at"] for r in rows)
+        await session.execute(
+            text(
+                "UPDATE kg_edges SET evidence_count = :ev, weight = :w, "
+                "relation = :rel, last_reinforced_at = :lr WHERE id = :id"
+            ),
+            {"ev": evidence, "w": weight, "rel": relation or keep["relation"],
+             "lr": latest, "id": keep["id"]},
+        )
+        await session.execute(
+            text("DELETE FROM kg_edges WHERE id = ANY(:ids)"),
+            {"ids": [r["id"] for r in rows if r["id"] != keep["id"]]},
+        )
+
     @staticmethod
     async def _group_evidence(session: Any, ids: Sequence[uuid.UUID]) -> List[int]:
         """Best incoming-edge evidence of each node (0 without an anchor edge)."""
@@ -1096,11 +1765,13 @@ class KGStore:
         query: Optional[str] = None,
         k: int = 5,
         min_similarity: float = 0.6,
+        include_entities: bool = False,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
         """The caller's OWN conversation-derived domain nodes by id, or matching
         ``query`` by meaning or words (no eligibility screen: this is for showing
-        and removing what is stored). Never shared nodes or another user's."""
+        and removing what is stored). Never shared nodes or another user's.
+        Entities are only found by id (a description never selects one)."""
         if not user_id:
             raise ValueError("conversation_find requires a user_id")
         params: Dict[str, Any] = {"user_id": user_id, "k": max(1, k)}
@@ -1135,8 +1806,9 @@ class KGStore:
                 conds.append(text_match)
             if not conds:
                 return []
+            ent = "" if include_entities else " AND node_type <> 'entity'"
             sql = text(
-                f"{select}, {sim} AS similarity, {text_match} AS text_match {base} "
+                f"{select}, {sim} AS similarity, {text_match} AS text_match {base}{ent} "
                 f"AND ({' OR '.join(conds)}) "
                 "ORDER BY similarity DESC NULLS LAST, updated_at DESC LIMIT :k"
             )
@@ -1253,7 +1925,45 @@ class KGStore:
             deleted = int((await s.execute(sql, {"threads": threads})).rowcount or 0)
             await s.execute(prune, {"threads": threads})
             await s.execute(repoint, {"threads": threads})
+            await self._prune_entity_aliases(s, threads)
             return deleted
+
+    @staticmethod
+    async def _prune_entity_aliases(session: Any, threads: Sequence[str]) -> None:
+        """Drop the aliases of surviving entities whose only sightings came from
+        the purged chats (``provenance.entity.alias_sources``: alias key -> the
+        chats that showed it; an alias with no recorded source is kept)."""
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT id, provenance FROM kg_nodes "
+                    "WHERE node_type = 'entity' AND user_id IS NOT NULL "
+                    "AND jsonb_typeof(provenance->'entity'->'alias_sources') = 'object'"
+                )
+            )
+        ).mappings().all()
+        gone = set(threads)
+        for r in rows:
+            prov = dict(r["provenance"] or {})
+            ent = dict(prov.get("entity") or {})
+            asrc = dict(ent.get("alias_sources") or {})
+            drop = {
+                k for k, v in asrc.items() if v and all(t in gone for t in v)
+            }
+            if not drop:
+                continue
+            keys = list(ent.get("alias_keys") or [])
+            names = list(ent.get("aliases") or [])
+            from knowledge_graph.schema import entity_key as _ek
+
+            ent["aliases"] = [n for n in names if _ek(n) not in drop]
+            ent["alias_keys"] = [k for k in keys if k not in drop]
+            ent["alias_sources"] = {k: v for k, v in asrc.items() if k not in drop}
+            prov["entity"] = ent
+            await session.execute(
+                text("UPDATE kg_nodes SET provenance = CAST(:p AS jsonb) WHERE id = :id"),
+                {"p": json.dumps(prov), "id": r["id"]},
+            )
 
     async def count_conversation_nodes(
         self, user_id: str, *, session: Any = None
@@ -1269,6 +1979,7 @@ class KGStore:
                             "SELECT count(*) FROM kg_nodes "
                             "WHERE namespace = CAST('domain' AS kg_namespace) "
                             "AND user_id = :user_id "
+                            "AND node_type <> 'entity' "
                             "AND provenance->>'origin' = 'conversation'"
                         ),
                         {"user_id": user_id},
@@ -1746,6 +2457,7 @@ class KGStore:
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
+              AND node_type <> 'entity'
               AND {scope}
               {origin_sql}
               AND (COALESCE(provenance->>'origin', '') <> 'conversation'

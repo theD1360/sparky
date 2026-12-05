@@ -364,6 +364,91 @@ def merge_persona_duplicates_command(
     )
 
 
+@db.command("merge-duplicates")
+def merge_duplicates_command(
+    user_id: str = typer.Option(..., "--user-id", help="User whose notes to clean"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Report what would be merged without writing"
+    ),
+):
+    """Merge a user's duplicate notes and entities.
+
+    Exact-label persona duplicates, duplicate entities (same key or alias) and
+    notes that restate the same claim (same scope, compatible type, shared entity
+    or subject, cosine >= SPARKY_KG_SAME_CLAIM_THRESHOLD and a model "same claim?"
+    verdict; a failing model never merges). Idempotent.
+    """
+    from knowledge_graph.maintenance import merge_duplicates
+    from knowledge_graph.store import KGStore
+
+    async def _run() -> dict:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        try:
+            return await merge_duplicates(KGStore(db_manager), user_id, dry_run=dry_run)
+        finally:
+            await db_manager.close()
+
+    try:
+        report = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"Duplicate merge failed: {e}")
+        raise typer.Exit(1)
+    verb = "Would merge" if dry_run else "Merged"
+    for g in report["exact"]["groups"]:
+        logger.info("%s exact %r [%s]: removed %d", verb, g["label"], g["node_type"],
+                    len(g["removed"]))
+    for g in report["entities"]:
+        logger.info("%s entity %r: removed %d", verb, g["label"], len(g["removed"]))
+    for c in report["claims"]:
+        logger.info("%s same claim [%s]: %r <- %r", verb, c["namespace"],
+                    c["kept_label"], c["removed_label"])
+    logger.info("✓ %d note/entity node(s) %s (judge errors: %d)", report["removed"],
+                "found" if dry_run else "merged", report["judge_errors"])
+
+
+@db.command("backfill-entities")
+def backfill_entities_command(
+    user_id: str = typer.Option(..., "--user-id", help="User whose notes to scan"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Propose entities and report, without writing"
+    ),
+):
+    """Give a user's existing notes their entities (LLM pass, batched).
+
+    Proposes the named things each note is about, verifies the names against the
+    note's own text and links them through the same resolver as the compiler.
+    Idempotent: scanned notes are skipped.
+    """
+    from knowledge_graph.entity_backfill import backfill_entities
+    from knowledge_graph.store import KGStore
+
+    async def _run() -> dict:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        try:
+            return await backfill_entities(KGStore(db_manager), user_id, dry_run=dry_run)
+        finally:
+            await db_manager.close()
+
+    try:
+        report = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"Entity backfill failed: {e}")
+        raise typer.Exit(1)
+    for ex in report["examples"]:
+        logger.info("%r -> %s", ex["note"], ", ".join(ex["about"]))
+    logger.info(
+        "✓ notes=%d linked_notes=%d entities_%s=%d links_%s=%d errors=%d",
+        report["notes"], report["linked_notes"],
+        "to_create" if dry_run else "created", report["entities_created"],
+        "to_create" if dry_run else "created", report["links_created"],
+        report["errors"],
+    )
+
+
 @db.command("compile-history")
 def compile_history_command(
     user_id: Optional[str] = typer.Option(

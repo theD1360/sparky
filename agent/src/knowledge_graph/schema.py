@@ -444,6 +444,108 @@ def clean_speaker(value: Any) -> str:
     return "unclear"
 
 
+# -- entities (the things notes are about) ---------------------------------------
+
+ENTITY_NODE_TYPE = "entity"
+ABOUT_RELATION = "ABOUT"
+ENTITY_KINDS = (
+    "person", "project", "organisation", "product", "system", "place", "file", "other",
+)
+MAX_ABOUT_PER_NODE = 3
+MAX_ENTITY_NAME_CHARS = 80
+# A mention that starts with one of these is a description ("my sister", "the
+# team"), not a name.
+_NON_NAME_LEADS = frozenset(
+    "my our your his her their its the a an this that these those some any".split()
+)
+_GENERIC_ENTITY_NAMES = frozenset(
+    "user the user me i myself you we they he she it someone somebody anyone "
+    "everyone people team company project thing things stuff".split()
+)
+
+
+def entity_key(name: Any) -> str:
+    """Normalised identity of an entity name: NFKC, casefold, punctuation and a
+    possessive at the edges removed, whitespace collapsed."""
+    return normalize_subject(name)
+
+
+def clean_entity_kind(value: Any) -> str:
+    kind = _coerce_str(value).strip().lower()
+    aliases = {"organization": "organisation", "org": "organisation",
+               "company": "organisation", "repo": "project", "repository": "project",
+               "service": "system", "tool": "product", "app": "product",
+               "location": "place", "city": "place", "country": "place",
+               "document": "file", "folder": "file", "human": "person"}
+    kind = aliases.get(kind, kind)
+    return kind if kind in ENTITY_KINDS else "other"
+
+
+def entity_name_acceptable(name: Any) -> bool:
+    """A usable entity name: a real name, not a pronoun / description, short, one
+    line, and free of instruction-shaped text."""
+    cleaned = sanitize_text(name)
+    key = entity_key(cleaned)
+    if len(key) < 2 or len(cleaned) > MAX_ENTITY_NAME_CHARS or key.isdigit():
+        return False
+    if key in _GENERIC_ENTITY_NAMES or key.split()[0] in _NON_NAME_LEADS:
+        return False
+    if len(key.split()) > 6:
+        return False
+    return conversation_text_is_safe(cleaned)
+
+
+class AboutMention(BaseModel):
+    """A named thing a note is about (extractor output)."""
+
+    name: str = Field(
+        default="",
+        description=(
+            "The proper name exactly as it appears in the text: 'Priya Raman', "
+            "'Sparky', 'Postgres', 'Acme Corp', 'docker-compose.yml'."
+        ),
+    )
+    kind: str = Field(
+        default="other",
+        description=f"One of: {', '.join(ENTITY_KINDS)}.",
+    )
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _lenient_name(cls, value: Any) -> Any:
+        return " ".join(sanitize_text(value).split())[:MAX_ENTITY_NAME_CHARS].strip()
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _lenient_kind(cls, value: Any) -> Any:
+        return clean_entity_kind(value)
+
+
+def clean_about(value: Any) -> List["AboutMention"]:
+    """Lenient list of at most ``MAX_ABOUT_PER_NODE`` distinct, acceptable
+    mentions (never raises)."""
+    out: List[AboutMention] = []
+    seen: set = set()
+    items = value if isinstance(value, (list, tuple)) else []
+    for item in items:
+        try:
+            if isinstance(item, str):
+                item = {"name": item}
+            mention = (
+                item if isinstance(item, AboutMention) else AboutMention.model_validate(item)
+            )
+        except Exception:
+            continue
+        key = entity_key(mention.name)
+        if not entity_name_acceptable(mention.name) or key in seen:
+            continue
+        seen.add(key)
+        out.append(mention)
+        if len(out) >= MAX_ABOUT_PER_NODE:
+            break
+    return out
+
+
 def _coerce_urls(value: Any) -> List[str]:
     if value is None:
         return []
@@ -540,6 +642,17 @@ class NodeCandidate(BaseModel):
             "their own preferences is about that third party, not the user."
         ),
     )
+    about: List[AboutMention] = Field(
+        default_factory=list,
+        description=(
+            "Domain and persona nodes only: the NAMED THINGS this note is about, "
+            "at most 3, each {name, kind}. Named people, projects, products, "
+            "organisations, systems, places and files ('Priya Raman', 'Sparky', "
+            "'Postgres', 'Acme', 'docker-compose.yml'), spelled exactly as in the "
+            "text. NOT generic nouns ('the database', 'a meeting', 'the user'). "
+            "Leave empty when the note is not about a specific named thing."
+        ),
+    )
     verified: bool = Field(
         default=False,
         description=(
@@ -565,6 +678,11 @@ class NodeCandidate(BaseModel):
     @classmethod
     def _lenient_speaker(cls, value: Any) -> Any:
         return clean_speaker(value)
+
+    @field_validator("about", mode="before")
+    @classmethod
+    def _lenient_about(cls, value: Any) -> Any:
+        return clean_about(value)
 
     @field_validator("subject_name", mode="before")
     @classmethod
@@ -885,6 +1003,7 @@ def _clean_nodes(
                     speaker=speaker,
                     subject_name=subject_name,
                     verified=bool(node.verified) and not require_citation,
+                    about=[] if namespace == "self" else clean_about(node.about),
                 )
             )
         except Exception:  # pragma: no cover - defensive against odd model output

@@ -31,6 +31,7 @@ import {
   prefersReducedMotion,
   truncateLabel,
   typeColor,
+  nodeTypeKey,
   visibleSetChanged,
   withAlpha,
 } from '../../utils/brain';
@@ -56,7 +57,7 @@ const RESUME_ROTATE_MS = 10000;
 const INTERACTION_QUIET_MS = 2500; // no automatic re-framing this soon after the user touched the camera
 const SHEET_FRACTION = 0.4; // share of the height the mobile detail sheet hides
 
-const nodeSig = (n) => `${n.namespace}|${n.type}|${n.active}|${n.weight}`;
+const nodeSig = (n) => `${n.namespace}|${nodeTypeKey(n)}|${n.active}|${n.weight}`;
 const linkWidth = (l) => (l.kind === 'edge' ? edgeVisual(linkRelevance(l)).width : 0);
 const endId = (end) => (end && typeof end === 'object' ? end.id : end);
 
@@ -83,6 +84,8 @@ function makeHaloTexture() {
 /** Shared three.js resources for one palette. Disposed as a unit. */
 function createKit(palette) {
   const sphere = new THREE.SphereGeometry(1, 16, 12);
+  // Entities (the things notes are about) are diamonds, so they read as hubs, not as notes.
+  const diamond = new THREE.OctahedronGeometry(1.3, 0);
   const haloTexture = makeHaloTexture();
   const mats = new Map();
   const labels = new Map(); // node id -> { sprite, texture, material, group }
@@ -208,10 +211,12 @@ function createKit(palette) {
     });
     mats.clear();
     sphere.dispose();
+    diamond.dispose();
     haloTexture.dispose();
   };
 
-  return { sphere, getMats, getLabel, dropLabel, dispose };
+  const geometryFor = (node) => (node.type === 'entity' ? diamond : sphere);
+  return { sphere, diamond, geometryFor, getMats, getLabel, dropLabel, dispose };
 }
 
 /** A weak pull towards each node's semantic (API) position, so the layout keeps its meaning. */
@@ -295,9 +300,9 @@ const BrainGraph3D = forwardRef(function BrainGraph3D(
     (node) => {
       const group = new THREE.Group();
       const r = nodeRadius(node.weight);
-      const color = typeColor(node.namespace, node.type, palette);
+      const color = typeColor(node.namespace, nodeTypeKey(node), palette);
       const m = kit.getMats(color, node.active ? 'on' : 'pending');
-      const core = new THREE.Mesh(kit.sphere, m.core);
+      const core = new THREE.Mesh(kit.geometryFor(node), m.core);
       core.scale.setScalar(r);
       const halo = new THREE.Sprite(m.halo);
       halo.scale.setScalar(haloRadius(r, false));
@@ -381,7 +386,8 @@ const BrainGraph3D = forwardRef(function BrainGraph3D(
       if (sig !== u.sig) {
         u.sig = sig;
         u.r = nodeRadius(node.weight);
-        u.color = typeColor(node.namespace, node.type, palette);
+        u.color = typeColor(node.namespace, nodeTypeKey(node), palette);
+        core.geometry = kit.geometryFor(node);
         core.scale.setScalar(u.r);
       }
       const lit = !highlight || highlight.has(id);

@@ -322,3 +322,55 @@ describe('detail panel', () => {
     expect(screen.queryByRole('complementary', { name: 'Details' })).toBeNull();
   });
 });
+
+describe('entity detail panel', () => {
+  const note = (id, label, relevance, over = {}) => ({
+    id, label, namespace: 'domain', type: 'fact', kind: 'edge', relation: 'ABOUT', direction: 'in', weight: 0.5, relevance, ...over,
+  });
+  const entityDetail = () =>
+    detail(
+      {
+        neighbors: [
+          note('a', 'Priya reviews migrations', 0.34),
+          note('b', 'Priya Raman: Prefers tabs', 0.25, { namespace: 'persona' }),
+          note('c', 'Weak note', 0.1),
+        ],
+      },
+      { type: 'entity', kind: 'person', label: 'Priya Raman', summary: '', aliases: ['Priya'], sources: [] }
+    );
+  const open = async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Python/ }));
+    return screen.findByRole('complementary', { name: 'Details' });
+  };
+
+  test('shows kind, aliases and everything known about it, strongest first', async () => {
+    api.fetchBrainNode.mockResolvedValue(entityDetail());
+    const panel = await open();
+    expect(await within(panel).findByText('Entity: person')).toBeInTheDocument();
+    expect(within(panel).getByText('Also called Priya')).toBeInTheDocument();
+    const section = within(panel).getByRole('region', { name: 'Everything known about Priya Raman' });
+    const names = within(section).getAllByRole('button').map((b) => b.textContent);
+    expect(names[0]).toMatch(/Priya reviews migrations/);
+    expect(names.some((n) => /Weak note/.test(n))).toBe(true);
+  });
+
+  test('the strength slider also filters the detail list and says how many are hidden', async () => {
+    api.fetchBrainNode.mockResolvedValue(entityDetail());
+    const panel = await open();
+    await within(panel).findByText('Also called Priya');
+    fireEvent.change(screen.getByRole('slider'), { target: { value: 0.3 } });
+    await waitFor(() => expect(within(panel).queryByText(/Weak note/)).toBeNull());
+    expect(within(panel).queryByText(/Prefers tabs/)).toBeNull();
+    expect(within(panel).getByText(/Priya reviews migrations/)).toBeInTheDocument();
+    expect(within(panel).getByText(/2 weaker connections are hidden/)).toBeInTheDocument();
+  });
+
+  test('forgetting an entity says that the notes stay', async () => {
+    api.fetchBrainNode.mockResolvedValue(entityDetail());
+    const panel = await open();
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Forget' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/The notes themselves stay/)).toBeInTheDocument();
+  });
+});

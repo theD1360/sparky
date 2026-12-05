@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
+from sqlalchemy import text
+
+from knowledge_graph.schema import subject_key_of
 from knowledge_graph.store import KGStore
 
 logger = logging.getLogger(__name__)
@@ -36,3 +39,245 @@ async def merge_persona_duplicates(
 
         await flush_resource_events()
     return report
+
+
+# -- same-claim cleanup of existing notes ----------------------------------------------
+
+
+def _cosine(a: List[float], b: List[float]) -> float:
+    import math
+
+    if len(a) != len(b) or not a:
+        return 0.0
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(x * x for x in b))
+    return sum(x * y for x, y in zip(a, b)) / (na * nb) if na and nb else 0.0
+
+
+async def merge_duplicates(
+    store: KGStore,
+    user_id: str,
+    *,
+    dry_run: bool = False,
+    judge: Optional[Any] = None,
+    compiler: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Apply the insert-time duplicate rules to a user's EXISTING data.
+
+    1. exact-label persona duplicates (``merge_persona_duplicates``);
+    2. duplicate entities (same key, or one's name an alias of the other);
+    3. same-claim merge: a note is merged into an OLDER one of the same scope
+       when they share the subject (persona) or an entity (domain), their types
+       are compatible (``claims.type_family``), cosine >= the same-claim
+       threshold and the judge (one batched question per candidate set) says
+       "same claim"; a private domain note also merges without the judge at
+       cosine >= 0.80 with high label overlap (the insert-time rule) and any
+       same-type pair at >= 0.88. A failing judge never merges.
+
+    Idempotent. With ``dry_run`` nothing is written and no cache is touched.
+    Returns ``{"exact": report, "entities": [...], "claims": [...], "removed": n}``.
+    """
+    from knowledge_graph import claims
+    from knowledge_graph.entities import default_claim_judge
+
+    repaired = await repair_first_name_aliases(store, user_id, dry_run=dry_run)
+    exact = await store.merge_persona_duplicates(user_id, dry_run=dry_run)
+    ent_report = await merge_duplicate_entities(store, user_id, dry_run=dry_run)
+    judge = judge or default_claim_judge
+    report: Dict[str, Any] = {
+        "exact": exact,
+        "entities": ent_report,
+        "claims": [],
+        "removed": exact["removed"] + sum(len(e["removed"]) for e in ent_report),
+        "judge_errors": 0,
+        "first_name_aliases_removed": repaired,
+    }
+    threshold = claims.same_claim_threshold()
+    low = claims.private_note_merge_threshold()
+    notes = await store.cleanup_notes(user_id)
+    gone: set = set()
+    async with store.session() as s:
+        if not dry_run:
+            await store.lock_scope("domain", user_id, private=True, session=s)
+            await store.lock_scope("persona", user_id, session=s)
+        about: Dict[Any, set] = {}
+        rows = (
+            await s.execute(
+                text(
+                    "SELECT source_id, target_id FROM kg_edges "
+                    "WHERE relation = 'ABOUT' AND source_id = ANY(:ids)"
+                ),
+                {"ids": [n["id"] for n in notes]},
+            )
+        ).all()
+        for src, dst in rows:
+            about.setdefault(src, set()).add(dst)
+        for i, note in enumerate(notes):
+            if note["id"] in gone:
+                continue
+            ns = note["namespace"]
+            subj = subject_key_of(note["provenance"])
+            fam = claims.type_family(ns, note["node_type"])
+            pool = []
+            for older in notes[:i]:
+                if older["id"] in gone or older["namespace"] != ns:
+                    continue
+                if older["node_type"] not in fam:
+                    continue
+                sim = _cosine(note["embedding"], older["embedding"])
+                if ns == "persona":
+                    osubj = subject_key_of(older["provenance"])
+                    shared = bool(
+                        subj and osubj
+                        and about.get(note["id"], set()) & about.get(older["id"], set())
+                    )
+                    if osubj != subj and not shared:
+                        continue
+                    linked = True
+                else:
+                    linked = bool(about.get(note["id"], set()) & about.get(older["id"], set()))
+                auto = older["node_type"] == note["node_type"] and sim >= 0.88
+                close_private = (
+                    ns == "domain" and sim >= low
+                    and claims.label_overlap(note["label"], older["label"])
+                    >= claims.label_overlap_min()
+                )
+                # Only the plain 0.88 same-type rule merges without the judge;
+                # everything else, close private notes included, is judged.
+                if (linked and sim >= threshold) or auto or close_private:
+                    pool.append((older, sim, auto))
+            if not pool:
+                continue
+            pool.sort(key=lambda t: -t[1])
+            target = None
+            auto_hit = next((p for p in pool if p[2]), None)
+            if auto_hit:
+                target = auto_hit[0]
+            else:
+                try:
+                    flags = await judge(
+                        {"label": note["label"], "summary": note["summary"] or ""},
+                        [{"label": p[0]["label"], "summary": p[0]["summary"] or ""}
+                         for p in pool],
+                    )
+                except Exception:
+                    report["judge_errors"] += 1
+                    continue  # never merge on error
+                for (older, _sim, _auto), yes in zip(pool, list(flags)):
+                    if yes is True:
+                        target = older
+                        break
+            if target is None:
+                continue
+            entry = {
+                "namespace": ns,
+                "kept": str(target["id"]),
+                "kept_label": target["label"],
+                "removed": str(note["id"]),
+                "removed_label": note["label"],
+            }
+            report["claims"].append(entry)
+            report["removed"] += 1
+            gone.add(note["id"])
+            if not dry_run:
+                await store.merge_claim_pair(target, note, session=s)
+                about.setdefault(target["id"], set()).update(
+                    about.get(note["id"], set())
+                )
+    if report["removed"] and not dry_run:
+        if compiler is None:
+            from knowledge_graph.compiler import GraphCompiler
+
+            compiler = GraphCompiler(store)
+        await compiler.persona_changed(user_id)
+        from events.resource_events import flush_resource_events
+
+        await flush_resource_events()
+    return report
+
+
+async def merge_duplicate_entities(
+    store: KGStore, user_id: str, *, dry_run: bool = False
+) -> List[Dict[str, Any]]:
+    """Merge a user's private entities that share a key or alias key (union
+    find): oldest kept, aliases unioned, edges re-pointed."""
+    from knowledge_graph.entities import entity_info
+
+    entities = await store.list_entities(user_id=user_id, private=True)
+    parent: Dict[Any, Any] = {e["id"]: e["id"] for e in entities}
+
+    def find(x: Any) -> Any:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    owner_of: Dict[str, Any] = {}
+    for e in entities:
+        info = entity_info(e)
+        parts = info["key"].split()
+        # Merge only on the full canonical key or an explicitly stored FULL alias:
+        # never on a first name ("priya" is shared by Priya Raman and Priya Shah).
+        safe_aliases = [
+            k for k in info["alias_keys"]
+            if not (info["kind"] == "person" and len(parts) > 1 and k == parts[0])
+        ]
+        for k in {info["key"], *safe_aliases}:
+            if k in owner_of:
+                parent[find(e["id"])] = find(owner_of[k])
+            else:
+                owner_of[k] = e["id"]
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    for e in entities:
+        groups.setdefault(find(e["id"]), []).append(e)
+    report: List[Dict[str, Any]] = []
+    async with store.session() as s:
+        if not dry_run:
+            await store.lock_scope("domain", user_id, private=True, session=s)
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            keep, dups = members[0], members[1:]
+            report.append(
+                {
+                    "label": keep["label"],
+                    "kept": str(keep["id"]),
+                    "removed": [str(d["id"]) for d in dups],
+                }
+            )
+            if not dry_run:
+                await store.merge_entities(keep, dups, session=s)
+    return report
+
+
+async def repair_first_name_aliases(
+    store: KGStore, user_id: str, *, dry_run: bool = False
+) -> int:
+    """Remove first-name aliases ("priya" on "Priya Raman") stored by an earlier
+    version: they made a different person with that first name resolve to this
+    entity. Returns how many aliases were (or would be) removed."""
+    from knowledge_graph.entities import entity_info
+    from knowledge_graph.schema import entity_key
+
+    removed = 0
+    async with store.session() as s:
+        for e in await store.list_entities(
+            user_id=user_id, private=True, kind="person", session=s
+        ):
+            info = entity_info(e)
+            parts = info["key"].split()
+            if len(parts) < 2 or parts[0] not in info["alias_keys"]:
+                continue
+            removed += 1
+            if dry_run:
+                continue
+            prov = dict(e["provenance"] or {})
+            ent = dict(prov.get("entity") or {})
+            ent["alias_keys"] = [k for k in info["alias_keys"] if k != parts[0]]
+            ent["aliases"] = [a for a in info["aliases"] if entity_key(a) != parts[0]]
+            ent["alias_sources"] = {
+                k: v for k, v in (ent.get("alias_sources") or {}).items() if k != parts[0]
+            }
+            prov["entity"] = ent
+            await store.update_entity(e["id"], provenance=prov, session=s)
+    return removed
