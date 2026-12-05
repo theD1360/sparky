@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or discussion
+    url: https://github.com/theD1360/sparky/discussions
+    about: Ask how to use Sparky or share an idea.
+  - name: Documentation
+    url: https://thed1360.github.io/sparky/
+    about: Setup, configuration and architecture docs.
+  - name: Report a security vulnerability
+    url: https://github.com/theD1360/sparky/security/policy
+    about: Do not open a public issue. Follow the security policy to report privately.
+  - name: Commercial licence
+    url: https://github.com/theD1360/sparky/blob/main/COMMERCIAL.md
+    about: Sparky is noncommercial-licensed. Read this for commercial use.
