@@ -8,6 +8,14 @@ This page describes the chat screen: the sidebar, the message box, slash command
 
 At the top of the sidebar is **New chat**, followed by **Tasks** (see [Scheduled tasks](scheduled-tasks.md)) and **Brain** (see [The Brain map](brain.md)). Below them your chats are listed, newest first, grouped by when you last used them, with an **Archived** group at the end. At the bottom is your account row. Choose it to open a menu with **Settings**, **Account**, **Help** and, for admins, **Admin**.
 
+A chat with replies you have not seen shows a small dot and a bold title. When it holds more than one unseen reply, a count follows the title (`9+` from ten on). The browser tab title also shows how many chats have unread replies, for example "(2) Sparky". A chat you are looking at is never shown as unread, and a chat that existed before this feature counts as read. Scheduled-task chats collect under **Scheduled**, which shows the dot when any of them is unread.
+
+![The sidebar with an unread dot, a bold title and a New message toast](../assets/screenshots/chat-unread.png)
+
+When Sparky writes in a chat that is not open, for example the result of a [scheduled task](scheduled-tasks.md) or a long turn you left running, a toast appears at the top right: "New message in Plan the Q1 release notes", with **Open chat** and **Dismiss**. If several chats get a message at once it reads "New messages in 3 chats". It closes by itself after a few seconds. Opening a chat marks it read about a second later, only while the tab is visible and focused.
+
+To mark a chat unread again, open its menu in the sidebar or the header and choose **Mark as unread**. The dot stays until you leave the chat and come back or Sparky writes again. The option is not offered for archived chats. The state is stored on the server, so it is the same on every device.
+
 A chat is created when you send its first message. Its name is taken from that message until the server names it.
 
 ## The message box
@@ -78,6 +86,7 @@ Choose the chat title in the header to open the chat menu.
 |------|--------|
 | **Rename** | Gives the chat a name. |
 | **Archive** / **Unarchive** | Moves the chat out of the main list. Archived chats appear under **Archived** in the sidebar. |
+| **Mark as unread** | Puts the dot back on the chat, so you remember to return to it. Not shown for archived chats. |
 | **Don't learn from this chat** | Stops Sparky learning from this chat. A checked item and a **Not learning** label in the header show that it is on. See [Teaching and forgetting](teaching-and-forgetting.md). |
 | **Delete** | Deletes the chat, its saved state and the private notes learned only from it. Facts about you that Sparky already learned stay until you forget them. |
 

@@ -18,6 +18,8 @@ Each dot is one item Sparky knows. Each line is a link between two items. The ma
 
 The color shade shows the type of the item (a concept, a fact, a preference, a goal, and so on). The legend at the bottom left lists them. A bigger dot means a stronger item: one that was seen more often, has more links and was seen recently. A **hollow** dot is waiting for confirmation: Sparky inferred it but has not seen it often enough yet (see [Teaching and forgetting](teaching-and-forgetting.md#how-sparky-decides-something-is-true-about-you)).
 
+Some items are diamonds. A diamond is a **thing**: a person, project, organization, product, system, place or file that your notes are about, such as "Priya Raman" or "Sparky". Sparky links each note to the thing it is about, so you can see everything it knows about one person or project in one place (see [Things your notes are about](#things-your-notes-are-about)).
+
 Lines are of two kinds. A solid line is a relation Sparky recorded, such as "supports" or "depends on". A faint line joins items with similar meaning. Switch faint lines off with **Similar links**.
 
 Private notes appear in the Knowledge group. They are the items there with no **Sources** list in the details panel, because they came from a conversation rather than a web page. The API marks them `origin: "conversation"`, but the page does not show that label.
@@ -36,7 +38,7 @@ Private notes appear in the Knowledge group. They are the items there with no **
 ![The controls: search, Similar links, Show episodes, minimum connection strength and group chips](../assets/screenshots/brain-controls.png)
 
 - **Search what Sparky knows** matches the title first, then the summary. Matches stay bright and the rest dims. The counter shows how many matched. Press **Enter** to fly to the best match. **Esc** clears the search.
-- The group chips (**Knowledge**, **About you**, **About Sparky**) with their counts hide or show a whole group. The type chips below hide single types. Both choices are remembered in your browser.
+- The group chips (**Knowledge**, **About you**, **About Sparky**) with their counts hide or show a whole group. The type chips below hide single types. Each kind of thing (person, project, and so on) has its own chip. Both choices are remembered in your browser.
 - **Show episodes** adds your episodes: a short rolling summary of each chat. They are hidden by default because there are many. Your choice is remembered.
 - **Similar links** shows or hides the faint lines.
 
@@ -54,6 +56,21 @@ Use the **Minimum connection strength** slider to hide links weaker than a value
 
 The formula and thresholds are in [The knowledge graph](../concepts/knowledge-graph.md#connection-strength).
 
+## Things your notes are about
+
+Click a diamond to open it. Its panel is headed with the kind, for example **Entity: person**, and shows:
+
+- **Also called ...**: other names Sparky has seen for it (for example "Priya" for "Priya Raman"),
+- **Everything known about Priya Raman**: every note linked to it, grouped by type (preference, fact, decision and so on) with a count per group, strongest first. Click a note to jump to it.
+
+The list follows the **Minimum connection strength** slider. Notes below it are hidden, and the panel says how many ("2 weaker connections are hidden by the strength slider").
+
+![The details panel of a person, with Everything known about them](../assets/screenshots/brain-entity.png)
+
+A thing appears when a note mentions it by name and the name occurs word for word in the conversation. Sparky matches names carefully. A bare first name ("Priya") joins a person only when exactly one person has that first name. "Python 2" and "Python 3" stay separate things.
+
+To ask about a thing in chat, see [Worked example 5](../examples/index.md#5-ask-what-sparky-knows-about-a-person-or-project).
+
 ## The details panel
 
 Click an item to open its panel. It shows:
@@ -63,7 +80,7 @@ Click an item to open its panel. It shows:
 - "Seen 3 times", when it was updated and when it was learned,
 - **Sources**: links to the pages it came from (for items with citations),
 - **Connected to**: its neighbors with the relation and the connection strength. Click one to jump to it,
-- a **Forget** button, when you are allowed to delete the item.
+- a **Forget** button, when you are allowed to delete the item. For a thing, Forget removes the diamond and its links only. The notes about it stay, and the confirmation says so.
 
 ## Live updates
 
@@ -77,6 +94,7 @@ Changes made by other people to shared knowledge reach your map too. The signal 
 
 - your own facts, preferences, goals and traits in **About you**, and notes about other people (not the "You" anchor),
 - your private notes in **Knowledge**,
+- your private things (the diamonds). The notes about them stay,
 - as an admin, any item in **About Sparky**.
 
 You cannot delete shared items with a source link, and you cannot delete another user's items. The button does not appear for them. Asking Sparky in chat to forget something does the same, see [Teaching and forgetting](teaching-and-forgetting.md).

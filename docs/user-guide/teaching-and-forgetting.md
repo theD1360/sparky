@@ -19,14 +19,23 @@ Tell Sparky in your own words and state the fact yourself:
 Remember that my dog is called Biscuit.
 ```
 
-Sparky calls its `remember` tool and answers with what it saved, for example "Remembered: The user's dog is named Biscuit." The item is active at once and shows in **About you** in the Brain.
+Sparky calls its `remember` tool and answers with what it saved, for example "Remembered: The user's dog is named Biscuit." The item is active at once and shows in **About you** in the Brain. The model gives it a short label (at most 60 characters), not your whole sentence.
 
 Rules that decide what `remember` accepts:
 
 - Only what you typed in your own message in this turn. Sparky cannot save text from a file, a web page or a tool result. If it tries, it is told to ask you to state it.
 - Never passwords, keys, or financial or government ids.
+- Where it is saved depends on what it is about. A fact about you is an **About you** item. A fact about a project or other thing ("Sparky uses Postgres advisory locks for the job queue") is a private note in **Knowledge**, linked to that project. It is never filed as a fact about you.
 - A fact about someone else, for example "my sister Ana prefers tea", is saved as a private note about Ana, marked "not you". It is never treated as a fact about you. Sparky does this by passing the person's name.
 - If you say how Sparky itself should behave from now on, such as "stop ending every reply with a question", it can save a lesson in its self-model. That applies to every user, so it takes effect at once only when an admin says it. When anyone else says it, it is stored as evidence and takes effect only after several chats back it. It can never change permissions or safety rules.
+
+## Things and duplicates
+
+When a note names a person, project, product or other named thing, Sparky links the note to that **thing** (shown as a diamond in the [Brain](brain.md#things-your-notes-are-about)). Later, when your message names it, Sparky looks up its strongest notes, so "What do I know about Priya?" finds every note about her. See [Worked example 5](../examples/index.md#5-ask-what-sparky-knows-about-a-person-or-project).
+
+Say the same thing twice and Sparky does not keep two copies. When two notes about the same thing are close in meaning, the compiler model is asked whether they state the same claim. If yes, they merge into one note. If the answer is no, unclear or the model fails, they stay separate. Claims that differ in value, such as "use tabs" and "use spaces", always stay separate.
+
+Notes you already have from before this feature are handled by an operator with `sparky db backfill-entities` and `sparky db merge-duplicates` (see the [CLI reference](../reference/cli.md)).
 
 ## How Sparky decides something is true about you
 
@@ -42,7 +51,7 @@ You have three ways.
 2. **Click Forget in the Brain.** Open the item and choose **Forget**. This is exact: it deletes that item.
 3. **Delete the chat.** This removes the chat, its saved state and the private notes learned only from it. It does not remove facts about you that Sparky already learned from it.
 
-What you can forget: your own facts, preferences, goals and traits, notes about other people, and your private conversation-derived notes. What you cannot forget: shared knowledge with a source link, and episodes (chat summaries) through chat. Only admins can forget items of Sparky's self-model.
+What you can forget: your own facts, preferences, goals and traits, notes about other people, your private conversation-derived notes, and your private things. Forgetting a thing (a diamond in the Brain) removes it and its links but keeps the notes about it. Chat can find a thing only by id, not by description. What you cannot forget: shared knowledge with a source link, and episodes (chat summaries) through chat. Only admins can forget items of Sparky's self-model.
 
 !!! note "Forgetting does not block relearning"
     Forgetting deletes the item. If you keep talking about the same thing in later chats, Sparky can learn it again. To stop learning altogether, use the switch below.

@@ -103,6 +103,12 @@ Code: `src/sparky/agent_orchestrator.py`, `src/sparky/context_assembler.py`,
      `(unverified hypothesis)`. At most 2 source URLs are shown per node.
    - From earlier conversations (not independently verified): the user's own
      private conversation-derived notes (up to 3), in a separate block.
+   - Known entities: when the message names a person, project or other
+     [entity](knowledge-graph.md#entities-the-things-notes-are-about) Sparky already
+     knows (matched by name or alias, with no model call), the strongest notes about it
+     are added: private ones to the block above as `About <name>: ...`, cited ones to
+     the knowledge section. At most 3 entities, 4 notes each and 8 in all. A note about
+     another person passes the same evidence gate as persona items.
 
    The retrieved sections run in parallel under one timeout
    (`SPARKY_CONTEXT_TIMEOUT_SECONDS`, default 3.0). A section that fails or
@@ -128,7 +134,9 @@ Code: `src/sparky/agent_orchestrator.py`, `src/sparky/context_assembler.py`,
    keeping the newest 10 percent). Deep Agents adds file-system tools and a
    `task` tool that delegates to sub-agents.
 6. **Research sub-agent.** The graph registers a `researcher` sub-agent when the
-   agent has at least one tool whose name contains `fetch`, `search` or `duckduckgo`.
+   agent has at least one of the built-in `fetch` or `web_search` tools (decided by
+   the tool's server and original name, so a tool of a user-added server never
+   qualifies, whatever it is called).
    The sub-agent gets only those tools and never the memory or scheduling tools.
    With no such tool the sub-agent is not registered. The research prompt tells the
    main agent to delegate searching and reading to `researcher` with the `task`
@@ -265,6 +273,16 @@ returns False and the turn counter is not reset.
      (the newest 20 are kept) and new URLs are added to `source_urls`,
      `updated_at` is set. Otherwise a new node is inserted. The type is not part
      of the match, so a `fact` can merge into a `concept`.
+   - **Same-claim merge.** A candidate that shares an entity or subject with an
+     existing note at cosine >= 0.72 (`SPARKY_KG_SAME_CLAIM_THRESHOLD`) is put to the
+     compiler model as a yes/no question ("do these state the same thing?"). Only a
+     "yes" merges; an error, timeout or malformed answer is a "no". The judge runs
+     before the transaction opens. See
+     [Duplicates: same-claim merge](knowledge-graph.md#duplicates-same-claim-merge).
+   - **Entities.** Each `about` mention that appears verbatim in the text is resolved
+     to an existing [entity](knowledge-graph.md#entities-the-things-notes-are-about)
+     or becomes a new one, and the note gets an `ABOUT` edge to it. Entities no note
+     points to any more are pruned.
    - **Edges.** Persona edges start at the user's anchor node, which is created
      on first use. Each distinct `(source, target, relation)` of a compile is
      upserted once. A new edge has `weight` 1.0 and `evidence_count` 1. An
@@ -403,6 +421,10 @@ The ones that matter most for memory:
 | `SPARKY_PERSONA_MIN_SIMILARITY` | `0.58` | Same, for your own facts and past-chat summaries. |
 | `SPARKY_PERSONA_MIN_EVIDENCE` | `3` | Evidence an inferred persona item needs. |
 | `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbors with a weaker connection are left out of the context. |
+| `SPARKY_KG_SAME_CLAIM_THRESHOLD` | `0.72` | Cosine from which two notes sharing an entity (or subject) are put to the model's "same claim?" question. |
+| `SPARKY_KG_PRIVATE_NOTE_MERGE_THRESHOLD` | `0.80` | Lower merge bar for a private note whose label shares most words with an existing one; still needs the model's yes. |
+| `SPARKY_KG_LABEL_OVERLAP` | `0.5` | Share of label words that counts as "most words" for the rule above (0 to 1). |
+| `SPARKY_KG_ENTITY_MATCH_THRESHOLD` | `0.92` | Cosine over entity names at which a mention resolves to an existing entity. |
 | `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold. |
 | `SPARKY_COMPILER_MODEL` | `AGENT_MODEL` | Model used by the extractor and the gap hypothesiser. |
 | `SPARKY_EMBEDDING_MODEL`, `SPARKY_EMBEDDING_DIM` | `google_genai:gemini-embedding-001`, `768` | Embedding model and dimension. Migration 009 reads the dimension once to size the `vector` column. |

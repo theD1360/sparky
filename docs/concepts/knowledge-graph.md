@@ -31,6 +31,7 @@ extractor output. The `self` namespace has no relations.
 | `domain` | `concept` | yes | yes | - | an idea, technology or topic |
 | `domain` | `fact` | yes | yes | - | a specific verifiable claim |
 | `domain` | `proposal` | no | no | - | a generated hypothesis bridging two concepts (gap discovery only) |
+| `domain` | `entity` | no | no | - | a person, project, organisation, product, system, place or file the notes are about (written by the compiler; private to one user unless it comes from cited knowledge) |
 | `persona` | `preference` | yes | yes | `PREFERS` | something the user prefers |
 | `persona` | `trait` | yes | yes | `HAS_TRAIT` | a stable characteristic of the user |
 | `persona` | `goal` | yes | yes | `WORKS_ON` | something the user is working towards |
@@ -38,7 +39,7 @@ extractor output. The `self` namespace has no relations.
 | `persona` | `fact` | yes | yes | `HAS_FACT` | a personal fact the user stated: their name, pets, family, location, job, tools, units... |
 | `persona` | `episode` | no | no | - | rolling summary of one chat (written by the compiler only) |
 | `persona` | `user` | no | no | - | the per-user anchor node persona edges start from |
-| `self` | `lesson` | yes | no | - | a behavioral lesson, phrased as a general rule such as "Match reply length to the message; a one-word message gets a short reply" |
+| `self` | `lesson` | yes | no | - | a behavioural lesson, phrased as a general rule such as "Match reply length to the message; a one-word message gets a short reply" |
 | `self` | `self_trait` | yes | no | - | a stable characteristic |
 | `self` | `self_fact` | yes | no | - | a fact about its own system, architecture or capabilities |
 | `self` | `value` | yes | no | - | - |
@@ -51,6 +52,7 @@ extractor output. The `self` namespace has no relations.
 | `domain` | `PART_OF` | yes | - |
 | `domain` | `DEPENDS_ON` | yes | - |
 | `domain` | `BRIDGES_GAP` | no | links a generated proposal to the two concepts it bridges |
+| `domain` | `ABOUT` | no | links a note to the entity it is about (stored on the domain namespace even when the note is a persona note) |
 | `persona` | `PREFERS` | yes | - |
 | `persona` | `ADOPTS_STYLE` | yes | - |
 | `persona` | `WORKS_ON` | yes | - |
@@ -98,8 +100,8 @@ to an owner fact. An empty subject with `speaker == "other"` is not the owner: i
 stored as a third-party note about "Unknown speaker" (`unclear` with an empty subject
 stays an inferred owner item). Known limitation: a third party whose name exactly
 equals the owner's username/alias is treated as the owner; "Walken" and "Christopher
-Walken" are separate subjects. The per-turn context block does not include these notes; they stay
-reachable through the tools.
+Walken" are separate subjects. The per-turn context block includes them only when the
+message names the person (see [Entities](#entities-the-things-notes-are-about)); the tools reach them at any time.
 
 **Merge guard.** `KGStore.upsert_node` / `find_similar` only merge persona nodes of
 the SAME subject key (owner with owner, `walken` with `walken`), so a note about a
@@ -212,6 +214,35 @@ This is provenance, not a new type: the registry above is unchanged.
   with `origin: "conversation"` (the detail also has `speaker`, `uncited`) and
   `DELETE /api/brain/node/{id}` forgets them (owner only); `forget_memory` finds them by id
   or description alongside persona items.
+
+### Entities: the things notes are about
+
+A note is a statement. An **entity** is what a statement is about: a person, project, organization, product, system, place or file. Without entities, "Priya prefers tabs" and "Priya reviews our migrations" are two unrelated notes. With them, both link to one "Priya Raman" node, and a message that names her pulls in both.
+
+* **Where they live.** Node type `entity` in the `domain` namespace (registry: `kg_types.py`; the extractor cannot emit it and it is not a merge target). The identity sits in `provenance.entity = {kind, canonical, key, aliases[], alias_keys[]}`, where `key` is the normalized name. An entity created from a conversation is **private**: it has `user_id` set and `provenance.origin = "conversation"`, like a private conversation note, so every rule for those notes applies unchanged (merge scope, locks, brain visibility, purge of a deleted chat or user, the taint and injection screens). An entity from **cited** knowledge (a source URL, research mode) is shared (`user_id` NULL). Entities are not retrieval hits, do not count toward `SPARKY_CONVERSATION_MAX_NODES`, and `forget_memory` finds them by id only, never by description.
+* **The owner.** The owner is an entity too, but never a second node: a mention of the owner's name or alias resolves to the persona `user` anchor.
+* **Extraction.** Every domain and persona note candidate may carry `about: [{name, kind}]`, at most 3 named things (never generic nouns, pronouns or the user). The kinds are `person`, `project`, `organisation`, `product`, `system`, `place`, `file` and `other`. The cleaner drops names that read as descriptions ("my sister") or as instructions. The compiler keeps a mention only when the name occurs verbatim in the verified text: the chat's own words for private notes, the extraction text for cited ones (drop reason `entity_unverified`). The subject of a third-party persona note becomes a person mention.
+* **Resolution.** In order: the owner's name resolves to the anchor; then an exact key or stored alias in scope; for persons, a bare first name resolves only when exactly one multi-word person has that first word (it is never stored as an alias, and once a second person shares the first name it is ambiguous: no link, nothing created); then name-embedding similarity at `SPARKY_KG_ENTITY_MATCH_THRESHOLD` (0.92), blocked when version or number tokens differ ("Python 2" and "Python 3"), when person surnames differ, or for kind `other` against a person; otherwise a new entity. A mention that matches several entities merges them: the oldest is kept, aliases are unioned and edges are re-pointed. Aliases record the chats that showed them and are dropped when those chats are purged.
+* **Edges.** `ABOUT` links a note to its entity. It is always stored on the `domain` namespace, even for a persona note, and is reinforced each time the link is seen again. A private note links only to a private entity of its owner and a cited note only to a shared entity: no edge joins a shared and a private node. An entity that no note is about any more is pruned after compiles, forgets and chat purges.
+* **Retrieval.** The context assembler finds known entities named in the user's message (key or alias match on its words and phrases; no model call; at most 3 entities, 4 notes each, 8 in all) and pulls in their strongest notes by connection strength. Private notes go to the "From earlier conversations (not independently verified)" section as `About <name>: ...`; cited ones go to the knowledge section. The owner's own persona notes are never pulled this way, because the persona gate decides those. A note about *another* person must pass the same evidence gate as any persona note (`SPARKY_PERSONA_MIN_EVIDENCE` sightings, or saved with `remember`) before it enters a prompt. Every private note passes the same taint and injection screens as before. `search_knowledge` lists "Known things" with their notes, and `get_knowledge_node` on an entity returns its kind, aliases and notes.
+* **Brain map.** Entities come back with `type: "entity"` and a `kind`; the node detail adds `aliases` and lists every note about the entity (up to 100 neighbors, strongest first). The UI draws them as diamonds with one legend entry and filter chip per kind, and the detail panel shows "Everything known about <name>". Forgetting an entity (owner only, private ones) removes the entity and its `ABOUT` edges. The notes stay; the confirmation text says so.
+* **Backfill.** `sparky db backfill-entities --user-id ID [--dry-run]` runs the compiler model over a user's existing notes in batches of 10, verifies each proposed name against the note's own text, skips notes from tainted threads and instruction-shaped text, and links through the same resolver. It is idempotent: a scanned note carries `provenance.entity_scan`, and a failing batch is retried on the next run.
+
+### Duplicates: same-claim merge
+
+Embedding similarity alone missed restatements. One decision worded twice scored 0.801, below the 0.88 bar, and a preference stated three ways became three active notes. The compiler now asks a model.
+
+* **The same-claim question.** A new note candidate in the same scope, of a compatible type (persona preference, style and trait are one family; domain concept and fact are another), that shares an entity (domain) or the same subject (persona) with an existing note at cosine >= `SPARKY_KG_SAME_CLAIM_THRESHOLD` (0.72) is put to the compiler model as one batched yes/no question. On "yes" it merges into the existing note: the better label and the fuller summary are kept, sources are unioned and the anchor or `ABOUT` edges are reinforced. At most 12 judge calls run per compile, and they run before the compile transaction, never under the scope locks.
+* **A failing, slow or malformed judge answers "no".** Nothing is ever merged on error.
+* **Opposite claims stay separate.** The judge prompt says that claims with opposite or differing values ("use tabs" and "use spaces", "threshold 0.88" and "0.80") are not the same claim. They stay two notes and no `CONTRADICTS` edge is written.
+* **Without a shared entity** the 0.88 rule applies on its own. A private domain note at cosine >= `SPARKY_KG_PRIVATE_NOTE_MERGE_THRESHOLD` (0.80) whose label shares at least `SPARKY_KG_LABEL_OVERLAP` (0.5) of the words of the existing label goes to the same judge and never merges without it. Shared (cited) notes are never merged by the judge, so an approval can never rewrite cited text; they keep the 0.88 rule.
+* **Evidence.** An explicit statement still activates a persona note at once, but restatements reinforce that one note instead of adding active duplicates.
+* **`remember`** takes the same path as the compiler. The model classifies the statement and names it with a short noun phrase (at most 60 characters; a deterministic fallback never cuts mid-word). About the user, it becomes a persona item, explicit and active at once. About a project or other thing, it becomes a private domain note linked to its entities, never a persona "About you" fact. About another person (`subject_name`), it becomes a third-party persona note linked to that person. A name is linked only when it occurs in the user's own message. A statement that reads like an instruction is refused. The compiler does not store a second copy of what `remember` already saved in the same chat.
+* **Existing data.** `sparky db merge-duplicates --user-id ID [--dry-run]` applies the same rules once to stored notes: exact-label persona duplicates, duplicate entities (same key or alias) and same-claim merges. Judge errors are counted and merge nothing. It is idempotent. `merge-persona-duplicates` is unchanged.
+
+### Context budget
+
+The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 4.1K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
 
 ### The `self` namespace
 
@@ -341,7 +372,7 @@ never returned. Persona `active` means the node passed `SPARKY_PERSONA_MIN_EVIDE
 Links: `edge` is a real `kg_edges` row (weight = edge weight / 5). `similar` is computed:
 each node's top 3 visible neighbors by embedding cosine >= `SPARKY_BRAIN_SIM_THRESHOLD`
 (0.6), skipping pairs that have an edge, undirected and deduplicated, at most 3x the node
-count. This is what links a persona goal to a nearby domain concept.
+count. This is what links a persona goal to a nearby domain concept. A similar link has no stored weight or sightings, so its `relevance` is its cosine times the strength of an edge seen once (0.39): a cosine of 0.6 reads 0.23 (Moderate), 0.78 reads about 0.30 (Strong) and 1.0 gives 0.39. `similarity` is still the cosine.
 
 Node `weight` (0..1, relative to the heaviest visible node):
 `raw = 1 + ln(1+evidence) + 0.5 ln(1+degree)`, times `0.5 + 0.5 exp(-0.05 * age_days)`
@@ -397,7 +428,8 @@ Where it is used:
   `SPARKY_KG_MIN_EDGE_RELEVANCE` (default 0.05: an unrelated pair, cosine below about 0.13, is dropped; a once-seen edge at cosine 0.6 survives even after 60 days). Scoping and taint rules are unchanged.
   `search_knowledge` prints it as `(relevance 0.42)` on related items.
 - The brain graph adds `relevance` and `similarity` to each link (for computed `similar`
-  links both equal the cosine); node detail neighbors are ordered by it. The UI draws
+  links `relevance` is the cosine on the edge scale, see above); node detail neighbors are
+  ordered by it and carry the same numbers. The UI draws
   weaker connections fainter and thinner, labels them Strong, Moderate
   or Weak, and has a "Minimum connection strength" slider that hides weaker edges
   client-side.
