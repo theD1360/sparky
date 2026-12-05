@@ -46,6 +46,7 @@ class ChatInfo(BaseModel):
     archived: bool = False
     model: Optional[str] = None
     scheduled_task: Optional[ScheduledTaskMarker] = None
+    learning_enabled: bool = True
 
 
 class UserChatsResponse(BaseModel):
@@ -59,6 +60,12 @@ class UpdateChatNameRequest(BaseModel):
     """Request model for updating chat name."""
 
     chat_name: str
+
+
+class UpdateChatLearningRequest(BaseModel):
+    """Request model for the per-chat "Don't learn from this chat" flag."""
+
+    enabled: bool
 
 
 class UpdateChatModelRequest(BaseModel):
@@ -141,6 +148,7 @@ async def get_user_chats(
                 archived=chat.get("archived", False),
                 model=chat.get("model"),
                 scheduled_task=chat.get("scheduled_task"),
+                learning_enabled=chat.get("learning_enabled", True),
             )
             for chat in chats
         ]
@@ -211,6 +219,45 @@ async def update_chat_model(
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
 
 
+async def set_chat_learning_impl(
+    user_id: str, chat_id: str, enabled: bool
+) -> Dict[str, Any]:
+    """Turn learning from a chat on/off. Owner only (anyone else gets a 404).
+
+    Turning it off does not delete what was already learned; the compiler just
+    extracts nothing more from this chat.
+    """
+    repository = await _ensure_db()
+    chat_service = ChatService(repository)
+    await _require_chat_owner(chat_service, chat_id, user_id)
+    updated = await chat_service.set_chat_learning(chat_id, enabled)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+    await emit_resource_event("chat", "updated", id=chat_id, user_id=user_id)
+    return {"chat_id": chat_id, "learning_enabled": bool(enabled)}
+
+
+@router.patch("/{user_id}/chats/{chat_id}/learning")
+async def update_chat_learning(
+    user_id: str,
+    chat_id: str,
+    request: UpdateChatLearningRequest,
+    current_user=Depends(get_current_user),
+):
+    """Set the chat's "Don't learn from this chat" flag (``enabled`` False = off)."""
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only update your own chats",
+        )
+    try:
+        return await set_chat_learning_impl(user_id, chat_id, request.enabled)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+
+
 async def rename_chat_impl(user_id: str, chat_id: str, chat_name: str) -> Dict[str, Any]:
     """Rename a chat of ``user_id`` (REST and MCP tool)."""
     repository = await _ensure_db()
@@ -254,12 +301,12 @@ async def update_chat_name(
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
 
 
-async def _purge_deleted_chat(chat_id: str) -> None:
+async def _purge_deleted_chat(chat_id: str, user_id: Optional[str] = None) -> None:
     """Best-effort removal of a deleted chat's checkpoints; never raises."""
     try:
         from knowledge_graph.retention import purge_chat
 
-        await purge_chat(chat_id)
+        await purge_chat(chat_id, user_id)
     except Exception:
         logger.warning("Post-delete purge failed for chat %s", chat_id, exc_info=True)
 
@@ -331,7 +378,7 @@ async def delete_chat_impl(user_id: str, chat_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
 
     _remove_uploaded_files(deleted_files)
-    await _purge_deleted_chat(chat_id)
+    await _purge_deleted_chat(chat_id, user_id)
     await _evict_deleted_chat(user_id, chat_id)
     await emit_resource_event("chat", "deleted", id=chat_id, user_id=user_id)
     return {"message": "Chat deleted successfully", "chat_id": chat_id}

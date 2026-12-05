@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { useAuth } from '../components/auth/AuthProvider';
 import { queryClient as defaultClient } from './queryClient';
+import { cancelBrainInvalidation } from './resourceEvents';
 
 /**
  * Empties the cache when the signed-in account goes away or changes, so one account's chats, models
@@ -11,6 +12,7 @@ export function useClearCacheOnUserChange(client, userId) {
   const previous = useRef(userId);
   useEffect(() => {
     if (previous.current && previous.current !== userId) {
+      cancelBrainInvalidation(client);
       client.clear();
     }
     previous.current = userId;

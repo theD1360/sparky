@@ -34,7 +34,7 @@ async def test_delete_chat_purges_after_success():
     ):
         out = await user_routes.delete_chat("alice", "c1", ME)
     assert out == {"message": "Chat deleted successfully", "chat_id": "c1"}
-    purge.assert_awaited_once_with("c1")
+    purge.assert_awaited_once_with("c1", "alice")
 
 
 async def test_delete_chat_purge_failure_does_not_change_response():

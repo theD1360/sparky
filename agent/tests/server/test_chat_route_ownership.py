@@ -59,7 +59,7 @@ async def test_owner_still_succeeds(action, call):
         await call()
     getattr(svc, action).assert_awaited_once()
     if action == "delete_chat":
-        purge.assert_awaited_once_with("c1")
+        purge.assert_awaited_once_with("c1", "bob")
 
 
 async def test_messages_route_404_for_non_owner():

@@ -5,6 +5,8 @@ import {
   insertRow,
   findRow,
   setModelInList,
+  setLearningInList,
+  isLearningEnabled,
   addOptimisticRow,
   removeOptimisticRow,
   mergeServerChats,
@@ -85,5 +87,22 @@ describe('row helpers', () => {
     expect(findRow(list(), 'b')).toEqual({ row: list()[1], index: 1 });
     expect(findRow(list(), 'x')).toBeNull();
     expect(findRow(undefined, 'a')).toBeNull();
+  });
+});
+
+describe('learning flag', () => {
+  test('setLearningInList changes one row without mutating the list', () => {
+    const before = list();
+    const after = setLearningInList(before, 'a', false);
+    expect(after[0].learning_enabled).toBe(false);
+    expect(after.slice(1)).toEqual(before.slice(1));
+    expect(before[0].learning_enabled).toBeUndefined();
+  });
+
+  test('learning is on unless the chat says false', () => {
+    expect(isLearningEnabled({ learning_enabled: false })).toBe(false);
+    expect(isLearningEnabled({ learning_enabled: true })).toBe(true);
+    expect(isLearningEnabled({})).toBe(true);
+    expect(isLearningEnabled(undefined)).toBe(true);
   });
 });

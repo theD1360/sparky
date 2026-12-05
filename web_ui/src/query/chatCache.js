@@ -19,6 +19,16 @@ export const removeFromList = (list, chatId) => asList(list).filter((c) => c.cha
 export const setModelInList = (list, chatId, model) =>
   asList(list).map((c) => (c.chat_id === chatId ? { ...c, model } : c));
 
+export const setLearningInList = (list, chatId, enabled) =>
+  asList(list).map((c) => (c.chat_id === chatId ? { ...c, learning_enabled: enabled } : c));
+
+/** Whether Sparky learns from this chat; on unless the server says otherwise (also for an unknown chat). */
+export const isLearningEnabled = (chat) => !chat || chat.learning_enabled !== false;
+
+/** Tooltip text for the "not learning" indicator in the chat header. */
+export const LEARNING_OFF_HELP =
+  "Sparky won't learn from this chat. What it already learned stays; delete it from the Brain to remove it.";
+
 /** The provisional row for a chat whose first message was just sent. */
 export const optimisticChatRow = (chatId, at = new Date().toISOString()) => ({
   chat_id: chatId,

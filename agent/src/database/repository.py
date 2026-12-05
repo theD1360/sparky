@@ -3161,6 +3161,8 @@ class KnowledgeRepository:
                     "model": props.get("model"),
                     # {task_id, run_id} when a scheduled task run produced this chat.
                     "scheduled_task": props.get("scheduled_task"),
+                    # "Don't learn from this chat" (default: learning on).
+                    "learning_enabled": props.get("learning_enabled") is not False,
                 }
                 chats.append(chat_dict)
             chats.sort(
@@ -3363,6 +3365,24 @@ class KnowledgeRepository:
             if not db_node.properties:
                 db_node.properties = {}
             db_node.properties["scheduled_task"] = {"task_id": task_id, "run_id": run_id}
+            flag_modified(db_node, "properties")
+            await session.commit()
+            await session.refresh(db_node)
+            session.expunge(db_node)
+            return db_node
+
+    async def set_chat_learning(self, chat_id: str, enabled: bool) -> Optional[Node]:
+        """Persist the chat's ``learning_enabled`` flag (False = the knowledge
+        compiler extracts nothing from this chat). Leaves ``updated_at`` alone."""
+        chat_node_id = f"chat:{chat_id}"
+        async with self.db_manager.get_session() as session:
+            result = await session.execute(select(Node).filter(Node.id == chat_node_id))
+            db_node = result.scalar_one_or_none()
+            if not db_node:
+                return None
+            props = dict(db_node.properties or {})
+            props["learning_enabled"] = bool(enabled)
+            db_node.properties = props
             flag_modified(db_node, "properties")
             await session.commit()
             await session.refresh(db_node)

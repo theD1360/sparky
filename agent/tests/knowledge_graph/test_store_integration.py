@@ -17,6 +17,7 @@ pytestmark = [
 ]
 
 
+
 def prov(n=1, urls=None, snippet="s"):
     return {
         "thread_id": f"t{n}",
@@ -205,7 +206,7 @@ async def test_domain_context_top_k_with_neighbors(store):
     center, _ = await domain(store, "center", unit(0))
     near, _ = await domain(store, "near", emb(0.7, 1), n=2)
     far, _ = await domain(store, "far", emb(0.2, 2), n=3)
-    outer, _ = await domain(store, "outer", unit(7), n=4)
+    outer, _ = await domain(store, "outer", emb(0.15, 7), n=4)  # related enough for the default floor
     await store.upsert_edge(center, outer, "domain", "SUPPORTS", prov())
     await store.upsert_edge(near, center, "domain", "PART_OF", prov())
     # a persona node must never show up
@@ -236,7 +237,7 @@ async def test_domain_context_top_k_with_neighbors(store):
 async def test_domain_context_caps_neighbors_at_five(store):
     hub, _ = await domain(store, "hub", unit(0))
     for i in range(7):
-        n, _ = await domain(store, f"n{i}", unit(30 + i), n=i)
+        n, _ = await domain(store, f"n{i}", emb(0.5, 30 + i), n=i)
         await store.upsert_edge(hub, n, "domain", "RELATES_TO", prov())
     ctx = await store.domain_context(unit(0), k=1)
     assert len(ctx[0]["neighbors"]) == 5

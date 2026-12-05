@@ -22,7 +22,7 @@ import { deleteChat } from './services/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { qk } from './query/keys';
 import { applyResourceEvent } from './query/resourceEvents';
-import { addOptimisticRow, removeOptimisticRow, setModelInList } from './query/chatCache';
+import { addOptimisticRow, isLearningEnabled, removeOptimisticRow, setModelInList } from './query/chatCache';
 import { useChats } from './query/hooks/useChats';
 import { useModels } from './query/hooks/useModels';
 import {
@@ -31,6 +31,7 @@ import {
   useUnarchiveChat,
   useDeleteChat,
   useSetChatModel,
+  useSetChatLearning,
 } from './query/hooks/useChatMutations';
 import { DEFAULT_CHAT_NAME, provisionalTitle } from './components/chat/chatTitle';
 import { createChatReadiness } from './utils/chatReadiness';
@@ -80,6 +81,7 @@ function App({ onAppearanceChange }) {
   const unarchiveChatMutation = useUnarchiveChat();
   const deleteChatMutation = useDeleteChat();
   const setChatModelMutation = useSetChatModel();
+  const setChatLearningMutation = useSetChatLearning();
 
   // Responsive design
   const theme = useTheme();
@@ -1818,6 +1820,7 @@ function App({ onAppearanceChange }) {
   const openSidebar = () => (isMobile ? setMobileLeftDrawerOpen(true) : setLeftSidebarOpen(true));
   const closeChatMenu = () => setChatMenu({ anchor: null, chatId: null });
   const menuChatArchived = archivedChats.some((c) => c.chat_id === chatMenu.chatId);
+  const menuChat = userChats.find((c) => c.chat_id === chatMenu.chatId) || archivedChats.find((c) => c.chat_id === chatMenu.chatId);
 
   const handleSuggestion = (suggestion) => {
     if (suggestion.id === 'task') {
@@ -1956,13 +1959,14 @@ function App({ onAppearanceChange }) {
               estimatedTokens={estimatedTokens}
               maxTokens={MAX_TOKENS}
               isSmallMobile={isSmallMobile}
+              learningEnabled={isOnTasksRoute || isOnBrainRoute || isLearningEnabled(titleChat)}
             />
 
             {isOnTasksRoute ? (
               <Tasks onOpenChat={openChat} />
             ) : isOnBrainRoute ? (
               <React.Suspense fallback={<Box role="status" aria-label="Loading the brain" sx={{ flex: 1 }} />}>
-                <Brain />
+                <Brain socketUp={isConnected} />
               </React.Suspense>
             ) : (
               <React.Fragment>
@@ -2082,6 +2086,11 @@ function App({ onAppearanceChange }) {
           <ChatActionsMenu
             anchorEl={chatMenu.anchor}
             archived={menuChatArchived}
+            learningEnabled={isLearningEnabled(menuChat)}
+            onToggleLearning={() => {
+              setChatLearningMutation.mutate({ chatId: chatMenu.chatId, enabled: !isLearningEnabled(menuChat) });
+              closeChatMenu();
+            }}
             onClose={closeChatMenu}
             onExited={() => {
               // The menu hands focus back to its trigger while it closes; the rename field takes it only

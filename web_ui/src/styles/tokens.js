@@ -36,6 +36,7 @@ export const palettes = {
     brainDomain: '#7aa2ff',
     brainPersona: '#c084fc',
     brainSelf: '#2dd4bf',
+    brainEpisode: '#fb923c',
   },
   light: {
     bg: '#fafaf9',
@@ -69,6 +70,7 @@ export const palettes = {
     brainDomain: '#2f5fd0',
     brainPersona: '#8e3fd1',
     brainSelf: '#0f766e',
+    brainEpisode: '#c2410c',
   },
 };
 

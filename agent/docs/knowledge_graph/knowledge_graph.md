@@ -313,7 +313,7 @@ A read-only, user-scoped view of the graph for the web UI (`knowledge_graph/brai
 `servers/chat/routes/brain.py`). JWT required everywhere; anything the caller may not
 see is a 404, never a 403.
 
-- `GET /api/brain/graph?namespaces=domain,persona,self&limit=1500` returns
+- `GET /api/brain/graph?namespaces=domain,persona,self&limit=1500&include_episodes=false` returns
   `{nodes, links, stats, generated_at}`. `limit` clamps to 1..5000; beyond it the
   heaviest nodes are kept and `stats.truncated` is true. `stats.nodes` is the number
   returned, `stats.total_in_scope` the visible nodes in the requested namespaces before
@@ -334,7 +334,7 @@ see is a 404, never a 403.
   self cache and emits a `knowledge` `deleted` event (to the user, or to admins for self).
 
 Visibility: all shared domain nodes plus the caller's own private conversation-derived
-domain nodes (marked `origin: "conversation"`); the caller's persona nodes (no episodes); active self nodes
+domain nodes (marked `origin: "conversation"`); the caller's persona nodes (episodes, the per-chat summaries, only with `include_episodes=true`); active self nodes
 for everyone plus pending ones for admins (same gate and safety screen as the self-model).
 Edges and links only join two visible nodes. Provenance, user ids, thread ids and quotes are
 never returned. Persona `active` means the node passed `SPARKY_PERSONA_MIN_EVIDENCE`.
@@ -361,6 +361,62 @@ counters; `invalidate_brain_cache(user_id)` (persona-only changes) or `invalidat
 (a compile that changed domain data, self changes including `DELETE /api/self-model/{id}`,
 role changes) retires them. A compile bumps at most one counter; a persona-only compile never
 touches the global one. Domain edits made outside the compiler are visible after the TTL.
+
+### Connection strength
+
+Every edge has three ingredients, and the map and the prompt context combine them at
+read time (no schema, nothing stored):
+
+- **Weight** (`kg_edges.weight`, 1..5): starts at 1 and grows by 0.25 each time a later
+  compile sees the same relation again, capped at 5. Statements the user made explicitly
+  start higher.
+- **Evidence** (`evidence_count`, with `provenance.sources` keeping up to 20 sightings):
+  how many separate sightings back the edge. Weight follows evidence; the persona gate
+  (`SPARKY_PERSONA_MIN_EVIDENCE`) uses evidence.
+- **Decay**: `last_reinforced_at` moves to now on every sighting. Strength fades with
+  `0.5 + 0.5 * exp(-0.05 * days)`: recency never removes more than half of it, so an old
+  but well-supported connection stays visible.
+
+`relevance` adds how semantically close the two endpoints are:
+
+```
+relevance = clamp(cos_sim(source.embedding, target.embedding), 0, 1)
+            * (ln(1 + weight) / ln(1 + 5)) * (0.5 + 0.5 * exp(-0.05 * age_days_since_last_reinforced))
+```
+
+The weight is log-scaled so a once-seen edge (weight 1) still counts 0.39 of the maximum
+instead of 0.2. On a real graph most edges land between 0.2 and 0.32; the UI labels
+Strong (>= 0.30), Moderate (>= 0.22) and Weak.
+
+If either endpoint has no embedding the similarity is a neutral 0.5 and the payload shows
+`similarity: null`. The formula lives once, in `knowledge_graph/relevance.py`
+(`relevance_sql()` and its Python twin `edge_relevance()`, kept in agreement by tests).
+
+Where it is used:
+
+- `store.domain_context` orders each hit's neighbours by relevance and drops those below
+  `SPARKY_KG_MIN_EDGE_RELEVANCE` (default 0.05: an unrelated pair, cosine below about 0.13, is dropped; a once-seen edge at cosine 0.6 survives even after 60 days). Scoping and taint rules are unchanged.
+  `search_knowledge` prints it as `(relevance 0.42)` on related items.
+- The brain graph adds `relevance` and `similarity` to each link (for computed `similar`
+  links both equal the cosine); node detail neighbours are ordered by it. The UI draws
+  weaker connections fainter and thinner, labels them Strong, Moderate
+  or Weak, and has a "Minimum connection strength" slider that hides weaker edges
+  client-side.
+
+### Per-chat opt-out and live updates
+
+A chat's owner can switch "Don't learn from this chat" on (`PATCH
+/api/user/{user_id}/chats/{chat_id}/learning` with `{"enabled": false}`; the chat list
+returns `learning_enabled`, default true; another user's chat id is a 404). It is stored
+as `learning_enabled` in the chat node's properties. The compiler then skips the chat
+entirely (no persona, self, episode or conversation-derived knowledge; skip reason
+`learning_disabled`), advances the compile cursor so nothing said meanwhile is learned
+later, and the idle sweeper drops its marker. What was already learned stays (delete it
+from the Brain); the agent's explicit `remember` tool still works.
+
+Every graph mutation emits a content-free `knowledge` resource event after commit (see
+`docs/core/ws_models.md`), at most one per compile, from the worker through Redis to the
+server's WebSockets; the open Brain page refetches and merges the result in place.
 
 ## Tools
 

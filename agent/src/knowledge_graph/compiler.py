@@ -1168,27 +1168,45 @@ class GraphCompiler:
                 redis, thread_id, checkpoint_id, mode, user_id,
                 defer_for=5.0, recoverable=recoverable,
             )
-        if status == "compiled" and result.get("persona_changed") and user_id:
+        if status == "compiled":
+            await self._publish_compile_changes(redis, user_id, result)
+        self._log_result(thread_id, checkpoint_id, mode, user_id, result, started)
+        return result
+
+    async def _learning_enabled(self, thread_id: str) -> bool:
+        check = getattr(self.store, "chat_learning_enabled", None)
+        return True if check is None else bool(await check(thread_id))
+
+    async def _publish_compile_changes(
+        self, redis: Any, user_id: Optional[str], result: Dict[str, Any]
+    ) -> None:
+        """After a successful compile: retire the caches the change touched and
+        send ONE ``knowledge`` event (scope ``all`` when shared domain or active
+        self knowledge changed, else just the owner's tabs)."""
+        shared = bool(result.get("domain_changed") or result.get("self_changed"))
+        mine = bool(result.get("persona_changed") or result.get("episode")) and bool(
+            user_id
+        )
+        if result.get("persona_changed") and user_id:
             try:
                 await asyncio.to_thread(
                     redis.delete, f"{PERSONA_CACHE_KEY_PREFIX}{user_id}"
                 )
             except Exception:
                 logger.warning("Failed to invalidate persona cache", exc_info=True)
-            # Persona changed (domain-only changes have no list view yet).
+        # Brain map cache: one bump per compile. A domain or self change affects
+        # every user's map (global version); a persona/episode-only change retires
+        # just that user's graphs.
+        if result.get("domain_changed"):
+            await asyncio.to_thread(invalidate_brain_cache)
+        elif mine and not result.get("self_changed"):
+            await asyncio.to_thread(invalidate_brain_cache, user_id)
+        if result.get("self_changed"):
+            await self.self_changed(emit=False)
+        if shared:
+            await emit_resource_event("knowledge", "updated", scope="all")
+        elif mine:
             await emit_resource_event("knowledge", "updated", user_id=user_id)
-        if status == "compiled":
-            # Brain map cache: one bump per compile. A domain change affects every
-            # user's map (global version); self changes bump it in self_changed();
-            # a persona-only change retires just that user's graphs.
-            if result.get("domain_changed"):
-                await asyncio.to_thread(invalidate_brain_cache)
-            elif result.get("persona_changed") and user_id and not result.get("self_changed"):
-                await asyncio.to_thread(invalidate_brain_cache, user_id)
-        if status == "compiled" and result.get("self_changed"):
-            await self.self_changed()
-        self._log_result(thread_id, checkpoint_id, mode, user_id, result, started)
-        return result
 
     @staticmethod
     def _log_result(
@@ -1254,6 +1272,15 @@ class GraphCompiler:
         messages = all_messages
 
         cursor_key = f"{COMPILE_CURSOR_KEY_PREFIX}{thread_id}"
+        if mode != "research" and not await self._learning_enabled(thread_id):
+            # "Don't learn from this chat": extract nothing (persona, self, episode,
+            # conversation knowledge). The cursor moves past these messages so
+            # turning learning back on never compiles what was said while it was off.
+            last = _message_id(all_messages[-1]) if all_messages else None
+            await self._advance_cursor(
+                redis, cursor_key, mode, last, all_messages, checkpoint_id, thread_id
+            )
+            return {"status": "skipped", "reason": "learning_disabled"}
         sliced = False
         if mode != "research":
             cursor = None
@@ -1978,14 +2005,16 @@ class GraphCompiler:
             "is_admin": is_admin,
         }
 
-    async def self_changed(self) -> None:
-        """Invalidate the cached self-model and tell admins' tabs. Never raises."""
+    async def self_changed(self, *, emit: bool = True) -> None:
+        """Invalidate the cached self-model and tell every tab (active self
+        knowledge is on everybody's map). Never raises."""
         try:
             await asyncio.to_thread(self._get_redis().delete, SELF_CACHE_KEY)
         except Exception:
             logger.warning("Failed to invalidate self cache", exc_info=True)
         await asyncio.to_thread(invalidate_brain_cache)
-        await emit_resource_event("knowledge", "updated", scope="admin")
+        if emit:
+            await emit_resource_event("knowledge", "updated", scope="all")
 
     async def _owner_names(self, user_id: Optional[str]) -> List[str]:
         """Names that mean the account owner (username, display name, aliases).

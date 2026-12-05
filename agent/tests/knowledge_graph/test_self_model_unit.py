@@ -364,7 +364,7 @@ async def test_self_changed_invalidates_the_cache_and_notifies_admins():
     with patch("knowledge_graph.compiler.emit_resource_event", new=AsyncMock()) as emit:
         await comp.self_changed()
     assert redis.get(sm.SELF_CACHE_KEY) is None
-    emit.assert_awaited_once_with("knowledge", "updated", scope="admin")
+    emit.assert_awaited_once_with("knowledge", "updated", scope="all")
 
 
 # -- the context block ------------------------------------------------------------------
@@ -840,7 +840,7 @@ class ApiStore:
 
     async def delete_self_node(self, node_id):
         self.deleted.append(node_id)
-        return {"id": node_id} if node_id == self.row["id"] else None
+        return {"id": node_id} if node_id in (self.row["id"], self.pending["id"]) else None
 
 
 def test_get_requires_authentication_non_admins_see_active_nodes_only(client):
@@ -909,8 +909,20 @@ def test_delete_is_admin_only_and_emits_a_knowledge_event(client):
             resp = c.delete(url)
     assert resp.status_code == 200 and resp.json() == {"ok": True}
     assert store.deleted[-1] == store.row["id"]
-    emit.assert_awaited_once_with("knowledge", "deleted", id=str(store.row["id"]), scope="admin")
+    emit.assert_awaited_once_with("knowledge", "deleted", id=str(store.row["id"]), scope="all")
     assert redis.get(sm.SELF_CACHE_KEY) is None
+
+
+def test_deleting_a_pending_self_node_only_notifies_admins(client):
+    c, app, get_current_user = client
+    store = ApiStore()
+    app.dependency_overrides[get_current_user] = lambda: MagicMock(id="u1", is_active=True)
+    with patch("servers.chat.routes.self_model._store", return_value=store), patch(
+        "servers.chat.routes.self_model.emit_resource_event", new=AsyncMock()
+    ) as emit, patch("commands.bus_config.get_redis_client", return_value=fakeredis.FakeRedis()):
+        with _roles(["admin"]):
+            assert c.delete(f"/api/self-model/{store.pending['id']}").status_code == 200
+    emit.assert_awaited_once_with("knowledge", "deleted", id=str(store.pending["id"]), scope="admin")
 
 
 # -- orchestrator: runtime facts and MCP taint ------------------------------------------

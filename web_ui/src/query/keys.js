@@ -32,7 +32,7 @@ export const qk = {
   /** The brain map. `brain(userId)` is the prefix of the graph and every node detail. */
   brain: (userId) => ['brain', userId],
   brainGraph: (userId, params) => ['brain', userId, 'graph', params],
-  brainNode: (userId, id) => ['brain', userId, 'node', id],
+  brainNode: (userId, id, includeEpisodes = false) => ['brain', userId, 'node', id, Boolean(includeEpisodes)],
   admin: {
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],

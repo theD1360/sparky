@@ -295,6 +295,11 @@ async def search_memory(
                         line += " sources: " + ", ".join(urls)
                     related = [
                         f"{nb.get('relation')} {nb.get('label')}"
+                        + (
+                            f" (relevance {float(nb['relevance']):.2f})"
+                            if nb.get("relevance") is not None
+                            else ""
+                        )
                         for nb in (n.get("neighbors") or [])[:3]
                     ]
                     if related:

@@ -1,13 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchBrainGraph, fetchBrainNode, deleteBrainNode } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
-import { GRAPH_LIMIT } from '../../utils/brain';
+import { brainGraphParams } from '../../utils/brain';
 
-/** Safety-net refresh of the map while the tab is visible. */
-export const BRAIN_POLL_MS = 60000;
-
-const GRAPH_PARAMS = { namespaces: 'domain,persona,self', limit: GRAPH_LIMIT };
+/** Refresh interval of the map while the live connection is down (it is not polled otherwise). */
+export const BRAIN_POLL_MS = 30000;
 
 const useUserId = () => {
   const { user, token } = useAuth();
@@ -15,28 +13,32 @@ const useUserId = () => {
   return { userId, enabledBase: Boolean(userId && token) };
 };
 
-/** The whole map. Refreshed by `knowledge` resource events. */
-export function useBrainGraph() {
+/**
+ * The whole map. `knowledge` resource events refetch it; while the socket is down it is polled instead.
+ * The previous map stays on screen while a different setting (episodes) loads. The result says which
+ * setting it was fetched with (`include_episodes`).
+ */
+export function useBrainGraph({ includeEpisodes = false, socketUp = true } = {}) {
   const { userId, enabledBase } = useUserId();
+  const params = brainGraphParams(includeEpisodes);
   return useQuery({
-    queryKey: qk.brainGraph(userId, GRAPH_PARAMS),
+    queryKey: qk.brainGraph(userId, params),
     enabled: enabledBase,
-    queryFn: () => fetchBrainGraph(GRAPH_PARAMS),
+    queryFn: async () => ({ ...(await fetchBrainGraph(params)), include_episodes: params.include_episodes }),
     staleTime: 30000,
-    // Not every knowledge change emits a resource event to every viewer, so poll gently (only while the
-    // tab is visible: refetchIntervalInBackground is false) and refetch when the window regains focus.
-    refetchInterval: BRAIN_POLL_MS,
+    placeholderData: keepPreviousData,
+    refetchInterval: () => (socketUp ? false : BRAIN_POLL_MS),
     refetchOnWindowFocus: true,
   });
 }
 
 /** One node with its neighbours; `id` null keeps it idle. A 404 is not retried. */
-export function useBrainNode(id) {
+export function useBrainNode(id, includeEpisodes = false) {
   const { userId, enabledBase } = useUserId();
   return useQuery({
-    queryKey: qk.brainNode(userId, id),
+    queryKey: qk.brainNode(userId, id, includeEpisodes),
     enabled: enabledBase && Boolean(id),
-    queryFn: () => fetchBrainNode(id),
+    queryFn: () => fetchBrainNode(id, includeEpisodes),
     retry: (count, error) => !(error && error.status === 404) && count < 1,
   });
 }

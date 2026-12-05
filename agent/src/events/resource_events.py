@@ -43,7 +43,7 @@ RESOURCES = frozenset(
 ACTIONS = frozenset(
     {"created", "updated", "deleted", "archived", "unarchived", "reloaded"}
 )
-SCOPES = frozenset({"user", "admin"})
+SCOPES = frozenset({"user", "admin", "all"})  # "all": every connected user
 
 # Users that are not real accounts; never notified.
 SYNTHETIC_USER_IDS = frozenset({"agent", "default"})

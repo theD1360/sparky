@@ -60,6 +60,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
+from knowledge_graph import relevance as _relevance
 from knowledge_graph.schema import ORIGIN_CONVERSATION, PERSONA_NODE_TYPES
 from knowledge_graph.self_model import SELF_NAMESPACE
 from knowledge_graph.store import EDGE_WEIGHT_MAX, persona_min_evidence
@@ -142,10 +143,14 @@ def _version_part(raw: Any) -> str:
     return str(raw or 0)
 
 
-def _cache_key(client: Any, user_id: str, admin: bool, namespaces: Sequence[str], limit: int) -> str:
+def _cache_key(
+    client: Any, user_id: str, admin: bool, namespaces: Sequence[str], limit: int,
+    include_episodes: bool = False,
+) -> str:
     g, u = client.mget(GLOBAL_VERSION_KEY, f"{VERSION_PREFIX}user:{user_id}")
     return (
         f"{CACHE_PREFIX}{user_id}:{int(admin)}:{','.join(namespaces)}:{limit}:"
+        f"{int(include_episodes)}:"
         f"{_version_part(g)}.{_version_part(u)}"
     )
 
@@ -168,6 +173,10 @@ def _age_days(updated: Any) -> float:
     if updated.tzinfo is None:
         updated = updated.replace(tzinfo=timezone.utc)
     return max(0.0, (datetime.now(timezone.utc) - updated).total_seconds() / 86400.0)
+
+
+def _unit(value: Any) -> float:
+    return round(max(0.0, min(1.0, float(value or 0.0))), 4)
 
 
 def _uuid_list(ids: Sequence[str]) -> List[uuid.UUID]:
@@ -209,8 +218,11 @@ _SCORE_SQL = """
 """
 
 
-def _scope_predicate(namespaces: Sequence[str], alias: str = "") -> Optional[str]:
+def _scope_predicate(
+    namespaces: Sequence[str], alias: str = "", include_episodes: bool = False
+) -> Optional[str]:
     p = f"{alias}." if alias else ""
+    episodes = "" if include_episodes else f" AND {p}node_type <> 'episode'"
     parts = []
     if "domain" in namespaces:
         parts.append(
@@ -220,15 +232,15 @@ def _scope_predicate(namespaces: Sequence[str], alias: str = "") -> Optional[str
     if "persona" in namespaces:
         parts.append(
             f"({p}namespace = CAST('persona' AS kg_namespace) "
-            f"AND {p}user_id = :user_id AND {p}node_type <> 'episode')"
+            f"AND {p}user_id = :user_id{episodes})"
         )
     return " OR ".join(parts) if parts else None
 
 
-def _scored_cte(namespaces: Sequence[str]) -> Optional[str]:
+def _scored_cte(namespaces: Sequence[str], include_episodes: bool = False) -> Optional[str]:
     """CTEs ``vis`` (visible domain/persona nodes, summary cut to 281 chars) and
     ``deg`` (degree and best evidence over edges between visible nodes)."""
-    pred = _scope_predicate(namespaces)
+    pred = _scope_predicate(namespaces, include_episodes=include_episodes)
     if pred is None:
         return None
     return f"""
@@ -288,6 +300,7 @@ async def load_visible(
     admin: bool,
     namespaces: Sequence[str] = NAMESPACES,
     limit: Optional[int] = None,
+    include_episodes: bool = False,
 ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]], int]:
     """The strongest ``limit`` nodes the caller may see in ``namespaces`` (with
     weights), the edges among them, and how many nodes were in scope.
@@ -300,7 +313,7 @@ async def load_visible(
     """
     nodes: Dict[str, Dict[str, Any]] = {}
     total = 0
-    cte = _scored_cte(namespaces)
+    cte = _scored_cte(namespaces, include_episodes)
     if cte is not None:
         cap = max(1, min(MAX_LIMIT, int(limit))) if limit else MAX_LIMIT
         sql = text(
@@ -349,10 +362,14 @@ async def load_visible(
     edges: List[Dict[str, Any]] = []
     if nodes:
         esql = text(
-            """
-            SELECT id, source_id, target_id, relation, weight, evidence_count
-            FROM kg_edges
-            WHERE source_id = ANY(:ids) AND target_id = ANY(:ids)
+            f"""
+            SELECT e.id, e.source_id, e.target_id, e.relation, e.weight, e.evidence_count,
+                   {_relevance.relevance_sql("e", "a", "b")} AS relevance,
+                   {_relevance.similarity_sql("a", "b")} AS similarity
+            FROM kg_edges e
+            JOIN kg_nodes a ON a.id = e.source_id
+            JOIN kg_nodes b ON b.id = e.target_id
+            WHERE e.source_id = ANY(:ids) AND e.target_id = ANY(:ids)
             """
         )
         async with store.session() as s:
@@ -369,6 +386,10 @@ async def load_visible(
                     "relation": r["relation"] or "",
                     "weight": max(0.0, min(1.0, float(r["weight"] or 0.0) / EDGE_WEIGHT_MAX)),
                     "evidence": int(r["evidence_count"] or 0),
+                    "relevance": _unit(r["relevance"]),
+                    "similarity": (
+                        None if r["similarity"] is None else _unit(r["similarity"])
+                    ),
                 }
             )
     # Degree/evidence of domain and persona nodes came from SQL (all visible
@@ -653,6 +674,8 @@ def _layout_and_links(
             "kind": "edge",
             "relation": e["relation"],
             "weight": round(e["weight"], 4),
+            "relevance": e["relevance"],
+            "similarity": e["similarity"],
         }
         for e in edges
     ]
@@ -664,6 +687,8 @@ def _layout_and_links(
             "kind": "similar",
             "relation": "",
             "weight": round(max(0.0, min(1.0, s)), 4),
+            "relevance": round(max(0.0, min(1.0, s)), 4),
+            "similarity": round(max(0.0, min(1.0, s)), 4),
         }
         for a, b, s in similar
     ]
@@ -671,10 +696,13 @@ def _layout_and_links(
 
 
 async def build_graph(
-    store: Any, user_id: str, admin: bool, namespaces: Sequence[str], limit: int
+    store: Any, user_id: str, admin: bool, namespaces: Sequence[str], limit: int,
+    include_episodes: bool = False,
 ) -> Dict[str, Any]:
     limit = max(1, min(MAX_LIMIT, int(limit)))
-    nodes, edges, total = await load_visible(store, user_id, admin, namespaces, limit)
+    nodes, edges, total = await load_visible(
+        store, user_id, admin, namespaces, limit, include_episodes
+    )
     ranked = sorted(nodes.values(), key=lambda n: (-n["rank"], n["id"]))
     kept = {n["id"]: n for n in ranked[:limit]}
     truncated = total > len(kept)
@@ -711,6 +739,7 @@ async def get_graph(
     namespaces: Sequence[str],
     limit: int,
     redis_client: Any = None,
+    include_episodes: bool = False,
 ) -> Dict[str, Any]:
     """``build_graph`` behind a short per-user Redis cache (never shared across users)."""
     namespaces = [ns for ns in NAMESPACES if ns in set(namespaces)]
@@ -721,14 +750,15 @@ async def get_graph(
     if ttl > 0:
         try:
             client = redis_client or _redis()
-            key = await asyncio.to_thread(_cache_key, client, user_id, admin, namespaces, limit)
+            key = await asyncio.to_thread(_cache_key, client, user_id, admin, namespaces, limit, include_episodes
+            )
             raw = await asyncio.to_thread(client.get, key)
             if raw:
                 return json.loads(raw)
         except Exception:
             logger.warning("brain map cache read failed", exc_info=True)
             key = None
-    body = await build_graph(store, user_id, admin, namespaces, limit)
+    body = await build_graph(store, user_id, admin, namespaces, limit, include_episodes)
     if key and client is not None:
         try:
             await asyncio.to_thread(client.setex, key, ttl, json.dumps(body))
@@ -762,6 +792,19 @@ def _sources(provenance: Any) -> List[Dict[str, str]]:
     return out
 
 
+async def self_node_is_active(store: Any, node_id: Any) -> bool:
+    """Whether a self node is ACTIVE (on everybody's map); a pending one is admin-only.
+    Unknown or unreadable counts as active, so a deletion is never under-announced."""
+    try:
+        target = str(node_id)
+        for r in await store.list_self():
+            if str(r["id"]) == target:
+                return bool(r["active"])
+        return False
+    except Exception:
+        return True
+
+
 def can_forget(node: Dict[str, Any], admin: bool) -> bool:
     if node["namespace"] == "persona":  # only the caller's own nodes are loaded
         return node["type"] in PERSONA_NODE_TYPES
@@ -773,7 +816,7 @@ def can_forget(node: Dict[str, Any], admin: bool) -> bool:
 
 
 async def get_node_detail(
-    store: Any, user_id: str, admin: bool, node_id: str
+    store: Any, user_id: str, admin: bool, node_id: str, include_episodes: bool = False
 ) -> Optional[Dict[str, Any]]:
     """Detail for one visible node, or None (unknown, malformed or not visible).
 
@@ -787,7 +830,7 @@ async def get_node_detail(
         return None
     me = str(parsed)
     selfs = await _visible_self(store, admin)
-    scope = _scope_predicate(("domain", "persona"), "n")
+    scope = _scope_predicate(("domain", "persona"), "n", include_episodes)
     node: Optional[Dict[str, Any]] = None
     prov: Any = None
     if me in selfs:
@@ -838,11 +881,14 @@ async def get_node_detail(
         f"""
         SELECT e.id, e.source_id, e.target_id, e.relation, e.weight, e.evidence_count,
                o.id AS oid, CAST(o.namespace AS text) AS ons, o.node_type AS otype,
-               o.label AS olabel
+               o.label AS olabel,
+               {_relevance.relevance_sql("e", "s", "o")} AS relevance,
+               {_relevance.similarity_sql("s", "o")} AS similarity
         FROM kg_edges e
         JOIN kg_nodes o ON o.id = CASE WHEN e.source_id = :id THEN e.target_id ELSE e.source_id END
+        JOIN kg_nodes s ON s.id = :id
         WHERE (e.source_id = :id OR e.target_id = :id) AND e.source_id <> e.target_id
-          AND (({_scope_predicate(("domain", "persona"), "o")}) OR o.id = ANY(:self_ids))
+          AND (({_scope_predicate(("domain", "persona"), "o", include_episodes)}) OR o.id = ANY(:self_ids))
         """
     )
     async with store.session() as s:
@@ -850,7 +896,7 @@ async def get_node_detail(
             await s.execute(esql, {"id": parsed, "user_id": user_id, "self_ids": self_ids})
         ).mappings().all()
     edge_rows = sorted(
-        erows, key=lambda r: (-max(0.0, min(1.0, float(r["weight"] or 0.0) / EDGE_WEIGHT_MAX)), str(r["id"]))
+        erows, key=lambda r: (-_unit(r["relevance"]), str(r["id"]))
     )
     out: List[Dict[str, Any]] = []
     linked = set()
@@ -870,6 +916,8 @@ async def get_node_detail(
                 "relation": r["relation"] or "",
                 "direction": "out" if str(r["source_id"]) == me else "in",
                 "weight": round(max(0.0, min(1.0, float(r["weight"] or 0.0) / EDGE_WEIGHT_MAX)), 4),
+                "relevance": _unit(r["relevance"]),
+                "similarity": None if r["similarity"] is None else _unit(r["similarity"]),
             }
         )
     out = out[:MAX_NEIGHBORS]
@@ -920,13 +968,15 @@ async def get_node_detail(
                     "relation": "",
                     "direction": "none",
                     "weight": round(max(0.0, min(1.0, sim)), 4),
+                    "relevance": _unit(sim),
+                    "similarity": _unit(sim),
                 }
             )
             if len(out) >= MAX_NEIGHBORS:
                 break
     if node["namespace"] == "persona" and node["type"] != "user":
         node["active"] = node["evidence"] >= persona_min_evidence()
-    node["weight"] = await _relative_weight(store, user_id, selfs, node)
+    node["weight"] = await _relative_weight(store, user_id, selfs, node, include_episodes)
     sources = _sources(prov) if node["namespace"] == "domain" else []
     public = _public_node(node, None)
     public["summary"] = node["summary"]
@@ -940,13 +990,14 @@ async def get_node_detail(
 
 
 async def _relative_weight(
-    store: Any, user_id: str, selfs: Dict[str, Dict[str, Any]], node: Dict[str, Any]
+    store: Any, user_id: str, selfs: Dict[str, Dict[str, Any]], node: Dict[str, Any],
+    include_episodes: bool = False,
 ) -> float:
     """The node's weight relative to the heaviest visible node (as in the graph)."""
     mine = _raw_score(node["evidence"], node["degree"], node["updated_at"])
     top = max([mine] + [_raw_score(int(r.get("evidence_count") or 0), 0, r["updated_at"])
                         for r in selfs.values()])
-    cte = _scored_cte(("domain", "persona"))
+    cte = _scored_cte(("domain", "persona"), include_episodes)
     sql = text(
         cte
         + f"""

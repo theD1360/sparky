@@ -197,7 +197,7 @@ describe('with WebGL', () => {
     expect(screen.getByText('1 match')).toBeInTheDocument();
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(mockFlyTo).toHaveBeenCalledWith('n2');
-    await waitFor(() => expect(api.fetchBrainNode).toHaveBeenCalledWith('n2'));
+    await waitFor(() => expect(api.fetchBrainNode).toHaveBeenCalledWith('n2', false));
     fireEvent.change(box, { target: { value: 'nothing-like-this' } });
     expect(screen.getByText('0 matches')).toBeInTheDocument();
   });
@@ -269,7 +269,7 @@ describe('detail panel', () => {
   test('clicking a neighbour selects it', async () => {
     const panel = await open();
     fireEvent.click(await within(panel).findByRole('button', { name: /Likes tea/ }));
-    await waitFor(() => expect(api.fetchBrainNode).toHaveBeenCalledWith('n2'));
+    await waitFor(() => expect(api.fetchBrainNode).toHaveBeenCalledWith('n2', false));
   });
 
   test('Forget is hidden when the node cannot be forgotten', async () => {

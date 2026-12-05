@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy import text
 
 from knowledge_graph import kg_types as _kg_types
+from knowledge_graph import relevance as _relevance
 from knowledge_graph.schema import (
     EPISODE_NODE_TYPE,
     ORIGIN_CONVERSATION,
@@ -44,7 +45,7 @@ logger = logging.getLogger(__name__)
 SUMMARY_CAP = 2000
 SOURCES_CAP = 20
 EDGE_WEIGHT_STEP = 0.25
-EDGE_WEIGHT_MAX = 5.0
+EDGE_WEIGHT_MAX = _relevance.EDGE_WEIGHT_MAX
 DEFAULT_PERSONA_MIN_EVIDENCE = 3
 
 
@@ -507,6 +508,27 @@ class KGStore:
                 session=s,
             )
             return node_id, True
+
+    async def chat_learning_enabled(self, thread_id: str, *, session: Any = None) -> bool:
+        """False when the chat's owner turned "Don't learn from this chat" on.
+
+        Stored on the chat node (``nodes.properties.learning_enabled``); a missing
+        flag, chat or non-chat thread (research) means learning is on. Worker task
+        threads (``<chat_id>:task:<id>``) follow their chat. Errors propagate so a
+        compile is retried rather than learning from a chat that opted out.
+        """
+        chat_id = str(thread_id).split(":task:", 1)[0]
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT CAST(properties AS jsonb)->>'learning_enabled' "
+                        "FROM nodes WHERE id = :id"
+                    ),
+                    {"id": f"chat:{chat_id}"},
+                )
+            ).first()
+        return not (row is not None and row[0] == "false")
 
     async def get_or_create_user_anchor(
         self, user_id: str, session: Any = None
@@ -1743,12 +1765,13 @@ class KGStore:
         neighbor_sql = text(
             f"""
             SELECT node_id, relation, direction, node_type, label, summary,
-                   provenance FROM (
+                   provenance, relevance FROM (
                 SELECT u.node_id, u.relation, u.direction, n.node_type, n.label,
-                       n.summary, n.provenance,
+                       n.summary, n.provenance, rel.relevance,
                        ROW_NUMBER() OVER (
                            PARTITION BY u.node_id
-                           ORDER BY u.weight DESC, u.last_reinforced_at DESC, n.label
+                           ORDER BY rel.relevance DESC, u.last_reinforced_at DESC,
+                                    n.label
                        ) AS rn
                 FROM (
                     SELECT source_id AS node_id, target_id AS other_id, relation,
@@ -1764,7 +1787,12 @@ class KGStore:
                       AND target_id = ANY(CAST(:ids AS uuid[]))
                 ) u
                 JOIN kg_nodes n ON n.id = u.other_id
+                JOIN kg_nodes a ON a.id = u.node_id
+                CROSS JOIN LATERAL (
+                    SELECT {_relevance.relevance_sql("u", "a", "n")} AS relevance
+                ) rel
                 WHERE {neighbor_scope}
+                  AND rel.relevance >= :min_relevance
             ) ranked
             WHERE rn <= 5
             ORDER BY node_id, rn
@@ -1773,6 +1801,7 @@ class KGStore:
         params: Dict[str, Any] = {
             "embedding": vector_literal(embedding),
             "min_similarity": min_similarity,
+            "min_relevance": _relevance.min_edge_relevance(),
             # Private rows are screened after the query: over-fetch a little.
             "limit": k if origin == "cited" or not user_id else k * 3,
         }
@@ -1797,7 +1826,10 @@ class KGStore:
                 # Private neighbours only hang off a PRIVATE (conversation) hit,
                 # where the taint and injection screens below apply; the
                 # neighbours of a cited (shared) hit are shared nodes only.
-                nparams: Dict[str, Any] = {"ids": [str(i) for i in by_id]}
+                nparams: Dict[str, Any] = {
+                    "ids": [str(i) for i in by_id],
+                    "min_relevance": params["min_relevance"],
+                }
                 if user_id:
                     nparams["user_id"] = user_id
                     nparams["private_ids"] = [
@@ -1824,6 +1856,7 @@ class KGStore:
                             "node_type": r["node_type"],
                             "label": r["label"],
                             "summary": r["summary"],
+                            "relevance": round(float(r["relevance"] or 0.0), 4),
                         }
                     )
         return tops

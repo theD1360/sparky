@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { invalidationsFor, applyResourceEvent, RESOURCES, ACTIONS } from './resourceEvents';
+import { invalidationsFor, applyResourceEvent, BRAIN_REFETCH_DEBOUNCE_MS, cancelBrainInvalidation, RESOURCES, ACTIONS } from './resourceEvents';
 import { qk } from './keys';
 
 const frame = (resource, action, extra = {}) => ({
@@ -57,9 +57,31 @@ describe('invalidationsFor', () => {
     const client = new QueryClient();
     client.setQueryData(qk.brainGraph('u1', { limit: 1 }), { nodes: [] });
     client.setQueryData(qk.brainNode('u1', 'n1'), { node: {} });
+    jest.useFakeTimers();
     applyResourceEvent(client, frame('knowledge', 'updated'), ctx);
+    expect(client.getQueryState(qk.brainGraph('u1', { limit: 1 })).isInvalidated).toBe(false);
+    jest.advanceTimersByTime(BRAIN_REFETCH_DEBOUNCE_MS);
+    jest.useRealTimers();
     expect(client.getQueryState(qk.brainGraph('u1', { limit: 1 })).isInvalidated).toBe(true);
     expect(client.getQueryState(qk.brainNode('u1', 'n1')).isInvalidated).toBe(true);
+  });
+
+  test('a burst of knowledge events invalidates the brain once, after the debounce', () => {
+    jest.useFakeTimers();
+    const client = new QueryClient();
+    const spy = jest.spyOn(client, 'invalidateQueries');
+    for (let i = 0; i < 5; i += 1) {
+      applyResourceEvent(client, frame('knowledge', 'created', { scope: 'all' }), ctx);
+      jest.advanceTimersByTime(200);
+    }
+    expect(spy).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(BRAIN_REFETCH_DEBOUNCE_MS);
+    jest.useRealTimers();
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  test('scope "all" is treated like "user" for knowledge events', () => {
+    expect(invalidationsFor(frame('knowledge', 'reloaded', { scope: 'all', id: null }), ctx)).toEqual([qk.brain('u1')]);
   });
 
   test.each(ACTIONS)('scheduled_task/%s refetches tasks and the run feed', (action) => {
@@ -160,5 +182,21 @@ describe('applyResourceEvent', () => {
     const broken = { invalidateQueries: () => { throw new Error('boom'); }, removeQueries: jest.fn(), setQueryData: jest.fn() };
     expect(() => applyResourceEvent(broken, frame('chat', 'updated'), ctx)).not.toThrow();
     expect(() => applyResourceEvent(makeClient(), null, ctx)).not.toThrow();
+  });
+});
+
+describe('cancelBrainInvalidation', () => {
+  test('a pending debounced brain refetch never fires after the cache is cleared', () => {
+    jest.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      const spy = jest.spyOn(client, 'invalidateQueries');
+      applyResourceEvent(client, frame('knowledge', 'updated'), ctx);
+      cancelBrainInvalidation(client);
+      jest.advanceTimersByTime(BRAIN_REFETCH_DEBOUNCE_MS * 2);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
