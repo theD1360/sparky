@@ -1,0 +1,69 @@
+# Agent capabilities and tools
+
+This page lists the tools the agent can use, where each comes from, and which of them need approval or are withheld from sub-agents and unattended runs.
+
+Sparky's agent is a [Deep Agents](../concepts/deep-agents.md) agent. Its tools come from four sources. You can ask Sparky "Which tools do you have right now?" to see the live list.
+
+## Deep Agents built-ins
+
+| Tool | What it does | Approval |
+|------|--------------|----------|
+| `ls`, `read_file`, `glob`, `grep` | Read the workspace (`SPARKY_WORKSPACE`, default `/app`). | Never. `.env*` and `mcp.json` cannot be read. |
+| `write_file`, `edit_file` | Write the workspace. | Only for sensitive paths. |
+| `delete` | Delete a file. | Sensitive paths, see [Safety](../concepts/safety.md). |
+| `execute` | Run a shell command in the workspace. Only with `SPARKY_AGENT_BACKEND=shell`. | Every call, unless `SPARKY_APPROVE_SHELL=false`. |
+| `write_todos` | A planning checklist. | No. |
+| `task` | Hand a job to a sub-agent: `researcher` (web search and fetch only) or `general-purpose`. | No, but the sub-agent's own gated actions still ask. |
+
+See [Safety](../concepts/safety.md) for the backend modes, permission rules, approvals and call limits.
+
+## MCP servers
+
+Configured in `agent/mcp.json` (template: `agent/mcp.example.json`) and per user in Settings. See [MCP servers and tool loading](../operations/mcp-servers.md).
+
+| Server | Tools | Approval |
+|--------|-------|----------|
+| `git` | Official git MCP: status, diff, log, show, branch, remote, add, commit, reset, checkout, create branch, merge and more. | Read-only tools never ask. **Every other git tool asks.** |
+| `fetch` | Official fetch MCP: read a URL as markdown. | No. |
+| `time` | Official time MCP: current time and time zone conversion. | No. |
+| `duckduckgo` | DuckDuckGo web search (the tool is named `web_search`). | No. |
+| `knowledge` | Workflows (`save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow`), the slash-command prompts and the `knowledge://` resources. | No. |
+
+Only the `knowledge` server is always present, even without `mcp.json`.
+
+## Tool names
+
+Each MCP tool is exposed to the model under its bare name: `fetch`, `git_status`, `web_search`. A server prefix is added only when the bare name is already taken. Sparky decides names in one place (`agent/src/sparky/tool_names.py`) and records, for every exposed name, which server and original tool it came from. The approval gates and the researcher's tool set use that record, not the string.
+
+**Collisions.** The order of precedence is: the stock Deep Agents tools and Sparky's in-process tools (`remember`, `search_knowledge`, the schedule tools), then built-in servers, then servers a user added (each in server-name order). The loser is exposed as `<server>_<tool>`, never doubled (`git_status` stays `git_status`). If that name is taken too, the tool is skipped with a warning. A user-added server can never take one of the git read-only names, so a user tool called `git_status` is exposed as `<server>_git_status` and is gated.
+
+`SPARKY_MCP_TOOL_ALLOWLIST` matches the exposed names. The setting that added a server prefix to every name was removed (see the last row of the table); delete it from your `.env`.
+
+| Server | Tool as the server names it | Old exposed name | New exposed name |
+|--------|-----------------------------|------------------|------------------|
+| `git` | `git_status`, `git_diff`, `git_add`, `git_commit`, ... | `git_git_status`, ... | `git_status`, ... |
+| `fetch` | `fetch` | `fetch_fetch` | `fetch` |
+| `time` | `get_current_time`, `convert_time`, `get_time_ago` | `time_get_current_time`, ... | unchanged by the server: `get_current_time`, ... |
+| `duckduckgo` | `search` | `duckduckgo_search` | `web_search` |
+| `knowledge` | `save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow` | `knowledge_save_workflow`, ... | `save_workflow`, ... |
+| setting | `SPARKY_MCP_TOOL_NAME_PREFIX` | `true` in Compose and `.env.example` | removed: no replacement |
+
+Old chats keep the old names in their history, and the web UI maps them to readable labels. An approval that was pending under an old name is rejected when the chat resumes, never approved against a different tool. The remote MCP server that Sparky offers to other clients keeps its own tool names.
+
+## In-process tools
+
+These run inside the server, not as MCP servers. They are given to the main agent only. Sub-agents never get them, and unattended runs get a restricted set.
+
+| Tool | Purpose |
+|------|---------|
+| `search_knowledge`, `get_knowledge_node` | Search and read memory. See [The knowledge graph](../concepts/knowledge-graph.md#tools). |
+| `remember`, `forget_memory` | Save and delete what Sparky knows about you. See [Teaching and forgetting](../user-guide/teaching-and-forgetting.md). |
+| `list_schedules`, `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule_now` | Manage your scheduled tasks. See [Scheduled tasks](../user-guide/scheduled-tasks.md#ask-in-chat). Chat turns only; scheduled runs and sub-agents do not get them. |
+
+## Where tools are withheld
+
+| Context | What is missing |
+|---------|-----------------|
+| Sub-agents (`researcher`) | Memory and schedule tools. The `researcher` also has no file or shell tools. |
+| Scheduled and unattended runs | The shell (`execute`), the scheduling tools, and the persona. Approvals are rejected. |
+| MCP `send_message` turns | Nobody can approve gated actions, so they are rejected. |

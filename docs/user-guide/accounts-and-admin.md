@@ -1,0 +1,100 @@
+# Accounts, roles and the admin page
+
+This page covers how accounts work (registration, the first user, login, roles, passwords), how admins manage users from the web UI and the command line, and what each tab of the admin page does.
+
+## Accounts
+
+### Registration is open
+
+Anyone who can reach the server can register at `/register` with a username, an email address and a password. The form requires at least 8 characters; the server does not check the length itself. There is no invitation, approval step or domain check. New accounts have the `user` role.
+
+!!! important "The first account is the administrator"
+    When no user exists yet, the account that registers gets the `admin` role. Create your own account before you give anyone else the address.
+
+A new account is created unverified. Sparky does not send verification email, and unverified accounts can log in, so the flag has no effect today.
+
+If you do not want strangers to register, do not expose the server to them. There is no setting to close registration. See [Production and hardening](../operations/hardening.md).
+
+### Login and sessions
+
+Log in with your username or email and your password. The server returns two signed tokens:
+
+| Token | Lifetime | Setting |
+|-------|----------|---------|
+| Access token | 30 minutes | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` |
+| Refresh token | 7 days | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` |
+
+The web UI refreshes the access token with the refresh token. Passwords are hashed with bcrypt (12 rounds by default, `BCRYPT_ROUNDS`). Tokens are signed with `JWT_SECRET_KEY`. Set it to a long random value; see [Production and hardening](../operations/hardening.md).
+
+Logging out removes the tokens from your browser. The server does not keep a revocation list, so a token you copied elsewhere stays valid until it expires. Disabling or deleting an account stops it from working at once, because every request checks that the user is active.
+
+### Change or reset a password
+
+- **Change** your own password in the account dialog (choose your name at the bottom of the sidebar, then **Account**, then **Change password**). It asks for the current password. The API route is `POST /api/auth/change-password`.
+- **Forgot password** is a stub. `POST /api/auth/forgot-password` always answers "If the email exists, a password reset link has been sent" and sends nothing.
+- **An admin can reset any password** from the admin page (Users, Edit) or the command line (below).
+
+### Roles
+
+Two roles are used: `admin` and `user`. An admin can use the admin page, manage users, change the system MCP servers and edit Sparky's self-model (see [Brain: Forget](brain.md#forget)). A user can use everything else. A user's data is private to them: other users, admins included, cannot read their chats through the API.
+
+## Manage users in the web UI
+
+Admins open **Admin** from the account menu (your name at the bottom of the sidebar), or press **Ctrl+Shift+A**, then choose the **Users** tab. Admin pages need the `admin` role; a non-admin who opens them is sent away.
+
+The table lists each user with email, roles, status (Active or Inactive) and creation date. You can:
+
+- **Add user**: username, email, password, **Active**, **Verified**.
+- **Edit** a user: change username, email, active and verified, or set a **New password** (leave it empty to keep the current one).
+- **Add role** (the plus on a row) with a role name, and remove a role from its chip.
+- **Delete** a user. This removes the account, cancels their running turns and deletes their chats' saved state, their persona and their private notes.
+
+## Manage users on the command line
+
+These commands talk to the database directly and need `SPARKY_DB_URL`. Inside Docker, prefix them with `docker compose exec server`.
+
+```bash
+sparky user list                      # --limit/-n N, --active-only
+sparky user info <username-or-email>
+sparky user set-password <username-or-email>   # prompts; or --password/-p (min 8 characters)
+sparky user assign-role <username-or-email> admin
+```
+
+`set-password` does not ask for the old password. Use it to recover an account.
+
+## The admin page
+
+The admin page has five tabs. It is for administrators only.
+
+### MCP servers
+
+The system catalog of tool servers. It lists each server's name, transport (stdio or remote), target and status (Enabled or Disabled). You can add, edit, delete, enable or disable a server and reload the tools of a server. A form field set depends on the transport:
+
+| Transport | Fields |
+|-----------|--------|
+| Local command (stdio) | **Command**, **Arguments, one per line**, **Environment variables, one KEY=value per line** |
+| Remote URL | **URL**, **Transport type**, **Bearer token** |
+
+Both have **Name**, **Description** and **Enabled**. Changes are written to `agent/mcp.json` and applied by reloading the tools; the page announces "Tools reloaded". Remote server URLs go through the [URL guard](../operations/mcp-servers.md#the-outbound-url-guard). Secrets are shown masked.
+
+### Environment variables
+
+A list of the documented settings with their current values. Secrets show only the last four characters. You can edit a value; it applies to the running server process only and is lost on restart. Variables whose name contains `API_KEY`, `SECRET`, `PASSWORD` or `TOKEN`, and `GEMINI_API_KEY` and `DATABASE_URL`, cannot be changed here. For lasting changes edit `.env` and run `docker compose up -d server worker`.
+
+### System info
+
+Python version, platform, server uptime, memory and disk use, active sessions and connections.
+
+### Cache management
+
+The state of the per-user tool loading: whether it is initialized and the total number of servers. See [MCP servers and tool loading](../operations/mcp-servers.md).
+
+### Users
+
+Described above.
+
+![The admin page with the MCP servers tab and the Add MCP server dialog](../assets/screenshots/admin-mcp.png)
+
+## The same actions through the API
+
+Admin routes live under `/api/admin`. They are listed in the [HTTP API reference](../reference/http-api.md#admin-apiadmin).
