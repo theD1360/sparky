@@ -6,6 +6,7 @@ import {
   ExpandMore as ExpandMoreIcon,
 } from '@mui/icons-material';
 import ToolMessage from './ToolMessage';
+import { toolLabel } from './toolLabels';
 
 /** Normalise a transcript entry (tool_use / tool / tool_result) into a step. */
 export function toStep(message, active) {
@@ -54,7 +55,7 @@ const ToolGroup = React.memo(function ToolGroup({ messages, active }) {
   const open = userOpen === null ? isRunning : userOpen;
 
   let summary;
-  if (isRunning) summary = `Running ${running[running.length - 1].name}…`;
+  if (isRunning) summary = `Running ${toolLabel(running[running.length - 1].name)}…`;
   else if (failed > 0) summary = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}, ${failed} failed`;
   else summary = `Used ${steps.length} ${steps.length === 1 ? 'tool' : 'tools'}`;
 
