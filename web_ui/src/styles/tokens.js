@@ -77,6 +77,7 @@ export const ACCENTS = [
   { id: 'mono', label: 'Mono', value: '#ececea' },
   { id: 'blue', label: 'Blue', value: '#7aa2ff' },
   { id: 'green', label: 'Green', value: '#4ade80' },
+  { id: 'purple', label: 'Purple', value: '#c084fc' },
 ];
 
 export const DEFAULT_ACCENT = 'spark';

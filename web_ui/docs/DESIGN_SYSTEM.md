@@ -47,7 +47,8 @@ Also defined: `--sp-accent`, `--sp-on-accent` (resolved accent pair), `--sp-font
 `--sp-radius-dialog` (20px), `--sp-radius-card` (14px), `--sp-radius-field` (10px), `--sp-radius-pill` (999px).
 They are injected on `:root` by `MuiCssBaseline`, so they follow the live mode and accent.
 
-Accents (`ACCENTS`): spark #f5b83d (default), mono #ececea, blue #7aa2ff, green #4ade80.
+Accents (`ACCENTS`): spark #f5b83d (default), mono #ececea, blue #7aa2ff, green #4ade80,
+purple #c084fc.
 `resolveAccent(mode, accentId)` returns `{ main, contrastText }`. In light mode `mono` resolves to
 #1a1a1a with #ffffff text; every other accent keeps #181818 text.
 
