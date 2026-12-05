@@ -1,0 +1,158 @@
+# HTTP API reference
+
+This page lists every HTTP route the chat server serves, with its authentication and purpose, and gives request and response shapes for the main ones.
+
+The WebSocket is described on [WebSocket protocol](websocket.md). The remote MCP tools are on [Remote MCP server](mcp-server.md).
+
+The server is FastAPI, so it also serves its own interactive description at `/docs` (Swagger UI) and `/openapi.json` on the API port, for example `http://localhost:8000/docs`. Those are generated from the code and are the authority for field details.
+
+## Conventions
+
+- **Base address:** `http://localhost:8000` with Docker Compose.
+- **Authentication:** send `Authorization: Bearer <access token>`. Get a token from `POST /api/auth/login`. Routes marked *none* need no token. Routes marked *admin* need a token of a user with the `admin` role.
+- **Errors:** a JSON body `{"detail": "..."}` with a status code. A resource that belongs to someone else is a `404`, not a `403`, for chats, scheduled tasks, Brain items and self-model items. A route that takes `{user_id}` returns `403` if it is not your own id.
+- **IDs:** chat ids and node ids are strings (UUIDs).
+
+## Health
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /health` | none | `{"status":"healthy","service":"sparky-server","startup_error":null}`. The status is `healthy` even when `startup_error` holds a message. |
+
+## Authentication `/api/auth`
+
+| Method and path | Auth | Body | Response |
+|-----------------|------|------|----------|
+| `POST /api/auth/register` | none | `{username, email, password}` | `201` user. The first user ever gets the `admin` role. `400` if the username or email exists. |
+| `POST /api/auth/login` | none | `{username, password}` (username or email) | `{access_token, refresh_token, token_type: "bearer"}`. `401` on a wrong password. |
+| `POST /api/auth/refresh` | none | `{refresh_token}` | New token pair. `401` for an invalid token or an inactive user. |
+| `POST /api/auth/logout` | token | none | `{"message": "Logged out successfully"}`. Nothing is revoked on the server. |
+| `GET /api/auth/me` | token | none | The current user: `id, username, email, is_active, is_verified, roles, created_at, last_login`. |
+| `POST /api/auth/change-password` | token | `{current_password, new_password}` | `401` if the current password is wrong. |
+| `POST /api/auth/forgot-password` | none | `{email}` | Always the same success message. Sends nothing. |
+| `POST /api/auth/reset-password` | none | `{token, new_password}` | Needs a signed reset token. `400` if invalid. |
+
+## Chats
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/user/{user_id}/chats?limit=100&offset=0&include_archived=false` | token | Your chats: `{user_id, chats: [{chat_id, chat_name, created_at, updated_at, archived, model, scheduled_task, learning_enabled, unread_count, unread}]}`. `unread_count` is the number of assistant text messages saved after the chat's `last_read_at`; `unread` is `unread_count > 0`. A chat with no `last_read_at` (every chat created before the feature) counts as read. |
+| `PUT /api/user/{user_id}/chats/{chat_id}` | token | Rename. Body `{chat_name}`. |
+| `PUT /api/user/{user_id}/chats/{chat_id}/model` | token | Set the chat's model. Body `{model}`. `400` if the model is not allowed. |
+| `PATCH /api/user/{user_id}/chats/{chat_id}/learning` | token | Set "Don't learn from this chat". Body `{"enabled": false}` stops learning; `true` turns it back on. The chat list returns `learning_enabled`. |
+| `POST /api/user/{user_id}/chats/{chat_id}/read` | token | Mark the chat read: `last_read_at` becomes now. Idempotent. Returns `{chat_id, read: true}`. A chat you do not own is a `404`. Leaves `updated_at` alone. |
+| `DELETE /api/user/{user_id}/chats/{chat_id}/read` | token | "Mark as unread": moves `last_read_at` to just before the newest assistant message. Returns `{chat_id, read: false}`. |
+| `POST /api/user/{user_id}/chats/{chat_id}/archive` and `/unarchive` | token | Archive or unarchive. |
+| `DELETE /api/user/{user_id}/chats/{chat_id}` | token | Delete the chat, its saved state, uploads and the private notes learned only from it. |
+| `GET /api/chats/{chat_id}/messages?limit=&offset=` | token | `{chat_id, messages: [{role, text, created_at, message_type, tool_name, tool_args, attachments, source}]}`. All messages unless `limit` is given. `source` is set for messages sent through MCP. |
+
+## Models, prompts and resources
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/models` | token | `{models: [{id, display_name, description, is_default}], default}` for the model picker. |
+| `GET /api/prompts` | none | `[{name, description}]` of the slash-command prompts. Descriptions are null. Empty until a toolchain is loaded. |
+| `GET /api/resources` | none | `[{uri, description}]` of the `@` resources. |
+
+## Files
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `POST /upload_file?chat_id=<id>` | token | Multipart upload, field `file`. Limit 10 MB, allowed extensions listed in [Chatting with Sparky](../user-guide/chat.md#attachments). Returns `{file_id, description, ...}`. `400` bad type or empty file, `413` too large. |
+| `GET /file_thumbnail/{file_id}?max_size=200` | none | A thumbnail of an uploaded image. |
+
+## Personal MCP servers `/api/user/{user_id}/mcp`
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/user/{user_id}/mcp/servers` | token | Your servers (secrets masked) and the read-only system servers. |
+| `POST /api/user/{user_id}/mcp/servers` | token | Add a server. Body `{name, url, type?, transport?, headers?, bearerToken?, description?}`. `201`. `400` for an invalid or disallowed URL, `409` if the name exists. Remote URL only. |
+| `PUT /api/user/{user_id}/mcp/servers/{name}` | token | Replace a server's definition. A masked secret keeps the stored value. |
+| `DELETE /api/user/{user_id}/mcp/servers/{name}` | token | Remove a server. |
+| `POST /api/user/{user_id}/mcp/reload` | token | Rebuild your toolchain. |
+
+## Brain and self-model
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/brain/graph?namespaces=domain,persona,self&limit=1500&include_episodes=false` | token | `{nodes, links, stats, generated_at}`. `limit` is clamped to 1 to 5000. `400` for an unknown namespace. |
+| `GET /api/brain/node/{id}` | token | `{node, neighbors, can_forget}`. `404` if unknown or not visible to you. |
+| `DELETE /api/brain/node/{id}` | token | Forget an item. `204`, allowed when `can_forget` is true. |
+| `GET /api/self-model` | token | The active self-model items. Admins also get pending ones with ids and evidence counts. |
+| `DELETE /api/self-model/{id}` | admin | Remove one self-model item. |
+
+Entities come back as nodes with `type: "entity"` and a `kind`; the node detail adds `aliases` and lists the notes about the entity as neighbors. `DELETE` on an entity removes it and its `ABOUT` links, not the notes. The shapes and rules are in [The knowledge graph](../concepts/knowledge-graph.md#brain-map-api).
+
+## Scheduled tasks
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/scheduled-tasks`, `POST /api/scheduled-tasks` | token | List and create. |
+| `GET`, `PATCH`, `DELETE /api/scheduled-tasks/{id}` | token | Read, change, delete. |
+| `POST /api/scheduled-tasks/{id}/run` | token | Run now. `202 {run_id}`. `409` if a run is active. |
+| `POST /api/scheduled-tasks/{id}/pause` and `/resume` | token | Pause and resume. |
+| `GET /api/scheduled-tasks/{id}/runs` | token | Run history. |
+| `GET /api/scheduled-task-runs` | token | All your runs. |
+| `POST /api/scheduled-tasks/preview` | token | The next three run times for a schedule. |
+
+Shapes: [Scheduled tasks API](scheduled-tasks-api.md#http-api).
+
+## OAuth apps (for the consent page and Connected apps)
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/oauth/pending/{id}` | token | A connection request waiting for your approval. |
+| `POST /api/oauth/pending/{id}/approve` | token | Approve with `{scopes: [...]}`. Returns `{redirect_url}`. |
+| `POST /api/oauth/pending/{id}/deny` | token | Deny. Returns `{redirect_url}` with `error=access_denied`. |
+| `GET /api/oauth/apps` | token | Apps you connected. |
+| `DELETE /api/oauth/apps/{client_id}` | token | Revoke an app. |
+
+## Remote MCP server and OAuth (mounted at the root)
+
+Served when `SPARKY_MCP_ENABLED=true`. The OAuth routes are standard (RFC 8414, RFC 9728, RFC 7591, PKCE).
+
+| Path | Purpose |
+|------|---------|
+| `POST /mcp` | The MCP endpoint (streamable HTTP, stateless). Needs an MCP access token. |
+| `GET /.well-known/oauth-authorization-server` | Authorization server metadata. |
+| `GET /.well-known/oauth-protected-resource/mcp` | Protected resource metadata. |
+| `GET /authorize`, `POST /token`, `POST /register` | OAuth authorization, token and dynamic client registration. |
+
+See [Remote MCP server](mcp-server.md).
+
+## Admin `/api/admin`
+
+All need the `admin` role.
+
+| Method and path | Purpose |
+|-----------------|---------|
+| `GET /api/admin/mcp/servers` | List system MCP servers (`agent/mcp.json`). |
+| `POST /api/admin/mcp/servers` | Add one. `201`. |
+| `PUT /api/admin/mcp/servers/{name}` | Replace a definition. |
+| `PATCH /api/admin/mcp/servers/{name}/disabled` | Enable or disable. |
+| `DELETE /api/admin/mcp/servers/{name}` | Remove. |
+| `POST /api/admin/mcp/reload` | Reload all tools. |
+| `POST /api/admin/servers/{name}/reload` | Reload one server. |
+| `GET /api/admin/tool_cache_status` | `{success, cache_initialized, servers, total_servers}`. |
+| `GET /api/admin/env` | The documented environment variables, secrets masked. |
+| `PUT /api/admin/env/{key}` | Set a variable for the running process. `403` for secrets. Not persistent. |
+| `GET /api/admin/system` | Python version, platform, uptime, memory, disk, sessions. |
+
+### Users `/api/admin/users`
+
+| Method and path | Purpose |
+|-----------------|---------|
+| `GET /api/admin/users` | List users. |
+| `POST /api/admin/users` | Create a user. Body `{username, email, password, is_active, is_verified, roles}`. `201`. |
+| `GET /api/admin/users/{user_id}` | One user. |
+| `PUT /api/admin/users/{user_id}` | Change `username`, `email`, `password`, `is_active`, `is_verified`. |
+| `DELETE /api/admin/users/{user_id}` | Delete a user and purge their chat state, persona and private notes. |
+| `POST /api/admin/users/{user_id}/roles` | Add a role. Body `{role}`. `201`. |
+| `DELETE /api/admin/users/{user_id}/roles/{role}` | Remove a role. |
+
+## WebSocket and the web UI
+
+| Path | Purpose |
+|------|---------|
+| `/ws/chat` | The chat WebSocket. See [WebSocket protocol](websocket.md). |
+| `/`, `/{path}`, `/static`, `/manifest.json`, `/robots.txt`, `/favicon.ico` | The built web UI as a single-page app, when `agent/src/client/web_ui` exists. |

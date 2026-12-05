@@ -1,44 +1,26 @@
-# Documentation
+# Sparky backend
 
-Sparky is a powerful AI assistant.
+This folder holds the Sparky backend: a FastAPI chat server, a background worker, the `sparky` command line tool and their tests. The package root is `src/` (run Python with `PYTHONPATH=agent/src`).
 
-## Getting Started
+```bash
+cd agent
+poetry install                      # Python 3.13 or newer
+poetry run sparky db migrate        # needs SPARKY_DB_URL (PostgreSQL with pgvector)
+poetry run sparky chat start        # API on 127.0.0.1:8000
+poetry run sparky agent worker      # background worker, needs Redis
+poetry run pytest                   # tests
+```
 
-To get Sparky running, follow these steps:
+For the quick start with Docker, configuration, architecture and the CLI, read the documentation: <https://thed1360.github.io/sparky/>. The source of the documentation is in [`../docs`](../docs).
 
-1.  **Clone the repository:** `git clone <repository_url>`
-2.  **Install dependencies:** `poetry install`
-3.  **Configure API keys:** Set the necessary API keys in the `.env` file.
-4.  **Run the server:** `sparky chat start` or `docker-compose up`
-5.  **Connect to bot:** `sparky client start` or use the web UI
+Useful pages:
 
-## License
+- [Local development](../docs/getting-started/local-development.md)
+- [Code map](../docs/development/code-map.md)
+- [Configuration reference](../docs/operations/configuration.md)
+- [CLI reference](../docs/reference/cli.md)
+- [Testing](../docs/development/testing.md)
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+The files in `docs/` here are one-line pointers to the new pages, kept because code comments and one test refer to them.
 
-## Features
-
-- **Knowledge Graph**: Store and retrieve information using a graph-based memory system
-- **MCP Integration**: Connect to multiple MCP (Model Context Protocol) servers for extended capabilities
-- **Command Middleware**: Use slash commands (like `/discover_concept Python`) to invoke MCP prompts
-- **Task Management**: Queue and manage tasks with dependencies
-- **Middleware System**: Intercept and modify messages and tool calls
-- **Event System**: Subscribe to bot events for custom behavior
-
-## Table of Contents
-
-*   [Architecture](docs/architecture/architecture.md): Details about Sparky's internal architecture and components.
-*   [Message Middleware](docs/middleware/MESSAGE_MIDDLEWARE.md): Intercept and modify user messages with middleware.
-*   [Quick Start: Command Middleware](docs/middleware/QUICK_START_MIDDLEWARE.md): 5-minute guide to slash commands.
-*   [Knowledge Graph](docs/knowledge_graph/knowledge_graph.md): Description of Sparky's knowledge graph and how it is used for reasoning and information retrieval.
-
-## Examples
-
-Here are a few examples of how to interact with Sparky:
-
-*   "What is your purpose?"
-*   "Analyze my recent performance and suggest areas for improvement."
-*   "Summarize the key points from our last conversation."
-*   "What tools can you use to help me with research?"
-
-This is a test append.
+Licensed under the MIT License, see [`../LICENSE`](../LICENSE).
