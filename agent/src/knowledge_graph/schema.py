@@ -66,6 +66,13 @@ MAX_NODES_PER_NAMESPACE = 40
 MAX_EDGES_PER_NAMESPACE = 80
 MAX_EPISODE_TITLE_CHARS = 120
 MAX_EPISODE_SUMMARY_CHARS = 1200
+MAX_SUBJECT_CHARS = 80
+
+SPEAKERS = ("user", "other", "unclear")
+# Normalised subject names that mean "the account owner" (first person or the
+# generic "the user"). Anything else names somebody who is NOT the owner unless
+# it matches the owner's own username / display name / alias.
+OWNER_SELF_REFERENCES = frozenset({"user", "the user", "me", "i", "myself"})
 
 
 _TAG_RE = re.compile(r"<[^<>]*>")
@@ -137,6 +144,88 @@ def _coerce_str(value: Any) -> str:
     if isinstance(value, dict):
         return "\n".join(p for p in (_coerce_str(v) for v in value.values()) if p)
     return str(value)
+
+
+def normalize_subject(value: Any) -> str:
+    """Canonical form of a subject name: NFKC, casefolded, surrounding
+    punctuation and a trailing possessive removed, whitespace collapsed."""
+    text = unicodedata.normalize("NFKC", _coerce_str(value)).casefold()
+
+    def _strip_edges(t: str) -> str:
+        start, end = 0, len(t)
+        while start < end and (
+            t[start].isspace() or unicodedata.category(t[start]).startswith("P")
+        ):
+            start += 1
+        while end > start and (
+            t[end - 1].isspace() or unicodedata.category(t[end - 1]).startswith("P")
+        ):
+            end -= 1
+        return t[start:end]
+
+    text = _strip_edges(" ".join(text.split()))
+    for suffix in ("'s", "\u2019s", "\u2018s", "`s", "\u02bcs"):
+        if text.endswith(suffix):
+            text = _strip_edges(text[: -len(suffix)])
+            break
+    return text
+
+
+UNKNOWN_SUBJECT_NAME = "Unknown speaker"
+
+
+def subject_is_owner(
+    subject_name: Any, owner_names: Any = (), speaker: Any = None
+) -> bool:
+    """THE owner test (used by the compiler, ``remember`` and the store guards).
+
+    The statement is about the account owner only when the normalised subject
+    is empty, a first-person / "the user" reference, or equals the owner's
+    username, display name or a known alias. Any other name is somebody else,
+    whatever the model says about who spoke. An empty subject with speaker
+    ``other`` is NOT the owner (somebody else spoke: an unknown third party);
+    ``unclear`` stays the owner (inferred only, never explicit). Fails closed.
+    """
+    key = normalize_subject(subject_name)
+    if not key and clean_speaker(speaker) == "other" and speaker is not None:
+        return False
+    if not key or key in OWNER_SELF_REFERENCES:
+        return True
+    for name in owner_names or ():
+        if key == normalize_subject(name):
+            return True
+    return False
+
+
+def subject_provenance(
+    subject_name: Any, owner_names: Any = (), speaker: Any = None
+) -> Optional[Dict[str, str]]:
+    """``{"name", "key"}`` for a non-owner subject, ``None`` for the owner."""
+    if subject_is_owner(subject_name, owner_names, speaker):
+        return None
+    if not normalize_subject(subject_name):
+        subject_name = UNKNOWN_SUBJECT_NAME
+    name = " ".join(_coerce_str(subject_name).split())[:MAX_SUBJECT_CHARS].strip()
+    return {"name": name, "key": normalize_subject(subject_name)}
+
+
+def subject_key_of(provenance: Any) -> str:
+    """Subject key stored in a node's provenance ("" = the owner / legacy node)."""
+    if isinstance(provenance, dict):
+        subject = provenance.get("subject")
+        if isinstance(subject, dict):
+            return str(subject.get("key") or "")
+    return ""
+
+
+def clean_speaker(value: Any) -> str:
+    """'user' | 'other' | 'unclear'; missing -> 'user' (default), malformed -> 'unclear'."""
+    if value is None:
+        return "user"
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        return lowered if lowered in SPEAKERS else "unclear"
+    return "unclear"
 
 
 def _coerce_urls(value: Any) -> List[str]:
@@ -214,6 +303,26 @@ class NodeCandidate(BaseModel):
             "claim it made about itself, and 'snippet' quotes the user exactly."
         ),
     )
+    speaker: str = Field(
+        default="user",
+        description=(
+            "Persona nodes only. WHO SAID this: 'user' when the user said it in "
+            "their own typed words (a 'User:' line), 'other' when someone else "
+            "said it (a visitor, a third party, another AI or a person the user "
+            "quotes or relays), 'unclear' when you cannot tell. Leave 'user' only "
+            "when the user is speaking about themself."
+        ),
+    )
+    subject_name: str = Field(
+        default="",
+        description=(
+            "Persona nodes only. WHO THE STATEMENT IS ABOUT, as a name or short "
+            "description ('Christopher Walken', 'my sister', 'the user's boss'), "
+            "whenever that is NOT the user. Leave empty ONLY when the statement "
+            "is about the user themself. A statement a third party makes about "
+            "their own preferences is about that third party, not the user."
+        ),
+    )
     verified: bool = Field(
         default=False,
         description=(
@@ -234,6 +343,16 @@ class NodeCandidate(BaseModel):
         if isinstance(value, str):
             return value.strip().lower() in ("true", "yes", "1")
         return bool(value) if value is not None else False
+
+    @field_validator("speaker", mode="before")
+    @classmethod
+    def _lenient_speaker(cls, value: Any) -> Any:
+        return clean_speaker(value)
+
+    @field_validator("subject_name", mode="before")
+    @classmethod
+    def _lenient_subject(cls, value: Any) -> Any:
+        return sanitize_text(value)[:MAX_SUBJECT_CHARS].strip()
 
     @field_validator("source_urls", mode="before")
     @classmethod
@@ -309,7 +428,8 @@ class GraphDelta(BaseModel):
         default_factory=list,
         description=(
             "Facts about the USER (node_type 'preference', 'trait', 'goal', 'style' "
-            "or 'fact'): preferences, technical depth, communication style, "
+            "or 'fact'; statements about OTHER people or entities go here too, "
+            "with subject_name set to who they are about): preferences, technical depth, communication style, "
             "project goals, feedback about how Claude should respond, and "
             "personal facts the user stated (name, pets, location, job...). "
             "Inferred traits need recurring signals; anything the user explicitly "
@@ -450,7 +570,7 @@ def _clean_nodes(
     """Filter and de-duplicate nodes; return them with a key -> kept-key map."""
     kept: List[NodeCandidate] = []
     keymap: Dict[str, str] = {}
-    seen_labels: Dict[Tuple[str, str], str] = {}
+    seen_labels: Dict[Tuple[str, str, str], str] = {}
     for node in nodes or []:
         if len(kept) >= MAX_NODES_PER_NAMESPACE:
             break
@@ -473,7 +593,14 @@ def _clean_nodes(
             snippet = sanitize_text(node.snippet)[:MAX_SNIPPET_CHARS].strip()
             if require_citation and not urls and not snippet:
                 continue
-            dedup_key = (node_type, label.lower())
+            speaker = clean_speaker(node.speaker)
+            subject_name = sanitize_text(node.subject_name)[:MAX_SUBJECT_CHARS].strip()
+            subject_key = (
+                ""
+                if subject_is_owner(subject_name, (), speaker)
+                else normalize_subject(subject_name or UNKNOWN_SUBJECT_NAME)
+            )
+            dedup_key = (node_type, label.lower(), subject_key)
             if dedup_key in seen_labels:
                 keymap[key] = seen_labels[dedup_key]
                 if node.explicit and not require_citation:
@@ -492,6 +619,8 @@ def _clean_nodes(
                     source_urls=urls,
                     snippet=snippet,
                     explicit=bool(node.explicit) and not require_citation,
+                    speaker=speaker,
+                    subject_name=subject_name,
                     verified=bool(node.verified) and not require_citation,
                 )
             )

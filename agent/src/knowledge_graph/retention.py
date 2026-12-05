@@ -112,8 +112,10 @@ async def purge_chat(chat_id: str) -> Dict[str, Any]:
                     result["errors"] += 1
 
     # The chat's own episode summary goes with it (the persona facts learned from
-    # it are separate memory and stay, like in other assistants).
+    # it are separate memory and stay, like in other assistants). Notes about
+    # OTHER people learned only from this chat are removed with it.
     result["episodes_deleted"] = 0
+    result["third_party_notes_deleted"] = 0
     if _postgres_configured():
         try:
             from database.database import get_database_manager
@@ -122,9 +124,18 @@ async def purge_chat(chat_id: str) -> Dict[str, Any]:
             db_manager = get_database_manager()
             if db_manager.engine is None:
                 await db_manager.connect()
-            result["episodes_deleted"] = await KGStore(
-                db_manager
-            ).delete_episodes_for_thread(chat_id)
+            kg = KGStore(db_manager)
+            result["episodes_deleted"] = await kg.delete_episodes_for_thread(chat_id)
+            # Private notes about other people have no anchor edge and are not
+            # the user's own facts: they go with the chat that produced them
+            # (only when no other chat also cites them).
+            result["third_party_notes_deleted"] = (
+                await kg.delete_third_party_for_threads(threads)
+            )
+            if result["third_party_notes_deleted"]:
+                from knowledge_graph.brain import invalidate_brain_cache
+
+                await asyncio.to_thread(invalidate_brain_cache)
         except Exception:
             logger.warning(
                 "Could not delete episode of chat %s", chat_id, exc_info=True

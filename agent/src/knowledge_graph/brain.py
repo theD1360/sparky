@@ -183,6 +183,15 @@ def _label(namespace: str, node_type: str, label: Any) -> str:
     return label or ""
 
 
+def _third_party(
+    label: Any, summary: Any, subject_name: Any
+) -> Tuple[str, str]:
+    """Label and summary of a private note about somebody else, so the map never
+    shows it as a fact about "You"."""
+    name = _clip(subject_name, 80)
+    return f"{name}: {label or ''}", f"About {name} (not you). {summary or ''}".strip()
+
+
 def _raw_score(evidence: int, degree: int, updated_at: Any) -> float:
     base = 1.0 + math.log1p(evidence) + 0.5 * math.log1p(degree)
     return base * (0.5 + 0.5 * math.exp(-DECAY_RATE * _age_days(updated_at)))
@@ -219,7 +228,9 @@ def _scored_cte(namespaces: Sequence[str]) -> Optional[str]:
     return f"""
         WITH vis AS (
             SELECT id, CAST(namespace AS text) AS namespace, node_type, label,
-                   left(summary, {SUMMARY_CHARS + 1}) AS summary, created_at, updated_at
+                   left(summary, {SUMMARY_CHARS + 1}) AS summary, created_at, updated_at,
+                   CASE WHEN namespace = CAST('persona' AS kg_namespace)
+                        THEN provenance->'subject'->>'name' END AS subject_name
             FROM kg_nodes WHERE {pred}
         ), pairs AS (
             SELECT e.source_id, e.target_id, e.evidence_count
@@ -287,7 +298,7 @@ async def load_visible(
             cte
             + f"""
             SELECT v.id, v.namespace, v.node_type, v.label, v.summary, v.created_at,
-                   v.updated_at, coalesce(d.degree, 0) AS degree,
+                   v.updated_at, v.subject_name, coalesce(d.degree, 0) AS degree,
                    coalesce(d.evidence, 0) AS evidence,
                    count(*) OVER () AS total,
                    {_SCORE_SQL} AS score
@@ -301,12 +312,16 @@ async def load_visible(
             rows = (await s.execute(sql, {"user_id": user_id, "lim": cap})).mappings().all()
         for r in rows:
             total = int(r["total"])
+            label = _label(r["namespace"], r["node_type"], r["label"])
+            summary = r["summary"] or ""
+            if r["subject_name"]:
+                label, summary = _third_party(label, summary, r["subject_name"])
             nodes[str(r["id"])] = {
                 "id": str(r["id"]),
                 "namespace": r["namespace"],
                 "type": r["node_type"],
-                "label": _label(r["namespace"], r["node_type"], r["label"]),
-                "summary": r["summary"] or "",
+                "label": label,
+                "summary": summary,
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
                 "evidence": int(r["evidence"] or 0),
@@ -774,12 +789,17 @@ async def get_node_detail(
             ).mappings().first()
         if r is not None:
             prov = r["provenance"]
+            label = _label(r["namespace"], r["node_type"], r["label"])
+            summary = r["summary"] or ""
+            subject = (prov or {}).get("subject") if isinstance(prov, dict) else None
+            if r["namespace"] == "persona" and isinstance(subject, dict) and subject.get("name"):
+                label, summary = _third_party(label, summary, subject["name"])
             node = {
                 "id": me,
                 "namespace": r["namespace"],
                 "type": r["node_type"],
-                "label": _label(r["namespace"], r["node_type"], r["label"]),
-                "summary": r["summary"] or "",
+                "label": label,
+                "summary": summary,
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
                 "evidence": 0,
@@ -834,6 +854,7 @@ async def get_node_detail(
         sql = text(
             f"""
             SELECT n.id, CAST(n.namespace AS text) AS ns, n.node_type, n.label,
+                   n.provenance->'subject'->>'name' AS subject_name,
                    1 - (n.embedding <=> t.embedding) AS sim
             FROM kg_nodes n,
                  (SELECT embedding FROM kg_nodes WHERE id = :id) t
@@ -864,7 +885,11 @@ async def get_node_detail(
             out.append(
                 {
                     "id": other,
-                    "label": _label(r["ns"], r["node_type"], r["label"]),
+                    "label": (
+                        f"{_clip(r['subject_name'], 80)}: {r['label'] or ''}"
+                        if r["ns"] == "persona" and r["subject_name"]
+                        else _label(r["ns"], r["node_type"], r["label"])
+                    ),
                     "namespace": r["ns"],
                     "type": r["node_type"],
                     "kind": "similar",
