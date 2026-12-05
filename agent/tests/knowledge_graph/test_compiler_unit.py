@@ -864,6 +864,27 @@ async def test_summary_message_is_not_compiled_as_user_text():
     assert "fresh question" in rec.texts[0] and "old stuff" not in rec.texts[0]
 
 
+async def test_turn_notes_are_not_compiled():
+    from sparky.turn_notes import NOTE_MARKER, cancel_note
+
+    note = AIMessage(
+        cancel_note("superseded"), additional_kwargs={NOTE_MARKER: True}, id="n1"
+    )
+    messages = [msg("h", "the real question", "m1"), note, msg("h", "a second question", "m2")]
+    assert "cancelled" not in build_text(messages, "chat", 10000)
+    assert "cancelled" not in build_text(messages, "research", 10000)
+
+    rec = Recorder()
+    await make_compiler(state_loader=FakeStateLoader(messages), extractor=rec).compile(
+        "thr", "c1"
+    )
+    assert "the real question" in rec.texts[0] and "a second question" in rec.texts[0]
+    assert "cancelled" not in rec.texts[0] and "This turn" not in rec.texts[0]
+    # An ordinary assistant message that merely looks like a note is still content.
+    plain = AIMessage("[This turn was cancelled before I replied: x.]", id="n2")
+    assert "cancelled" in build_text([plain], "chat", 10000)
+
+
 async def test_default_loader_reads_state_through_graph():
     class Snap:
         def __init__(self, created_at, messages):

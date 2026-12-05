@@ -965,7 +965,14 @@ class ConnectionManager:
         return websocket, self.socket_chats.get(id(websocket))
 
     async def evict_chat(self, user_id: str, chat_id: str) -> None:
-        """Forget a deleted chat: drop and close its bot and every per-chat binding."""
+        """Forget a deleted chat: drop and close its bot and every per-chat binding.
+
+        A turn still running in the chat is cancelled first, and leaves nothing behind
+        (no note in a checkpoint that is going away)."""
+        try:
+            await self.turn_runner.cancel_turn(user_id, chat_id, "chat_deleted", wait=True)
+        except Exception:
+            logger.warning(f"[{user_id}:{chat_id}] Could not cancel the turn of a deleted chat", exc_info=True)
         bot = (self.bot_sessions.get(user_id) or {}).pop(chat_id, None)
         (self.repositories.get(user_id) or {}).pop(chat_id, None)
         self._chat_init_locks.pop((user_id, chat_id), None)
@@ -1183,7 +1190,16 @@ async def cleanup_server(app: FastAPI):
 
             yield
 
-        # Cleanup on shutdown
+        # Cleanup on shutdown: running turns end first (each leaves its note in the
+        # thread), while the checkpointer is still open.
+        try:
+            if _connection_manager is not None:
+                stopped = await _connection_manager.turn_runner.shutdown()
+                if stopped:
+                    logger.info("Cancelled %d running turn(s) for shutdown", stopped)
+        except Exception as e:
+            logger.warning("Cancelling running turns failed: %s", e)
+
         try:
             from sparky.checkpointing import close_checkpointer
 
@@ -1717,7 +1733,6 @@ async def websocket_endpoint(
     user_id: Optional[str] = None
     current_chat_id: Optional[str] = None
     current_bot: Optional[AgentOrchestrator] = None
-    current_bot_task: Optional[asyncio.Task] = None
 
     try:
         # Check server resources - only connection manager is needed at this point
@@ -1871,12 +1886,15 @@ async def websocket_endpoint(
             ]
             await _connection_manager.send_to_sockets(user_id, targets, text)
 
-        async def process_bot_message(user_message: str, file_id: Optional[str] = None):
-            """Run one turn through the shared TurnRunner (same path as MCP send_message)."""
-            # The socket may switch chats while this turn runs; route by the chat it began in.
-            turn_bot = current_bot
+        async def start_bot_turn(user_message: str, file_id: Optional[str] = None):
+            """Start a turn through the shared TurnRunner (same path as MCP send_message).
+
+            The turn is detached: it belongs to the (user, chat), not to this socket, so
+            closing this socket does not cancel it. Its frames go to every socket of the
+            user that has the chat open (this one, others, ones that connect later).
+            """
             turn_chat_id = current_chat_id
-            if not turn_bot or not turn_chat_id:
+            if not current_bot or not turn_chat_id:
                 await _deliver(
                     WSMessage(
                         type=MessageType.error,
@@ -1890,16 +1908,28 @@ async def websocket_endpoint(
                 )
                 return
 
-            # A new message supersedes a running turn (also one started over MCP).
-            await _connection_manager.turn_runner.run_turn(
-                user_id,
-                turn_chat_id,
-                user_message,
-                file_id,
-                deliver=_deliver,
-                supersede=True,
-                origin=websocket,
-            )
+            # A new message supersedes a running turn (also one started over MCP or
+            # from another tab).
+            try:
+                await _connection_manager.turn_runner.start_turn(
+                    user_id,
+                    turn_chat_id,
+                    user_message,
+                    file_id,
+                    supersede=True,
+                    origin=websocket,
+                )
+            except Exception as exc:
+                logger.error(f"[{user_id}:{turn_chat_id}] Could not start the turn: {exc}")
+                await _deliver(
+                    WSMessage(
+                        type=MessageType.error,
+                        data=ErrorPayload(message=f"Error processing message: {exc}"),
+                        user_id=user_id,
+                        chat_id=turn_chat_id,
+                    ).to_text(),
+                    turn_chat_id,
+                )
 
         # Main message loop
         while True:
@@ -1956,7 +1986,7 @@ async def websocket_endpoint(
                             ).to_text()
                         )
                         logger.info(f"[{user_id}:{current_chat_id}] Chat ready")
-                        await _connection_manager.turn_runner.replay_pending(
+                        await _connection_manager.turn_runner.replay_state(
                             user_id, payload.chat_id, send_ws.send_text
                         )
                     except Exception as send_exc:
@@ -2022,8 +2052,9 @@ async def websocket_endpoint(
                             ).to_text()
                         )
                         logger.info(f"[{user_id}:{current_chat_id}] Switched to chat")
-                        # A turn waiting for approval: show the request again.
-                        await _connection_manager.turn_runner.replay_pending(
+                        # A turn in progress shows as running; one waiting for approval
+                        # shows its request again.
+                        await _connection_manager.turn_runner.replay_state(
                             user_id, payload.chat_id, send_ws.send_text
                         )
                     except Exception as send_exc:
@@ -2067,7 +2098,6 @@ async def websocket_endpoint(
                         payload.run_id,
                         payload.approval_id,
                         [d.model_dump(exclude_none=True) for d in payload.decisions],
-                        deliver=_deliver,
                     )
                 except ApprovalError as exc:
                     logger.info(f"[{user_id}:{decision_chat}] Approval refused: {exc.code}")
@@ -2090,23 +2120,29 @@ async def websocket_endpoint(
                     f"[{user_id}:{current_chat_id}] Received message: {payload.text[:50]}...{file_info}"
                 )
 
-                # If there's a current task, cancel it (new message cancels old)
-                if current_bot_task and not current_bot_task.done():
-                    logger.info(
-                        f"[{user_id}:{current_chat_id}] Cancelling previous message"
-                    )
-                    current_bot_task.cancel()
-                    try:
-                        await current_bot_task
-                    except asyncio.CancelledError:
-                        logger.info(
-                            f"[{user_id}:{current_chat_id}] Previous task cancelled"
-                        )
+                await start_bot_turn(payload.text, payload.file_id)
 
-                # Start processing in background (don't await)
-                current_bot_task = asyncio.create_task(
-                    process_bot_message(payload.text, payload.file_id)
-                )
+            elif ws_msg.type == MessageType.stop:
+                # The user pressed stop: cancel the chat's running turn, whichever of
+                # the user's sockets started it.
+                stop_chat = ws_msg.chat_id or current_chat_id
+                if stop_chat:
+                    # Returns at once; the turn ends in the background and its
+                    # `cancelled` status follows. Nothing to stop: say so, so a tab that
+                    # still shows "working" clears it.
+                    stopped = await _connection_manager.turn_runner.cancel_turn(
+                        user_id, stop_chat, "stopped"
+                    )
+                    if not stopped:
+                        await _deliver(
+                            WSMessage(
+                                type=MessageType.status,
+                                data=StatusPayload(message="Nothing is running.", state="idle"),
+                                user_id=user_id,
+                                chat_id=stop_chat,
+                            ).to_text(),
+                            stop_chat,
+                        )
 
     except WebSocketDisconnect:
         logger.info(f"[{user_id}] Client disconnected.")
@@ -2117,15 +2153,8 @@ async def websocket_endpoint(
         logger.error(f"[{user_id}] Error in WebSocket: {e}")
         logger.error(f"[{user_id}] Traceback: {error_details}")
     finally:
-        # Cancel any ongoing bot processing
-        if current_bot_task and not current_bot_task.done():
-            logger.info(f"[{user_id}] Cancelling ongoing bot task")
-            current_bot_task.cancel()
-            try:
-                await current_bot_task
-            except asyncio.CancelledError:
-                pass
-
+        # A running turn is not cancelled here: it belongs to the (user, chat), so a
+        # reconnecting browser (new socket first, old one closing after) loses nothing.
         # Disconnect but preserve bot instances for reconnection
         if user_id and _connection_manager:
             _connection_manager.disconnect(user_id, websocket)

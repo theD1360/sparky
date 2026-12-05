@@ -202,13 +202,91 @@ async def test_failed_turn_raises_rolls_back_and_does_not_compile(monkeypatch, e
         await bot.send_message("/research bad input")
     await asyncio.gather(*list(bot._background_tasks))
 
-    assert await bot.provider.get_thread_messages("chat-1") == []
+    stored = await bot.provider.get_thread_messages("chat-1")
+    assert [type(m).__name__ for m in stored] == ["HumanMessage", "AIMessage"]
+    assert stored[1].content.startswith("[This turn failed with an error before I replied:")
     enqueue.assert_not_awaited()  # not even for a research turn
     assert len(model.calls) == 1  # no recovery retry with canned text
 
-    # The next turn works and the model sees only that message.
+    # The next turn works; the model sees the failed question, the note and the new one.
     assert await bot.send_message("next one") == "echo:next one"
-    assert _human_texts(model.calls[-1]) == ["next one"]
+    texts = _human_texts(model.calls[-1])
+    assert len(texts) == 2 and texts[0] == stored[0].content and texts[1] == "next one"
+    assert "bad input" in texts[0]  # the research prompt that wrapped the failed question
+    seen = [(type(m).__name__, m.text) for m in model.calls[-1] if type(m).__name__ != "SystemMessage"]
+    assert seen == [
+        ("HumanMessage", texts[0]),
+        ("AIMessage", stored[1].content),  # the failure note
+        ("HumanMessage", "next one"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_failed_or_cancelled_turn_note_is_not_a_chat_message_and_is_not_compiled(
+    monkeypatch, enqueue
+):
+    services = make_services()
+    model = new_model(FailOnceModel)
+    bot, _, _, _ = await build(monkeypatch, model=model, services=services, every=1)
+
+    with pytest.raises(RuntimeError):
+        await bot.send_message("will fail")
+    await settle(bot)
+
+    saved = [c.kwargs.get("content") for c in services["message_service"].save_message.await_args_list]
+    assert saved == ["will fail"]  # the user's message only; the note is not a chat message
+    assert not any("This turn" in (c or "") for c in saved)
+    enqueue.assert_not_awaited()  # nothing to compile from a failed turn
+
+
+@pytest.mark.asyncio
+async def test_cancelled_while_the_chat_gets_ready_keeps_the_question_and_a_note(monkeypatch):
+    services = make_services()
+    bot, model, _, assembler = await build(monkeypatch, services=services)
+
+    async def slow_assemble(*a, **k):
+        await asyncio.sleep(30)
+
+    assembler.assemble = AsyncMock(side_effect=slow_assemble)
+    task = asyncio.create_task(bot.send_message("asked, then stopped"))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    stored = await bot.provider.get_thread_messages("chat-1")
+    assert [type(m).__name__ for m in stored] == ["HumanMessage", "AIMessage"]  # no duplicate
+    assert stored[0].content == "asked, then stopped"
+    assert stored[1].content.startswith("[This turn was cancelled before I replied")
+    saved = [c.kwargs.get("content") for c in services["message_service"].save_message.await_args_list]
+    assert saved == ["asked, then stopped"]  # stored once, as the user's message
+
+    # The next turn goes through and sees the question and the note.
+    assembler.assemble = AsyncMock(return_value="CONTEXT-BLOCK")
+    assert await bot.send_message("what happened?") == "echo:what happened?"
+    assert _human_texts(model.calls[-1]) == ["asked, then stopped", "what happened?"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_the_message_is_stored_does_not_duplicate_it_through_the_seed(monkeypatch):
+    """The runner's fallback stores the message itself; the seed must be read before that."""
+    services = make_services()
+    saved: list = []
+
+    async def save(**kw):
+        saved.append(kw["content"])
+
+    async def history(chat_id, limit=None):
+        # a legacy-style history read: it includes whatever has been saved already
+        return [{"role": "user", "content": c} for c in saved]
+
+    services["message_service"].save_message = AsyncMock(side_effect=save)
+    services["message_service"].get_history_for_seed = AsyncMock(side_effect=history)
+    bot, model, _, _ = await build(monkeypatch, services=services)
+    await bot.record_unstarted_turn("lost in naming", asyncio.CancelledError())
+    stored = await bot.provider.get_thread_messages("chat-1")
+    assert [m.content for m in stored][0] == "lost in naming" and len(stored) == 2
+    assert saved == ["lost in naming"]
 
 
 @pytest.mark.asyncio
@@ -226,11 +304,14 @@ async def test_failed_first_turn_does_not_mark_the_seed_as_done(monkeypatch, enq
     with pytest.raises(RuntimeError):
         await bot.send_message("first try")
     assert bot._history_checked is False
-    assert await bot.provider.get_thread_messages("chat-1") == []
+    stored = await bot.provider.get_thread_messages("chat-1")
+    assert [type(m).__name__ for m in stored] == ["HumanMessage", "AIMessage", "HumanMessage", "AIMessage"]
+    assert [m.content for m in stored[:3]] == ["old question", "old answer", "first try"]
+    assert stored[3].content.startswith("[This turn failed with an error")
 
+    # The seed went in with the failed turn, so it is not added a second time.
     await bot.send_message("second try")
-    assert _human_texts(model.calls[-1]) == ["old question", "second try"]
-    assert "first try" not in " ".join(_human_texts(model.calls[-1]))
+    assert _human_texts(model.calls[-1]) == ["old question", "first try", "second try"]
 
 
 # -- 4. worker runs use their own thread ----------------------------------------------

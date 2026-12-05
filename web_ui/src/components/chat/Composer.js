@@ -9,6 +9,7 @@ import {
   ErrorOutline as ErrorIcon,
   InsertDriveFileOutlined as FileIcon,
   Search as SearchIcon,
+  Stop as StopIcon,
 } from '@mui/icons-material';
 import AutocompleteDropdown from './AutocompleteDropdown';
 import ModelPicker from './ModelPicker';
@@ -108,6 +109,8 @@ function Composer({
   pauseWhileAssistantSpeaks,
   onSend,
   canSend,
+  isWorking = false,
+  onStop,
   connectionStatus,
   reconnectionError,
   sendBlockedReason,
@@ -263,24 +266,45 @@ function Composer({
                 language={speechLanguage}
                 pauseWhileAssistantSpeaks={pauseWhileAssistantSpeaks}
               />
-              <Tooltip title={!canSend && sendBlockedReason ? sendBlockedReason : 'Send message'}>
-                <span>
-                  <IconButton
-                    aria-label="Send message"
-                    onClick={onSend}
-                    disabled={!canSend}
-                    sx={{
-                      borderRadius: '50%',
-                      bgcolor: 'primary.main',
-                      color: 'primary.contrastText',
-                      '&:hover': { bgcolor: 'primary.main', opacity: 0.88 },
-                      '&.Mui-disabled': { bgcolor: 'surface.selected', color: 'text.muted' },
-                    }}
-                  >
-                    <ArrowUpIcon />
-                  </IconButton>
-                </span>
-              </Tooltip>
+              {isWorking && onStop ? (
+                // While a turn runs the send button is a Stop button. Esc is not bound to it: only a click
+                // (or Enter / Space on the focused button) stops. Sending a message with Enter still replaces the turn.
+                <Tooltip title="Stop">
+                  <span>
+                    <IconButton
+                      aria-label="Stop"
+                      onClick={onStop}
+                      sx={{
+                        borderRadius: '50%',
+                        bgcolor: 'primary.main',
+                        color: 'primary.contrastText',
+                        '&:hover': { bgcolor: 'primary.main', opacity: 0.88 },
+                      }}
+                    >
+                      <StopIcon />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+              ) : (
+                <Tooltip title={!canSend && sendBlockedReason ? sendBlockedReason : 'Send message'}>
+                  <span>
+                    <IconButton
+                      aria-label="Send message"
+                      onClick={onSend}
+                      disabled={!canSend}
+                      sx={{
+                        borderRadius: '50%',
+                        bgcolor: 'primary.main',
+                        color: 'primary.contrastText',
+                        '&:hover': { bgcolor: 'primary.main', opacity: 0.88 },
+                        '&.Mui-disabled': { bgcolor: 'surface.selected', color: 'text.muted' },
+                      }}
+                    >
+                      <ArrowUpIcon />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+              )}
             </Box>
           </Box>
         </Box>

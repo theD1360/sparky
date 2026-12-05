@@ -270,6 +270,18 @@ async def _list_chat_ids(user_id: str) -> List[str]:
         return []
 
 
+async def _cancel_user_turns(user_id: str) -> None:
+    """Cancel the running turns of a user about to be deleted; they leave no notes behind."""
+    try:
+        from servers.chat.routes.user import _get_connection_manager
+
+        cm = await _get_connection_manager()
+        if cm is not None:
+            await cm.turn_runner.cancel_user_turns(user_id, "chat_deleted")
+    except Exception:
+        logger.warning("Could not cancel the turns of user %s before deleting them", user_id, exc_info=True)
+
+
 async def _purge_deleted_user(user_id: str, chat_ids: List[str]) -> None:
     """Best-effort removal of a deleted user's checkpoints and persona."""
     try:
@@ -302,6 +314,7 @@ async def delete_user(
     """
     user_service = UserManagementService(db)
     chat_ids = await _list_chat_ids(user_id)
+    await _cancel_user_turns(user_id)
     success = await user_service.delete_user(user_id)
 
     if not success:

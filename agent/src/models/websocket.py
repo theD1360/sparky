@@ -23,6 +23,13 @@ class ChatMessagePayload(BaseModel):
 class StatusPayload(BaseModel):
     message: str
     task_id: Optional[str] = Field(None, description="Optional task ID if status is from task execution")
+    state: Optional[Literal["running", "cancelled", "idle"]] = Field(
+        None,
+        description="'running': a turn is in progress (sent to a socket that opens the chat meanwhile; "
+        "not a transcript message). 'cancelled': the turn was cancelled. 'idle': no turn is running "
+        "(sent when a socket binds to a chat or stops one with nothing running; clears 'working'). "
+        "Absent: a plain notice.",
+    )
 
 
 class ErrorPayload(BaseModel):
@@ -266,6 +273,8 @@ class WSMessage(BaseModel):
             payload = ApprovalDecisionPayload.model_validate(data if isinstance(data, dict) else {})
         elif mt == MessageType.approval_resolved:
             payload = ApprovalResolvedPayload.model_validate(data if isinstance(data, dict) else {})
+        elif mt == MessageType.stop:
+            payload = StatusPayload(message="stop")  # the frame carries no data; chat_id says which chat
         else:
             # Fallback shouldn't happen due to Enum, but keep for safety
             payload = StatusPayload(message=str(data))
@@ -291,6 +300,8 @@ class WSMessage(BaseModel):
             data = {"message": self.data.message}
             if self.data.task_id:
                 data["task_id"] = self.data.task_id
+            if self.data.state:
+                data["state"] = self.data.state
         elif isinstance(self.data, ErrorPayload):
             data = {"message": self.data.message}
             if self.data.task_id:

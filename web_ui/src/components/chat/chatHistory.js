@@ -147,3 +147,33 @@ export function userMessageFromFrame(frame, activeChatId) {
   if (!frame || !frame.chat_id || frame.chat_id !== activeChatId || typeof payload.text !== 'string') return null;
   return { role: 'user', text: payload.text, ...(payload.source ? { source: payload.source } : {}) };
 }
+
+/** True for the `status` frame that says a turn is in progress: sent to a tab that opens or re-opens a chat
+ *  while the assistant is still working on it. It is not a transcript message; it only shows "working". */
+export function isRunningStatus(frame) {
+  return !!(frame && frame.data && frame.data.state === 'running');
+}
+
+/**
+ * True when a reply frame repeats the transcript's last assistant message: the history loaded after the
+ * reply was stored but before this tab was bound to the chat, so the same reply is in the history and
+ * arrives again as a frame.
+ */
+export function isDuplicateReply(messages, text) {
+  const last = messages && messages[messages.length - 1];
+  return !!last && (last.role === 'bot' || last.role === 'model') && !!text && last.text === text;
+}
+
+/** True for the `status` frame that says no turn is running (sent on opening a chat, and in answer to a
+ *  stop with nothing to stop): the tab clears a stale "working"; nothing is shown. */
+export function isIdleStatus(frame) {
+  return !!(frame && frame.data && frame.data.state === 'idle');
+}
+
+/** The transcript text for a `status` frame with `state: "cancelled"`: a plain "Stopped" when the user
+ *  pressed stop, otherwise the server's reason (time limit, shutdown, deleted chat), or null for any other frame. */
+export function cancelledStatusText(frame) {
+  if (!frame || !frame.data || frame.data.state !== 'cancelled') return null;
+  const message = typeof frame.data.message === 'string' ? frame.data.message : '';
+  return /pressed stop/i.test(message) || !message ? 'Stopped' : message;
+}

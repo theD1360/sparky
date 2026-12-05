@@ -295,6 +295,16 @@ def _remove_uploaded_files(storage_paths: List[str]) -> None:
             logger.warning("Failed to remove upload %r", storage_path, exc_info=True)
 
 
+async def _cancel_chat_turn(user_id: str, chat_id: str) -> None:
+    """Cancel the chat's running turn (reason: the chat was deleted) and wait for it; never raises."""
+    try:
+        cm = await _get_connection_manager()
+        if cm is not None:
+            await cm.turn_runner.cancel_turn(user_id, chat_id, "chat_deleted", wait=True)
+    except Exception:
+        logger.warning("Could not cancel the turn of chat %s before deleting it", chat_id, exc_info=True)
+
+
 async def _evict_deleted_chat(user_id: str, chat_id: str) -> None:
     """Drop the in-memory bot of a deleted chat; never raises."""
     try:
@@ -310,6 +320,9 @@ async def delete_chat_impl(user_id: str, chat_id: str) -> Dict[str, Any]:
     repository = await _ensure_db()
     chat_service = ChatService(repository)
     await _require_chat_owner(chat_service, chat_id, user_id)
+    # A turn still running in the chat ends first and leaves no note in the checkpoint
+    # that is about to be purged.
+    await _cancel_chat_turn(user_id, chat_id)
     # None means "no such chat"; a database error propagates and becomes a 500.
     deleted_files = await chat_service.delete_chat(chat_id)
 

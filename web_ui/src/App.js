@@ -5,7 +5,7 @@ import { apiUrl, getChatWsUrl } from './config';
 import { Box, CircularProgress, Drawer, useMediaQuery, useTheme } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { Composer, ChatHeader, MessageList, EmptyHeading, Suggestions } from './components/chat';
-import { buildMessagesFromHistory, userMessageFromFrame } from './components/chat/chatHistory';
+import { buildMessagesFromHistory, cancelledStatusText, isDuplicateReply, isIdleStatus, isRunningStatus, userMessageFromFrame } from './components/chat/chatHistory';
 import { applyApprovalResolved, approvalEntryFromFrame, resumesTurn, upsertApproval, withPendingApprovals } from './components/chat/approval';
 import SpeechOutput from './components/chat/SpeechOutput';
 import { Sidebar, ChatActionsMenu } from './components/layout';
@@ -165,6 +165,8 @@ function App({ onAppearanceChange }) {
   const toolsReadyRef = useRef(false);
   const currentChatIdRef = useRef(null);
   const chatReadyRef = useRef(false);
+  const sentSinceReadyRef = useRef(false); // this tab sent a message since the chat last became ready
+  const stopRequestedRef = useRef(false); // the user pressed Stop and the server has not answered yet
   const messageQueueRef = useRef([]); // [{ chatId, data, draftText, research, userMessage }] waiting for chat_ready
   const pendingStartRef = useRef(null); // { chatId, chatName, sent, everSent } until chat_ready
   const pendingStartTimerRef = useRef(null);
@@ -1082,6 +1084,7 @@ function App({ onAppearanceChange }) {
             pendingStartRef.current = null;
             setStartPending(false);
           }
+          sentSinceReadyRef.current = false;
           setChatReadyState(true); // Mark chat as ready - messages can now be sent
           setIsLoadingChat(false); // Clear loading state
           if (data.data.model) {
@@ -1121,6 +1124,7 @@ function App({ onAppearanceChange }) {
             const queued = messageQueueRef.current.filter((q) => q.chatId === readyChatId);
             if (queued.length === 0) return;
             messageQueueRef.current = messageQueueRef.current.filter((q) => q.chatId !== readyChatId);
+            sentSinceReadyRef.current = true;
             queued.forEach((queuedMsg) => {
               socket.current.send(JSON.stringify({ type: 'message', data: queuedMsg.data }));
             });
@@ -1131,6 +1135,7 @@ function App({ onAppearanceChange }) {
 
         case 'message':
           setIsTyping(false); // Stop typing on actual message
+          stopRequestedRef.current = false;
           {
             const replyText = (data.data && data.data.text) || '';
             // The server titles a new chat after the first reply, asynchronously, and says so with
@@ -1150,7 +1155,8 @@ function App({ onAppearanceChange }) {
               }
             }
             // Empty model replies still clear thinking; show a visible placeholder.
-            setChatMessages(prev => [...prev, {
+            // A reply already in the loaded history (this tab opened the chat while the turn ended) is not added twice.
+            setChatMessages(prev => isDuplicateReply(prev, replyText) ? prev : [...prev, {
               role: 'bot',
               text: replyText.trim()
                 ? replyText
@@ -1245,8 +1251,27 @@ function App({ onAppearanceChange }) {
           break;
           
         case 'status':
+          if (isRunningStatus(data)) {
+            // This tab opened a chat whose turn is still running (reconnect, reload, switch): show
+            // "working"; the reply (and any further tool frames) arrive as usual.
+            setIsTyping(true);
+            break;
+          }
+          if (isIdleStatus(data)) {
+            // No turn is running in this chat (reply to opening it, or to a stop with nothing to stop): clear a
+            // stale "working". Skipped when this tab sent a message after the chat became ready: the server sent
+            // this frame before it saw that message, so it says nothing about that turn (unless Stop asked).
+            if (!sentSinceReadyRef.current || stopRequestedRef.current) setIsTyping(false);
+            stopRequestedRef.current = false;
+            break;
+          }
           setIsTyping(false); // Stop typing on status
-          setChatMessages(prev => [...prev, { role: 'status', text: data.data.message }]);
+          stopRequestedRef.current = false;
+          {
+            // A stopped turn shows a small "Stopped" marker; other notices show their own text.
+            const stoppedText = cancelledStatusText(data);
+            setChatMessages(prev => [...prev, { role: 'status', text: stoppedText || data.data.message }]);
+          }
           break;
           
         case 'error':
@@ -1600,9 +1625,20 @@ function App({ onAppearanceChange }) {
 
     // Reset estimated tokens to current actual usage (starting point for new estimates)
     setEstimatedTokens(tokenUsage.total_tokens);
+    sentSinceReadyRef.current = true;
     sock.send(JSON.stringify({ type: 'message', data: messageData }));
     playSound('notification');
     setIsTyping(true);
+  };
+
+  // Stop the running turn of the open chat. The server answers with a "cancelled" status (or "idle" when
+  // nothing was running), which ends "working" and shows the "Stopped" marker.
+  const stopTurn = () => {
+    const sock = socket.current;
+    const chatId = currentChatIdRef.current;
+    if (!chatId || !sock || sock.readyState !== WebSocket.OPEN) return;
+    stopRequestedRef.current = true;
+    sock.send(JSON.stringify({ type: 'stop', chat_id: chatId, data: {} }));
   };
 
   const hasSendableContent =
@@ -1996,6 +2032,8 @@ function App({ onAppearanceChange }) {
                 pauseWhileAssistantSpeaks={isAssistantSpeaking}
                 onSend={sendMessage}
                 canSend={canSend}
+                isWorking={isTyping && Boolean(currentChatId) && chatReady}
+                onStop={stopTurn}
                 connectionStatus={connectionStatus}
                 reconnectionError={reconnectionError}
                 sendBlockedReason={sendBlockedReason}

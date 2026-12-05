@@ -49,6 +49,19 @@ from ..gemini_schema import (
     gemini_automatic_function_calling_kwarg,
     tools_with_gemini_safe_arg_schemas,
 )
+from ..turn_notes import (
+    CURRENT_TURN,
+    NOTE_MARKER,
+    SIGNATURE_KEY,
+    cancel_note,
+    error_note,
+    failure_signature,
+    is_input_caused,
+    is_turn_note,
+    restart_note,
+    shielded_cleanup,
+    unprocessed_note,
+)
 from ..agent_runtime import (
     build_backend,
     build_call_limits,
@@ -172,6 +185,10 @@ class TurnResponse:
         # around the invoke (never looked up later, a follow-up turn would move it).
         self.checkpoint_id_before = checkpoint_id_before
         self.checkpoint_id = checkpoint_id
+
+
+# How long a turn's checkpoint clean-up may take before the caller stops waiting for it.
+CLEANUP_WAIT_SECONDS = 10.0
 
 
 class LangChainProvider(LLMProvider):
@@ -645,25 +662,36 @@ class LangChainProvider(LLMProvider):
                 )
             )
 
-        # A thread still paused for approval (e.g. the pending record was lost in a
-        # restart) must be closed first: its tool call has no result yet, and the
-        # model would reject that history.
-        if await self.abandon_pending(thread_id, "user sent a new message"):
-            logger.info("Closed a paused turn on thread %s before a new message", thread_id)
-
-        before = await self.get_thread_messages(thread_id)
-        before_ids = {m.id for m in before if getattr(m, "id", None)}
-        checkpoint_id_before = await self.get_checkpoint_id(thread_id)
-
         # Stable ids so this turn's inputs can be told apart from its output.
         input_messages: List[Any] = []
-        if seed_messages and not before:
-            input_messages.extend(seed_messages)
-        input_messages.append(HumanMessage(content=message))
-        for msg in input_messages:
-            if not getattr(msg, "id", None):
-                msg.id = str(uuid.uuid4())
-        input_ids = {m.id for m in input_messages}
+        input_ids: set = set()
+        before: List[Any] = []
+        try:
+            # A thread still paused for approval (e.g. the pending record was lost in a
+            # restart) must be closed first: its tool call has no result yet, and the
+            # model would reject that history.
+            if await self.abandon_pending(thread_id, "user sent a new message"):
+                logger.info("Closed a paused turn on thread %s before a new message", thread_id)
+            # A server killed mid-turn leaves tool calls without results: repair first.
+            await self.repair_interrupted_thread(thread_id)
+
+            before = await self.get_thread_messages(thread_id)
+            checkpoint_id_before = await self.get_checkpoint_id(thread_id)
+
+            if seed_messages and not before:
+                input_messages.extend(seed_messages)
+            input_messages.append(HumanMessage(content=message))
+            for msg in input_messages:
+                if not getattr(msg, "id", None):
+                    msg.id = str(uuid.uuid4())
+            input_ids = {m.id for m in input_messages}
+        except BaseException as exc:
+            # Cancelled or failed before the graph saw the message: it is still stored
+            # (the chat history has it), so the thread gets it and a note too.
+            if isinstance(exc, (Exception, asyncio.CancelledError)):
+                await self.record_unstarted_turn(thread_id, message, exc, seed_messages)
+            raise
+        before_ids = {m.id for m in before if getattr(m, "id", None)}
 
         return await self._run_graph(
             {"messages": input_messages},
@@ -674,6 +702,8 @@ class LangChainProvider(LLMProvider):
             input_ids=input_ids,
             checkpoint_id_before=checkpoint_id_before,
             anchor=len(before),
+            input_messages=input_messages,
+            human_id=input_messages[-1].id,
         )
 
     async def resume_message(
@@ -815,30 +845,6 @@ class LangChainProvider(LLMProvider):
             )
             return True
 
-    async def _close_after_executed(
-        self, thread_id: str, reason: str
-    ) -> None:
-        """End a turn whose approved command already ran, keeping what it did.
-
-        Dangling tool calls get a failed result and an AI message states that the run
-        stopped, so the history is valid and does not hide the command's effects.
-        """
-        config = self._thread_config(thread_id)
-        snapshot = await self.agent.aget_state(config)
-        messages = list((snapshot.values or {}).get("messages") or [])
-        results = self._dangling_results(messages, f"The run {reason} before this finished.")
-        last_id = getattr(messages[-1], "id", None) if messages else None
-        closing = AIMessage(
-            content=(
-                f"This run {reason} after an approved command ran. The command's "
-                "output is above; nothing else was done in this turn."
-            ),
-            id=f"closed-turn-{last_id or thread_id}",
-        )
-        await self.agent.aupdate_state(
-            config, {"messages": [*results, closing]}, as_node="tools"
-        )
-
     async def _finish_failed_resume(
         self,
         thread_id: str,
@@ -847,27 +853,35 @@ class LangChainProvider(LLMProvider):
         exc: BaseException,
         approved: bool,
     ) -> None:
-        """Leave a valid thread after a resume failed or was cancelled (never raises)."""
-        try:
+        """Leave a valid thread after a resume failed or was cancelled (never raises).
+
+        Same closing as any other turn (``_close_turn``): completed tool calls stay, the
+        rest of the turn goes, a marked note says why. Shielded like ``_end_turn_noted``.
+        """
+        note = self._note_fn(exc)
+        control = CURRENT_TURN.get()
+        if control is not None and control.leaves_no_trace:
+            return
+
+        async def _locked() -> None:
             async with self._thread_lock(thread_id):
                 current = await self.get_thread_messages(thread_id)
                 executed = approved and any(
                     isinstance(m, ToolMessage) and getattr(m, "id", None) not in before_ids
                     for m in current
                 )
-                if not executed:
-                    await self._rollback_paused_turn(thread_id, anchor)
-                    return
-                reason = (
-                    "was cancelled"
-                    if isinstance(exc, asyncio.CancelledError)
-                    else f"failed ({(str(exc) or type(exc).__name__)[:200]})"
+                # ``as_node="tools"``: a command already ran, so the paused step counts as
+                # done and the graph no longer waits on the human.
+                await self._close_turn(
+                    thread_id,
+                    note,
+                    anchor=anchor,
+                    as_node="tools" if executed else None,
                 )
-                await self._close_after_executed(thread_id, reason)
-        except BaseException as inner:  # noqa: BLE001
-            if isinstance(inner, (KeyboardInterrupt, SystemExit)):
-                raise
-            logger.warning("Could not close the failed resume on %s: %s", thread_id, inner)
+
+        await shielded_cleanup(
+            _locked(), timeout=CLEANUP_WAIT_SECONDS, what=f"resume of thread {thread_id}"
+        )
 
     async def _run_graph(
         self,
@@ -882,6 +896,8 @@ class LangChainProvider(LLMProvider):
         rollback_turn: bool = False,
         anchor: Optional[int] = None,
         approved: bool = False,
+        input_messages: Optional[List[Any]] = None,
+        human_id: Optional[str] = None,
     ) -> TurnResponse:
         token = _TURN_SYSTEM_CONTEXT.set(system_context or None)
         try:
@@ -890,15 +906,21 @@ class LangChainProvider(LLMProvider):
                 config=self._thread_config(thread_id, callbacks=callbacks),
             )
         except BaseException as exc:
-            # LangGraph has already checkpointed this turn's input (and any
-            # partial output): leave nothing of the failed or cancelled turn.
+            # LangGraph has already checkpointed this turn's input (and any partial
+            # output): see ``_close_turn`` for what stays. Shielded so a second cancel
+            # cannot leave the thread half cleaned.
             if isinstance(exc, (Exception, asyncio.CancelledError)):
                 if rollback_turn:
                     await self._finish_failed_resume(
                         thread_id, before_ids, anchor, exc, approved
                     )
                 else:
-                    await self._rollback_thread(thread_id, before_ids)
+                    await self._end_turn_noted(
+                        thread_id,
+                        exc,
+                        human_id=human_id,
+                        input_messages=input_messages or (),
+                    )
             raise
         finally:
             _TURN_SYSTEM_CONTEXT.reset(token)
@@ -940,7 +962,7 @@ class LangChainProvider(LLMProvider):
                 "HumanMessage",
                 "ToolMessage",
                 "SystemMessage",
-            ):
+            ) or is_turn_note(candidate):
                 continue
             text = self.extract_text(candidate)
             if text and text.strip():
@@ -965,63 +987,340 @@ class LangChainProvider(LLMProvider):
             checkpoint_id=checkpoint_id,
         )
 
-    async def _rollback_paused_turn(
-        self, thread_id: str, anchor: Optional[int] = None
+    @staticmethod
+    def _note_fn(exc: BaseException) -> Callable[[bool], str]:
+        """Builds the note for a turn that ended with ``exc`` (cancel reason or safe
+        error); the flag says whether tools had already run."""
+        if isinstance(exc, asyncio.CancelledError):
+            control = CURRENT_TURN.get()
+            reason = control.reason if control is not None else None
+            return lambda ran: cancel_note(reason, ran)
+        return lambda ran: error_note(exc, ran)
+
+    @staticmethod
+    def _make_note(
+        text: str, anchor_id: Optional[str] = None, signature: Optional[str] = None
+    ) -> AIMessage:
+        """The assistant-side note: an ``AIMessage`` (a user turn follows it, so the
+        thread alternates and no tool call is left open), marked for the compiler."""
+        kwargs: Dict[str, Any] = {NOTE_MARKER: True}
+        if signature:
+            kwargs[SIGNATURE_KEY] = signature
+        return AIMessage(
+            content=text,
+            id=f"turn-note-{anchor_id or uuid.uuid4()}",
+            additional_kwargs=kwargs,
+        )
+
+    async def _end_turn_noted(
+        self,
+        thread_id: str,
+        exc: BaseException,
+        *,
+        human_id: Optional[str],
+        input_messages: Any = (),
     ) -> None:
-        """Remove the turn a resume belongs to, back to the state before it started.
+        """Serialized, shielded ``_close_turn`` (never raises, even when cancelled again)."""
+        control = CURRENT_TURN.get()
+        if control is not None and control.leaves_no_trace:
+            return  # the chat is being deleted: leave nothing in its thread
+        note = self._note_fn(exc)
 
-        ``anchor`` is the message count recorded when the turn started (it survives a
-        restart in the pending approval record). Without one the last user message
-        marks the start.
-        """
-        try:
-            current = await self.get_thread_messages(thread_id)
-            if anchor is not None and 0 <= anchor <= len(current):
-                start: Optional[int] = anchor
-            else:
-                start = max(
-                    (i for i, m in enumerate(current) if isinstance(m, HumanMessage)),
-                    default=None,
+        async def _locked() -> None:
+            async with self._thread_lock(thread_id):
+                await self._close_turn(
+                    thread_id,
+                    note,
+                    human_id=human_id,
+                    input_messages=input_messages,
+                    exc=None if isinstance(exc, asyncio.CancelledError) else exc,
                 )
-            if start is None:
-                return
-            keep = {m.id for m in current[:start] if getattr(m, "id", None)}
-            await self._rollback_thread(thread_id, keep)
-        except BaseException as exc:  # noqa: BLE001
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
-            logger.warning("Could not roll back paused turn on %s: %s", thread_id, exc)
 
-    async def _rollback_thread(self, thread_id: str, keep_ids: set) -> None:
-        """Remove every message that was not in the thread before the turn.
+        await shielded_cleanup(
+            _locked(), timeout=CLEANUP_WAIT_SECONDS, what=f"turn on thread {thread_id}"
+        )
 
-        Best effort: logged, never raises.
+    _TOOL_BLOCK_TYPES = ("tool_use", "tool_call", "function_call", "server_tool_use")
+
+    @classmethod
+    def _only_calls(cls, message: AIMessage, keep: set) -> AIMessage:
+        """``message`` with only the tool calls in ``keep`` (every provider format)."""
+        update: Dict[str, Any] = {
+            "tool_calls": [c for c in message.tool_calls if c.get("id") in keep],
+            "invalid_tool_calls": [],
+        }
+        if getattr(message, "tool_call_chunks", None):
+            update["tool_call_chunks"] = []
+        if isinstance(message.content, list):
+            update["content"] = [
+                b
+                for b in message.content
+                if not (
+                    isinstance(b, dict)
+                    and b.get("type") in cls._TOOL_BLOCK_TYPES
+                    and b.get("id") not in keep
+                )
+            ]
+        extra = dict(message.additional_kwargs or {})
+        if isinstance(extra.get("tool_calls"), list):
+            kept_raw = [
+                c for c in extra["tool_calls"] if isinstance(c, dict) and c.get("id") in keep
+            ]
+            if kept_raw:
+                extra["tool_calls"] = kept_raw
+            else:
+                extra.pop("tool_calls")
+            update["additional_kwargs"] = extra
+        return message.model_copy(update=update)
+
+    @classmethod
+    def _salvage(cls, tail: List[Any]) -> Tuple[List[Any], List[Any], bool]:
+        """What of a turn's messages (everything after its user message) stays.
+
+        Completed tool calls (an AI tool-call message and the ``ToolMessage`` results it
+        got) stay, since the tools did run. An AI message with some calls still without a
+        result is rewritten to keep only the completed ones; with none it goes. Trailing
+        partial AI text and stray messages go. Returns ``(kept, dropped, ran_tools)``;
+        ``kept`` holds rewritten copies where a message was changed.
+        """
+        results = {m.tool_call_id for m in tail if isinstance(m, ToolMessage)}
+        kept: List[Any] = []
+        replaced: set = set()  # originals of rewritten messages: replaced in place, not removed
+        kept_call_ids: set = set()
+        for m in tail:
+            if isinstance(m, ToolMessage):
+                if m.tool_call_id in kept_call_ids:
+                    kept.append(m)
+            elif isinstance(m, AIMessage) and not is_turn_note(m):
+                calls = list(m.tool_calls or [])
+                if not calls:
+                    kept.append(m)
+                    continue
+                done = {c.get("id") for c in calls if c.get("id") in results}
+                if not done:
+                    continue
+                kept_call_ids |= done
+                complete = len(done) == len(calls) and not m.invalid_tool_calls
+                if complete:
+                    kept.append(m)
+                else:
+                    kept.append(cls._only_calls(m, done))
+                    replaced.add(id(m))
+        while kept and isinstance(kept[-1], AIMessage) and not kept[-1].tool_calls:
+            kept.pop()  # partial text of the step that never finished
+        kept_ids = {id(m) for m in kept}
+        dropped = [m for m in tail if id(m) not in kept_ids and id(m) not in replaced]
+        ran = any(
+            isinstance(m, ToolMessage)
+            and not str(getattr(m, "id", "") or "").startswith("closed-tool-")
+            and not (
+                m.status == "error" and str(m.content).startswith("User rejected the tool call")
+            )
+            for m in kept
+        )
+        return kept, dropped, ran
+
+    @staticmethod
+    def _turn_start(
+        messages: List[Any], human_id: Optional[str], anchor: Optional[int]
+    ) -> Optional[int]:
+        """Index of the user message the turn began with, found by position: by id for a
+        new message, by the recorded message count (``anchor``) for a resumed turn."""
+        if human_id is not None:
+            return next(
+                (i for i, m in enumerate(messages) if getattr(m, "id", None) == human_id),
+                None,
+            )
+        humans = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
+        if anchor is not None and 0 <= anchor <= len(messages):
+            later = [i for i in humans if i >= anchor]
+            return max(later) if later else anchor - 1
+        return humans[-1] if humans else None
+
+    async def _close_turn(
+        self,
+        thread_id: str,
+        note: Callable[[bool], str],
+        *,
+        human_id: Optional[str] = None,
+        anchor: Optional[int] = None,
+        input_messages: Any = (),
+        exc: Optional[BaseException] = None,
+        as_node: Optional[str] = None,
+    ) -> None:
+        """End a turn that was cancelled or failed, leaving a valid thread and a note.
+
+        The one place that rewrites a thread after an incomplete turn (cancel, failure,
+        failed resume, server restart). The caller holds the thread lock. What the turn
+        added is decided by position, the messages after its user message; nothing before
+        that message is ever touched (a summarisation that replaced older messages
+        during the turn stays). In the turn: completed tool calls and their results stay
+        (``_salvage``), the rest goes, and a marked ``AIMessage`` note says why, naming
+        that tools ran when they did.
+
+        ``exc`` set, and caused by the user's message (``is_input_caused``) or the same
+        failure twice in a row: the message is removed too and only a note is left, so a
+        message the model cannot take does not fail every later turn.
+
+        ``input_messages`` that never reached the checkpoint are added back. Best effort:
+        logged, never raises.
         """
         try:
             current = await self.get_thread_messages(thread_id)
-            stale = [
-                m for m in current if getattr(m, "id", None) and m.id not in keep_ids
-            ]
-            if not stale:
+            present = {getattr(m, "id", None) for m in current}
+            restored = [m for m in input_messages if getattr(m, "id", None) not in present]
+            full = [*current, *restored]
+            h = self._turn_start(full, human_id, anchor)
+            if h is None:
                 return
+            anchor_id = getattr(full[h], "id", None) if h >= 0 else None
+            signature = failure_signature(exc) if exc is not None else None
+
+            remove_from: Optional[int] = None
+            if exc is not None and human_id is not None:
+                before = full[h - 1] if h >= 1 else None
+                repeated = (
+                    before is not None
+                    and is_turn_note(before)
+                    and (getattr(before, "additional_kwargs", None) or {}).get(SIGNATURE_KEY)
+                    == signature
+                )
+                if is_input_caused(exc) or repeated:
+                    remove_from = h
+                    if repeated:
+                        # The earlier turn failed the same way and was kept: it is part of
+                        # what blocks the thread, unless it ran tools (its work stays).
+                        prior = max(
+                            (i for i in range(h - 1) if isinstance(full[i], HumanMessage)),
+                            default=None,
+                        )
+                        if prior is not None and not any(
+                            isinstance(m, ToolMessage) for m in full[prior + 1 : h - 1]
+                        ):
+                            remove_from = prior
+
+            updates: List[Any] = []
+            if remove_from is not None:
+                dropped = [m for m in full[remove_from:] if m in current]
+                seeds = [m for m in restored if getattr(m, "id", None) != human_id]
+                updates = [
+                    *(RemoveMessage(id=m.id) for m in dropped if getattr(m, "id", None)),
+                    *seeds,
+                    self._make_note(unprocessed_note(exc), None, signature),
+                ]
+                text = unprocessed_note(exc)
+            else:
+                kept, dropped, ran = self._salvage(full[h + 1 :])
+                text = note(ran)
+                current_ids = {id(m) for m in current}
+                updates = [
+                    *(
+                        RemoveMessage(id=m.id)
+                        for m in dropped
+                        if id(m) in current_ids and getattr(m, "id", None)
+                    ),
+                    *restored,
+                    *(m for m in kept if id(m) not in current_ids),  # rewritten messages
+                    self._make_note(text, anchor_id, signature),
+                ]
+            kwargs: Dict[str, Any] = {"as_node": as_node} if as_node else {}
             await self.agent.aupdate_state(
-                self._thread_config(thread_id),
-                {"messages": [RemoveMessage(id=m.id) for m in stale]},
+                self._thread_config(thread_id), {"messages": updates}, **kwargs
             )
             logger.info(
-                "Rolled back %d message(s) of the failed turn on thread %s",
-                len(stale),
+                "Closed an incomplete turn on thread %s (%d update(s)): %s",
                 thread_id,
+                len(updates),
+                text,
             )
-        except BaseException as exc:  # noqa: BLE001 - never mask the turn's error
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        except BaseException as inner:  # noqa: BLE001 - never mask the turn's error
+            if isinstance(inner, (KeyboardInterrupt, SystemExit)):
                 raise
             logger.warning(
-                "Could not roll back thread %s after a failed turn: %s: %s",
+                "Could not close the incomplete turn on thread %s: %s: %s",
                 thread_id,
-                type(exc).__name__,
-                exc,
+                type(inner).__name__,
+                inner,
             )
+
+    async def record_unstarted_turn(
+        self,
+        thread_id: str,
+        message: str,
+        exc: BaseException,
+        seed_messages: Optional[List[Any]] = None,
+    ) -> None:
+        """A turn ended before the graph saw its message (cancelled or failed while the
+        context was being prepared): store the message and a note about it. Never raises."""
+        if self.agent is None or self._checkpointer is None:
+            return
+        try:
+            current = await self.get_thread_messages(thread_id)
+            inputs: List[Any] = []
+            if seed_messages and not current:
+                inputs.extend(seed_messages)
+            inputs.append(HumanMessage(content=message))
+            for m in inputs:
+                if not getattr(m, "id", None):
+                    m.id = str(uuid.uuid4())
+            await self._end_turn_noted(
+                thread_id, exc, human_id=inputs[-1].id, input_messages=inputs
+            )
+        except Exception as inner:  # noqa: BLE001
+            logger.warning("Could not record the unstarted turn on %s: %s", thread_id, inner)
+
+    async def repair_interrupted_thread(self, thread_id: str) -> bool:
+        """Repair a checkpoint a killed server left behind (before the model runs).
+
+        A thread whose last AI message has tool calls without results is rejected by the
+        model providers. Only that tail is repaired, the same way a cancelled turn is
+        closed: completed calls stay, dangling ones go, a restart note is added. Older
+        turns are never touched, and a thread legitimately paused for approval is left to
+        ``abandon_pending``. Returns True when repaired.
+        """
+        if self.agent is None or self._checkpointer is None:
+            return False
+        try:
+            async with self._thread_lock(thread_id):
+                snapshot = await self.agent.aget_state(self._thread_config(thread_id))
+                if getattr(snapshot, "interrupts", None):
+                    return False
+                messages = list((snapshot.values or {}).get("messages") or [])
+                last_ai = max(
+                    (i for i, m in enumerate(messages) if isinstance(m, AIMessage)),
+                    default=None,
+                )
+                if last_ai is None or any(
+                    not isinstance(m, ToolMessage) for m in messages[last_ai + 1 :]
+                ):
+                    return False
+                answered = {
+                    m.tool_call_id for m in messages[last_ai + 1 :] if isinstance(m, ToolMessage)
+                }
+                if not any(
+                    c.get("id") and c["id"] not in answered
+                    for c in (messages[last_ai].tool_calls or [])
+                ):
+                    return False
+                human = max(
+                    (i for i in range(last_ai) if isinstance(messages[i], HumanMessage)),
+                    default=None,
+                )
+                if human is None or not getattr(messages[human], "id", None):
+                    return False
+                # ``as_node="model"``: the paused model step counts as done and the note
+                # (no tool calls) ends the run, so nothing is left pending.
+                await self._close_turn(
+                    thread_id,
+                    restart_note,
+                    human_id=messages[human].id,
+                    as_node="model",
+                )
+                logger.warning("Repaired thread %s after an interrupted turn", thread_id)
+                return True
+        except Exception as exc:
+            logger.warning("Could not repair thread %s: %s", thread_id, exc)
+            return False
 
     @staticmethod
     def _aggregate_usage(messages: List[Any]) -> Optional[Dict[str, int]]:

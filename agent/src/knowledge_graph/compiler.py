@@ -38,6 +38,7 @@ from knowledge_graph.self_model import (
     self_sighting,
 )
 from knowledge_graph.store import KGStore, persona_min_evidence
+from sparky.turn_notes import is_turn_note
 
 logger = logging.getLogger(__name__)
 
@@ -420,7 +421,7 @@ def _chat_segments(messages: Sequence[Any]) -> List[_Segment]:
     out: List[_Segment] = []
     for i, m in enumerate(messages):
         role = _message_role(m)
-        if role not in ("human", "ai"):
+        if role not in ("human", "ai") or is_turn_note(m):
             continue
         body = _message_text(m)
         if not body:
@@ -499,7 +500,7 @@ def build_text(messages: Sequence[Any], mode: str, max_chars: int) -> str:
         for m in messages:
             role = _message_role(m)
             body = _message_text(m)
-            if not body:
+            if not body or is_turn_note(m):
                 continue
             if role == "human":
                 question = _prepare_body(role, body, cap)
@@ -528,6 +529,11 @@ def research_user_text(messages: Sequence[Any]) -> str:
             if body:
                 question = _prepare_body("human", body, _message_cap())
     return question
+
+
+def _is_skipped_message(message: Any) -> bool:
+    """Summaries and turn notes (``[This turn was cancelled ...]``) are not content."""
+    return _is_summary_message(message) or is_turn_note(message)
 
 
 def _is_summary_message(message: Any) -> bool:
@@ -1094,7 +1100,7 @@ class GraphCompiler:
             loaded: Sequence[Any] = messages_override
         else:
             loaded = await self._state_loader(thread_id, checkpoint_id)
-        all_messages = [m for m in (loaded or []) if not _is_summary_message(m)]
+        all_messages = [m for m in (loaded or []) if not _is_skipped_message(m)]
         messages = all_messages
 
         cursor_key = f"{COMPILE_CURSOR_KEY_PREFIX}{thread_id}"

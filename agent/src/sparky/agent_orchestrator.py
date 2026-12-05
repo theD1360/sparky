@@ -32,6 +32,7 @@ from .logging_config import setup_logging
 from .middleware import BaseMiddleware, MiddlewareRegistry, ToolCallContext
 from .providers import LLMProvider
 from .tool_registry import ToolResult
+from .turn_notes import CURRENT_TURN
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -1080,66 +1081,82 @@ class AgentOrchestrator:
         if not self._chat_started:
             raise ValueError("Chat not initialized - call start_chat() first")
 
-        # Rows of a cancelled earlier turn may still be queued; write them now so
-        # they cannot land after this turn's user row.
-        await self._drain_writer()
+        stored = False  # the user's message reached the chat history
+        seed_messages = None
+        try:
+            # Rows of a cancelled earlier turn may still be queued; write them now so
+            # they cannot land after this turn's user row.
+            await self._drain_writer()
 
-        # Store file_id temporarily for use by event handlers
-        self._current_file_id = file_id
-        self._current_source = source
-        if isinstance(source, dict) and source.get("kind") == "mcp":
-            await self._taint_self_evidence()
+            # Store file_id temporarily for use by event handlers
+            self._current_file_id = file_id
+            self._current_source = source
+            if isinstance(source, dict) and source.get("kind") == "mcp":
+                await self._taint_self_evidence()
 
-        # Research mode is decided before middlewares so `/research` is not
-        # mistaken for an MCP prompt command.
-        research_question = self._parse_research(message)
-        mode = "research" if research_question is not None else "chat"
+            # Research mode is decided before middlewares so `/research` is not
+            # mistaken for an MCP prompt command.
+            research_question = self._parse_research(message)
+            mode = "research" if research_question is not None else "chat"
 
-        # Process message through middleware chain
-        message_context = await self.message_dispatcher.dispatch(
-            research_question if research_question is not None else message
-        )
+            # Process message through middleware chain
+            message_context = await self.message_dispatcher.dispatch(
+                research_question if research_question is not None else message
+            )
 
-        # Check if middleware wants to skip model and provide direct response
-        if message_context.skip_model:
-            if message_context.response:
-                return message_context.response
-            else:
-                logger.warning(
-                    "Middleware set skip_model=True but provided no response"
-                )
+            # Check if middleware wants to skip model and provide direct response
+            if message_context.skip_model:
+                if message_context.response:
+                    return message_context.response
+                else:
+                    logger.warning(
+                        "Middleware set skip_model=True but provided no response"
+                    )
 
-        # Use modified message if middleware changed it, otherwise use original
-        processed_message = message_context.modified_message or message_context.message
-        context_query = processed_message
-        if research_question is not None:
-            processed_message = self._research_prompt(processed_message)
+            # Use modified message if middleware changed it, otherwise use original
+            processed_message = message_context.modified_message or message_context.message
+            context_query = processed_message
+            if research_question is not None:
+                processed_message = self._research_prompt(processed_message)
 
-        # Prior chat text for chats that predate checkpoints. Read before the new
-        # message is saved so it is not included twice.
-        seed_messages = await self._seed_messages()
+            # Prior chat text for chats that predate checkpoints. Read before the new
+            # message is saved so it is not included twice.
+            seed_messages = await self._seed_messages()
 
-        # Dispatch message sent event WITH ORIGINAL MESSAGE (for storage)
-        # The processed_message goes to LLM, but we save the original to keep history clean
-        logger.info(
-            "Dispatching MESSAGE_SENT event for chat %s, message: %.50s..., handlers registered: %s",
-            self._chat_id,
-            message,
-            self._event_handlers_registered,
-        )
-        await self.events.async_dispatch(BotEvents.MESSAGE_SENT, message)
+            # Dispatch message sent event WITH ORIGINAL MESSAGE (for storage)
+            # The processed_message goes to LLM, but we save the original to keep history clean
+            logger.info(
+                "Dispatching MESSAGE_SENT event for chat %s, message: %.50s..., handlers registered: %s",
+                self._chat_id,
+                message,
+                self._event_handlers_registered,
+            )
+            await self.events.async_dispatch(BotEvents.MESSAGE_SENT, message)
+            stored = True
 
-        executed_tool_calls = []
+            executed_tool_calls = []
 
-        # Small per-turn context block (directives, persona, relevant knowledge).
-        # The assembler never raises and is time-bounded.
-        system_context = await self.context_assembler.assemble(
-            self._context_user_id(),
-            context_query,
-            extra_system_context=extra_system_context,
-            thread_id=self._thread_id,
-            runtime=self._runtime_facts(),
-        )
+            # Small per-turn context block (directives, persona, relevant knowledge).
+            # The assembler never raises and is time-bounded.
+            system_context = await self.context_assembler.assemble(
+                self._context_user_id(),
+                context_query,
+                extra_system_context=extra_system_context,
+                thread_id=self._thread_id,
+                runtime=self._runtime_facts(),
+            )
+        except (Exception, asyncio.CancelledError) as exc:
+            # Cancelled or failed before the graph saw the message: the thread must still
+            # learn that the user asked, and why there is no reply.
+            await self.record_unstarted_turn(
+                message,
+                exc,
+                stored=stored,
+                file_id=file_id,
+                source=source,
+                seed_messages=seed_messages,
+            )
+            raise
 
         logger.debug(
             "Turn system context for thread %s: %d chars", self._thread_id, len(system_context)
@@ -1160,6 +1177,42 @@ class AgentOrchestrator:
                 **({"seed_messages": seed_messages} if seed_messages else {}),
             ),
         )
+
+    async def record_unstarted_turn(
+        self,
+        message: str,
+        exc: BaseException,
+        *,
+        stored: bool = False,
+        file_id: Optional[str] = None,
+        source: Optional[Dict[str, Any]] = None,
+        seed_messages: Optional[List[Any]] = None,
+    ) -> None:
+        """A turn ended before the model call began (cancelled or failed while the chat
+        was getting ready): keep the user's message in the chat history and in the agent's
+        thread, with a note on why there is no reply. Never raises."""
+        control = CURRENT_TURN.get()
+        if control is not None and control.leaves_no_trace:
+            return  # the chat is being deleted: it must not get a message or a note
+        try:
+            if not stored:
+                # Prior chat text of a chat that predates checkpoints: read before the
+                # message is saved so it is not included twice.
+                seed_messages = await self._seed_messages()
+                self._current_file_id = file_id
+                self._current_source = source
+                await self.events.async_dispatch(BotEvents.MESSAGE_SENT, message)
+            record = getattr(self.provider, "record_unstarted_turn", None)
+            if record is not None:
+                await record(self._thread_id, message, exc, seed_messages)
+            await self._drain_writer()
+        except BaseException as inner:  # noqa: BLE001
+            if isinstance(inner, (KeyboardInterrupt, SystemExit)):
+                raise
+            logger.warning("Could not record the unstarted turn: %s", inner)
+        finally:
+            self._current_file_id = None
+            self._current_source = None
 
     async def _run_provider_turn(self, mode: str, call: Any) -> str:
         """Run ``call`` (a provider turn or resume) with the turn's ContextVars set, then
