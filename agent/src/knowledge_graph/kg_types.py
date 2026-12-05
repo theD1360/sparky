@@ -106,7 +106,7 @@ NODE_TYPES: Tuple[NodeTypeSpec, ...] = (
         "user", PERSONA, emittable=False,
         description="the per-user anchor node persona edges start from",
     ),
-    # -- self (global model of the assistant)
+    # -- self (per-user model of the assistant)
     NodeTypeSpec(
         "lesson", SELF,
         description=(
@@ -115,12 +115,26 @@ NODE_TYPES: Tuple[NodeTypeSpec, ...] = (
             'short reply"'
         ),
     ),
-    NodeTypeSpec("self_trait", SELF, description="a stable characteristic"),
+    NodeTypeSpec(
+        "self_trait", SELF,
+        description='a stable characteristic of the assistant, e.g. "I tend to run long when I explain architecture"',
+    ),
     NodeTypeSpec(
         "self_fact", SELF,
         description="a fact about its own system, architecture or capabilities",
     ),
-    NodeTypeSpec("value", SELF, description=""),
+    NodeTypeSpec(
+        "value", SELF,
+        description='something the assistant cares about, e.g. "I value honesty over sounding confident"',
+    ),
+    NodeTypeSpec(
+        "opinion", SELF,
+        description='a view the assistant holds, e.g. "I believe short answers respect the reader\'s time"',
+    ),
+    NodeTypeSpec(
+        "interest", SELF,
+        description='something the assistant finds interesting or enjoys, e.g. "I find the Brain map fascinating"',
+    ),
 )
 
 RELATIONS: Tuple[RelationSpec, ...] = (
@@ -136,6 +150,10 @@ RELATIONS: Tuple[RelationSpec, ...] = (
     RelationSpec(
         "ABOUT", DOMAIN, emittable=False,
         description="links a note to the entity it is about (stored on the domain namespace even when the note is a persona note)",
+    ),
+    RelationSpec(
+        "ABOUT", SELF, emittable=False,
+        description="links one of the user's self views (opinion, interest, trait, value) to an entity of that user it concerns",
     ),
     RelationSpec("PREFERS", PERSONA),
     RelationSpec("ADOPTS_STYLE", PERSONA),

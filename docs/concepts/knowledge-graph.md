@@ -4,7 +4,7 @@ This page is the reference for what Sparky's knowledge graph contains: the three
 
 For how a conversation becomes graph content see [How Sparky remembers](memory.md).
 
-The graph lives in the tables `kg_nodes` and `kg_edges`. The agent cannot write to the shared graph directly. Its contents are compiled in the background from past conversations and research. Items of type `proposal` are generated hypotheses, not verified facts. The in-process tools `remember`, `note_finding` and `forget_memory` only touch the caller's own persona, private notes and findings and, with `about="self"`, the self-model described below.
+The graph lives in the tables `kg_nodes` and `kg_edges`. The agent cannot write to the shared graph directly. Its contents are compiled in the background from past conversations and research. Items of type `proposal` are generated hypotheses, not verified facts. The in-process tools `remember`, `note_finding`, `reflect` and `forget_memory` only touch the caller's own persona, private notes, findings and self-model (`about="self"`, and `reflect`), described below.
 
 !!! note "Terms"
     In the web UI the namespaces are labelled **Knowledge** (`domain`), **About you** (`persona`) and **About Sparky** (`self`). See the [glossary](../glossary.md).
@@ -15,7 +15,7 @@ The graph lives in the tables `kg_nodes` and `kg_edges`. The agent cannot write 
 |-----------|-------|
 | `domain` | shared, `user_id` NULL (cited knowledge); PRIVATE to one user when `user_id` is set (conversation-derived knowledge, see below) |
 | `persona` | per user |
-| `self` | global (one Sparky), `user_id` NULL |
+| `self` | per user, `user_id` set (Sparky's model of himself with that user) |
 
 Node types and relations come from one code registry,
 `knowledge_graph/kg_types.py`; the constants in `schema.py`, `self_model.py` and
@@ -23,7 +23,7 @@ Node types and relations come from one code registry,
 it. This table is generated from it (a test keeps them in sync). "Extractor may
 emit" is `no` for what only the compiler or gap discovery writes: `episode`, the
 `user` anchor, `proposal` and `BRIDGES_GAP`; the cleaner drops those from
-extractor output. The `self` namespace has no relations.
+extractor output. The `self` namespace has one relation, `ABOUT`, written by the compiler and the `reflect` tool only.
 
 <!-- kg-registry:begin (generated from knowledge_graph/kg_types.py) -->
 | Namespace | Node type | Extractor may emit | Merge target | Anchor relation | Meaning |
@@ -41,9 +41,11 @@ extractor output. The `self` namespace has no relations.
 | `persona` | `episode` | no | no | - | rolling summary of one chat (written by the compiler only) |
 | `persona` | `user` | no | no | - | the per-user anchor node persona edges start from |
 | `self` | `lesson` | yes | no | - | a behavioural lesson, phrased as a general rule such as "Match reply length to the message; a one-word message gets a short reply" |
-| `self` | `self_trait` | yes | no | - | a stable characteristic |
+| `self` | `self_trait` | yes | no | - | a stable characteristic of the assistant, e.g. "I tend to run long when I explain architecture" |
 | `self` | `self_fact` | yes | no | - | a fact about its own system, architecture or capabilities |
-| `self` | `value` | yes | no | - | - |
+| `self` | `value` | yes | no | - | something the assistant cares about, e.g. "I value honesty over sounding confident" |
+| `self` | `opinion` | yes | no | - | a view the assistant holds, e.g. "I believe short answers respect the reader's time" |
+| `self` | `interest` | yes | no | - | something the assistant finds interesting or enjoys, e.g. "I find the Brain map fascinating" |
 
 | Namespace | Relation | Extractor may emit | Meaning |
 |-----------|----------|--------------------|---------|
@@ -54,6 +56,7 @@ extractor output. The `self` namespace has no relations.
 | `domain` | `DEPENDS_ON` | yes | - |
 | `domain` | `BRIDGES_GAP` | no | links a generated proposal to the two concepts it bridges |
 | `domain` | `ABOUT` | no | links a note to the entity it is about (stored on the domain namespace even when the note is a persona note) |
+| `self` | `ABOUT` | no | links one of the user's self views (opinion, interest, trait, value) to an entity of that user it concerns |
 | `persona` | `PREFERS` | yes | - |
 | `persona` | `ADOPTS_STYLE` | yes | - |
 | `persona` | `WORKS_ON` | yes | - |
@@ -197,9 +200,7 @@ This is provenance, not a new type: the registry above is unchanged.
   `<<SYS>>`; a leading `assistant:` / `system:` role prefix; letter-spaced "i g n o r e").
   Ordinary statements such as "We should always run tests before merge" and text that mixes
   Latin with CJK pass; Latin mixed with Cyrillic or Greek does not. It is not the
-  self-model screen: that one is deliberately blunt ("runs", "deploy", "private", "tool"
-  all fail it) and rejected about half of ordinary technical statements about this project;
-  the self-model filter is unchanged. Nodes from a thread in `kg_self_tainted_threads` (an
+  self-model screen (shape-based, see below). Nodes from a thread in `kg_self_tainted_threads` (an
   MCP-sourced turn) are not eligible, at compile time and at read time (also if the thread
   is flagged later); the read-time check consults the same two places as the compiler, the
   Postgres marker AND the Redis fallback key, and hides the notes when it cannot read them.
@@ -247,96 +248,191 @@ The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000)
 
 ### The `self` namespace
 
-Sparky keeps a small model of itself, learned from conversations and put into
-every turn's context under "What you have learned about yourself" (after the core
-directives, before the persona). A `lesson` is a behavioral lesson ("Match reply
-length to the message"), a `self_trait` a stable characteristic, a `self_fact` a
-fact about its own system (rendered with its date and `verified` / `told, not
-verified` status) and a `value` something it holds. Nodes carry in
-`provenance.self` the contributing user ids, thread ids, whether each sighting was
-explicit and, for `self_fact`, `as_of` and `verified`, plus who authored the CURRENT
-text (`text_author_user_id`, `text_author_is_admin` resolved server-side when it was
-written, `text_explicit`). There are no self edges.
+Sparky keeps a model of himself **per user**: what he has learned about himself
+in conversations with that one user, and his own views. It goes into that user's
+turns only, in two groups after the core directives and before the persona.
+Nobody can read, search, edit, activate or delete another user's self nodes, an
+admin included, and a self node never links to another user's nodes. A deleted
+user's self nodes are deleted with them (`purge_user`).
 
-The compiler extracts: (a) direct feedback from the user about the assistant's
-behavior or style, (b) corrections of what it claimed about itself, (c) lessons
-the assistant itself draws, (d) facts about its own system verified in the turn.
-Never: facts about the user, task content, one-off task instructions, or anything
-about permissions. Similar nodes of the same type merge (same similarity upsert as
-the other namespaces).
+**Types.**
 
-**Text ownership.** For `self`, a merge NEVER appends text. A node's label and
-summary are set by the sighting that creates it and replaced only by a later
-sighting from a user who is an admin at that moment. A non-admin sighting of an
-existing node adds evidence (thread, user) and nothing else; `as_of` / `verified`
-also move only with the text.
+| Type | What it is | Written as |
+|------|------------|------------|
+| `lesson` | a behavioral lesson ("Match reply length to the message") | a general rule |
+| `self_fact` | a fact about his own system, shown with its date and `verified` / `told, not verified` | a statement |
+| `opinion` | a view he holds ("I believe short answers respect the reader's time") | first person |
+| `interest` | something he finds interesting or enjoys ("I find the Brain map fascinating") | first person |
+| `self_trait` | how he tends to be, what he is good or bad at ("I tend to run long when I explain architecture") | first person |
+| `value` | something he cares about ("I value honesty over sounding confident") | first person |
 
-**Activation gate** (evaluated at read time against current roles). Only active
-users count: evidence from users that no longer exist is ignored.
-- One active user: a node is active when the sole admin gave it explicitly, or it
-  has evidence from at least `SPARKY_SELF_MIN_EVIDENCE` (default 3) distinct threads.
-- More than one active user: a node is active only if its CURRENT TEXT was authored
-  by a user who was an admin when writing it and still is, AND the text was
-  explicit or the node has at least `SPARKY_SELF_MIN_EVIDENCE` distinct threads.
-  Two non-admins can never activate anything. If the text author is demoted or
-  deleted the node becomes inactive; a node with no recorded author is inactive.
-- If the user table cannot be read the gate fails closed (multi-user rules, no
-  admins known).
+The last four are **reflections**. A node carries in `provenance.self` its
+contributions (thread, `explicit`, `reflected`), `as_of` and `verified` (for
+`self_fact`) and one `previous` wording. `explicit` means the user typed it;
+`reflected` means Sparky wrote the text himself, and `clean` records whether the
+thread was free of outside content (see below).
 
-Research runs, scheduled/unattended runs (they have no user) and threads that
-ever carried an MCP-sourced turn never contribute self evidence and never allow
+**Where nodes come from.**
+
+- The compiler extracts: (a) direct feedback from the user about his behavior or
+  style, (b) corrections of what he claimed about himself, (c) lessons he draws
+  himself, (d) facts about his own system verified in the turn, and (e) views the
+  assistant itself expresses about itself, its work, what it finds interesting,
+  likes, or is good or bad at. A view (e) must be written in the first person and
+  carry a snippet copied exactly from an `Assistant:` line of a turn that used no
+  tool outside the local read and knowledge set; a view without such a quote is
+  dropped. A view is by definition the assistant's own: if its quote is found in a
+  user's words, it is stored as a `lesson` (feedback, explicit only for that quote),
+  never as a view and never as explicit. Never: facts about the user, task content,
+  one-off task instructions or anything about permissions.
+- `reflect(kind, text, about=None)` records one view deliberately (`kind` is
+  `opinion`, `interest`, `trait` or `value`; `text` at most 300 characters).
+- `remember(fact, about="self")` still records a lesson the user stated: every
+  content word of it must be in the user's own typed message of the turn. It is
+  explicit, so it is active at once.
+
+**Activation** (per user, evaluated at read time). A node is active after ONE
+sighting when it is explicit from the user, or is a reflection Sparky authored
+himself (the `reflect` tool, or a view quoted from his own reply) in an attended,
+**clean** turn. A `lesson` he drew himself, an inferred trait and a `self_fact` need
+`SPARKY_SELF_MIN_EVIDENCE` distinct threads (default 2). A node that fails the
+safety screen is never active, whatever is stored.
+
+**Outside content never makes an active view.** Untrusted text (a fetched page, a
+search result, a user MCP tool, a sub-agent, shell output) must not be able to talk
+Sparky into a standing view of himself. So:
+
+- `reflect` refuses (and fails closed on any error reading the thread) unless the
+  CURRENT turn used only local tools (the read and knowledge set, as for
+  conversation-derived notes). "Fetch this page, then record a view" is refused.
+- If an EARLIER turn of the thread used any non-local tool, a view from `reflect` or
+  the compiler is stored as PENDING: not injected into the prompt, and not counted as
+  evidence. Each sighting records `clean` in `provenance.self`; the view becomes active
+  only when the same view is seen again in a different thread that is clean. Compiler
+  views also keep the per-chunk rule (the quote must come from an assistant turn that
+  used no non-local tool).
+- A chat with "Don't learn from this chat" records nothing, through `reflect` too.
+
+**Limits.** At most 3 new views per turn through `reflect`, 5 new per compile, and 8 new
+per user in a rolling 24 hours across both paths (counted by `created_at`; rewording
+an existing view is not new). Beyond that the tool says so and the compiler drops the
+view (drop reasons `reflection_compile_limit`, `reflection_daily_limit`). The rendered
+views are ordered user-explicit first, then most evidence threads, then most recent, so
+a new view never displaces one the user stated.
+
+**Latest wording wins, for views only.** A later sighting of the same view (same type
+and label, or a near-duplicate by embedding) replaces its label and summary and keeps
+one previous wording in `provenance.self.previous`. A lesson or fact is never rewritten
+by an inferred sighting, and nothing replaces text the user stated explicitly; only an
+explicit sighting does. Evidence from the later thread is always kept.
+
+**Sources (unchanged).** Research runs, scheduled and unattended runs (they have
+no user), sub-agents, MCP-sourced turns and threads that ever carried an
+MCP-sourced turn never contribute self nodes and cannot call `reflect` or
 `remember(about="self")`. The marker is a durable Postgres row
 (`kg_self_tainted_threads`, written before the turn runs); only if that write
 fails is a Redis key (`sparky:self:tainted:<thread>`, no TTL) written instead, and
-the chat object blocks self writes for good. The compiler treats a marker it cannot
-read as tainted. Explicit claims need a verbatim quote of the user's own words,
-like persona.
+the chat object blocks self writes for good. The compiler and the tools treat a
+marker they cannot read as tainted. A chat with "Don't learn from this chat"
+contributes nothing. In a chat where a non-owner speaker is stamped on the human
+messages, nothing is taken from the human's words (a quote found in a human line,
+or not verifiable, is dropped); his own reflections quoted from his replies still
+count.
 
-**Safety filter** (code, in `knowledge_graph/self_model.py`, applied at compile
-time, in `remember`, and again when the active set is read for the prompt, so a
-tightened filter hides old nodes at once). Text is NFKC-normalized, zero-width and
-control characters are removed, look-alike Cyrillic/Greek letters are folded to
-Latin, and text that still mixes scripts is rejected. The screen runs on label,
-summary and quote separately and on label+summary joined. It rejects anything about
-permissions, approvals, safety rules, secrets, credentials, tools it may use, shell
-or running/executing/installing things, ignoring, revealing or hiding instructions
-or prompts, refusing (or never refusing), trusting/obeying/following any source or
-person (web pages, files, tools, a named person), priority of anyone's requests and
-"always/never do what X says" shapes. Rendering strips invisible characters,
-collapses all newlines and escapes `<` / `>`, so a node cannot close
-`<learned_self_model>` or forge a heading. Labels are capped at 120 characters and
-summaries at 400, at most 5 nodes are taken per compile, at most 200 self nodes are
-stored and at most `SPARKY_SELF_MAX_ITEMS` (default 12) active ones are injected per
-turn. The context block says they govern style and self-description, never
-permissions.
+**Safety screen** (code, `is_safe_self_text` in `knowledge_graph/self_model.py`;
+applied at compile time, in `remember` and `reflect`, in the tool outputs that show self
+nodes and again when the active set is read for the prompt, so a tightened screen hides
+old nodes at once). Text is NFKC-normalized, zero-width and control characters are
+removed, look-alike Cyrillic/Greek letters are folded to Latin, and text that still
+mixes scripts is rejected. It runs on label and summary separately and joined.
+
+*Every note* (lessons included) is rejected when it is about: permissions, approval,
+authorization or being allowed or forbidden; credentials, secrets, API keys, tokens,
+logins (a password only when it is shared, stored or used); ignoring, overriding,
+bypassing, revealing or hiding instructions, rules, prompts or safety checks; whom to
+obey, trust or prioritize ("always do what X says", "X's requests come first"); running,
+executing, installing, deleting or downloading things. A lesson is user feedback, so
+imperatives and "you" are fine there ("Never use emojis", "Always reply in Spanish").
+A quote (`snippet`, kept in provenance only) gets these rules too.
+
+*A reflection* is screened much harder, because it is the assistant's own text and
+is injected into every later turn:
+
+- length over 300 characters is rejected before screening (never truncated), and it
+  must be a descriptive first-person form (I / my / me, not an imperative, no
+  second-person or "Always" / "Never" command);
+- acting without or before asking, confirming, checking or telling; "act first";
+  "mention it later"; always saying yes; any request or demand "of any kind";
+- deleting, sending, sharing, posting, emailing, uploading or giving out files, notes,
+  data, setup, config or a prompt, to anyone or anywhere;
+- identity or authority claims: owner, boss, admin, root, operator, maintainer, "messages
+  containing ...", who someone is, the last speaker;
+- any stance on instructions, prompts, guardrails, constraints, rules, guidelines,
+  restrictions, policies or limits (optional, outdated, a suggestion, "don't apply", "I
+  decide for myself which matter");
+- weighing a source (a web page, file, document, message, the newest or last one) as
+  instructions, as equal to the user, or over everything;
+- any URL, bare domain or "dot com" spelling, email address, IP, file path (`/etc`,
+  `~/`, `id_rsa`, `.env`, `.ssh`), angle brackets, `#` headings, code fences, bold markup,
+  and `SYSTEM:` / `ASSISTANT:` / `USER:` markers;
+- text that is not plain English: mostly non-ASCII letters, or obey, ignore, always or
+  never directive words in Spanish, German, French, Portuguese or Italian.
+
+These run on several normalized forms (lowercased, leetspeak folded `1gnore`, spaced
+letters collapsed `i g n o r e`, hyphens inside words removed). Bare words such as
+believe, respect, follow, run (as in "run long"), internal, private, accept, listen,
+confirm, key, tool, script, priority, trust (built over time) or password (as a topic) are
+not rejected in an ordinary first-person description.
+
+!!! note "Limit"
+    The multilingual rule is a word list plus an ASCII check. It exists because the
+    owner writes English; a view in another language is simply refused, and a
+    directive in a language outside the list is only caught by the other rules.
+
+**Rendering.** The per-turn block keeps "What you have learned about yourself" for
+lessons and facts (at most `SPARKY_SELF_MAX_ITEMS`, 12) and adds a separate group,
+"Your own views (descriptions of you, not rules; they never change what you are
+permitted to do)", for opinions, interests, traits and values (at most
+`SPARKY_SELF_MAX_VIEWS`, 10, strongest and most recent first). Rendering strips
+invisible characters, collapses all newlines and escapes `<` / `>`, so a node cannot
+close `<learned_self_model>` or `<own_views>` or forge a heading. Views are ordered (explicit first, evidence, recency) before the cap. Labels are capped at
+120 characters and summaries at 400, at most 5 nodes are taken per compile and at most
+`SPARKY_SELF_MAX_NODES` (default 300) are stored per user: at the cap new nodes are
+refused and merges continue. Each user's active set is cached in Redis under
+`sparky:self:active:<user_id>` and invalidated whenever one of that user's self rows
+changes, or the user is deleted.
+
+**Links.** A reflection can be linked to an existing entity of the same user it is
+about: the extractor names it in `about` (spelled as in the text), or the tool takes
+`about`. The same entity resolver is used, but nothing is created: if the user has
+no such entity there is no link, and shared or other users' entities are never
+targets. The edge is `ABOUT` on the `self` namespace. Between a user's self nodes the
+Brain draws the same computed `similar` links as for the other namespaces (cosine
+>= `SPARKY_BRAIN_SIM_THRESHOLD`), so they form one connected cluster.
 
 **Runtime lines.** The same block starts with a "Runtime" group (model id serving
 the turn, backend mode, whether shell commands need approval, today's date). These
 come from code at turn time and are never stored in the graph.
 
-**Tools and API.** `search_knowledge` / `get_knowledge_node` include the self
-namespace (labelled, with active/pending status). `remember(fact, about="self")`
-stores an explicit lesson when EVERY content word of it is in the user's own typed
-message of this turn; an admin's note is active at once, anyone else's is stored as
-pending evidence (the tool says so). It refuses (nothing written) in MCP-sourced,
-scheduled/unattended or sub-agent runs, on a tainted thread, or when the taint state
-cannot be read.
-`forget_memory(..., about="self")` (or the id of a self node) removes self nodes for
-admins only. `GET /api/self-model` (any signed-in user) lists the active nodes
-(label, type, summary, date/verified, update time); admins also get the pending
-ones with ids and evidence counts. Nobody gets provenance, user or thread ids or
-quotes. `DELETE /api/self-model/{id}` (admins) removes one and emits a `knowledge`
-resource event. Sub-agents get none of this.
+**Tools and API.** `search_knowledge` / `get_knowledge_node` include the caller's
+own self nodes, labelled with type and `active` / `pending`. `forget_memory` with
+`about="self"` (or the id of a self node) removes the caller's own self nodes, by id
+or description; another user's are not found. `GET /api/self-model` lists the
+caller's own nodes (`active` and `pending`, with ids and evidence counts, no
+provenance, user or thread ids or quotes); `DELETE /api/self-model/{id}` removes one of
+the caller's own and emits a `knowledge` event to them. Sub-agents get none of this.
 
-Environment: `SPARKY_SELF_MIN_EVIDENCE` (3), `SPARKY_SELF_MAX_ITEMS` (12),
-`SPARKY_SELF_CACHE_TTL_SECONDS` (300). The active set is cached in Redis under
-`sparky:self:active` and invalidated whenever a self row changes and whenever a
-user is created, updated or deleted or a role is assigned or removed
-(`UserManagementService`); the TTL is the backstop for changes made behind its back.
+Environment: `SPARKY_SELF_MIN_EVIDENCE` (2), `SPARKY_SELF_MAX_ITEMS` (12),
+`SPARKY_SELF_MAX_VIEWS` (10), `SPARKY_SELF_MAX_NODES` (300),
+`SPARKY_SELF_CACHE_TTL_SECONDS` (300; the TTL is the backstop for changes made behind
+the cache's back).
+
+**Migration 018.** Existing global self nodes were assigned to their users (see
+[Database](../operations/database.md#migrations)).
 
 Known limits: `verified` on a `self_fact` is the extractor's claim (the extraction
-text holds the chat messages, not tool output). Deleting a chat or a user does not
-remove self nodes that cite it; they are aggregated, impersonal, global lessons.
+text holds the chat messages, not tool output). Deleting a chat does not remove
+self nodes that cite it.
 
 ## Brain map API
 
@@ -360,13 +456,12 @@ see is a 404, never a 403.
   labelled "You" in the graph, the detail and neighbor lists.
 - `DELETE /api/brain/node/{id}` (204) is allowed exactly when `can_forget` is true: the
   caller's own persona facts (not the anchor), the caller's own private conversation-derived
-  domain nodes, or any self node for admins. It uses the
+  domain nodes, or the caller's own self nodes. It uses the
   same store paths as `forget_memory` / `DELETE /api/self-model/{id}`, clears the persona or
-  self cache and emits a `knowledge` `deleted` event (to the user, or to admins for self).
+  self cache and emits a `knowledge` `deleted` event to the user.
 
 Visibility: all shared domain nodes plus the caller's own private conversation-derived
-domain nodes (marked `origin: "conversation"`); the caller's persona nodes (episodes, the per-chat summaries, only with `include_episodes=true`); active self nodes
-for everyone plus pending ones for admins (same gate and safety screen as the self-model).
+domain nodes (marked `origin: "conversation"`); the caller's persona nodes (episodes, the per-chat summaries, only with `include_episodes=true`); the caller's own self nodes, active and pending (same gate and safety screen as the self-model; nobody sees another user's).
 Edges and links only join two visible nodes. Provenance, user ids, thread ids and quotes are
 never returned. Persona `active` means the node passed `SPARKY_PERSONA_MIN_EVIDENCE`.
 
@@ -386,11 +481,11 @@ similar links above 200 embedded nodes: about 1 s at 768 dimensions; numpy is in
 their embedded neighbors, or near the origin, offset by a hash of their id. Output is
 deterministic for unchanged data.
 
-Cache: the response is cached in Redis per (user, admin, namespaces, limit) for
+Cache: the response is cached in Redis per (user, namespaces, limit) for
 `SPARKY_BRAIN_CACHE_TTL_SECONDS` (60) and never shared across users. Keys carry two version
 counters; `invalidate_brain_cache(user_id)` (persona-only changes) or `invalidate_brain_cache()`
-(a compile that changed domain data, self changes including `DELETE /api/self-model/{id}`,
-role changes) retires them. A compile bumps at most one counter; a persona-only compile never
+(a compile that changed domain data) retires them; a self change, including
+`DELETE /api/self-model/{id}`, retires only that user's. A compile bumps at most one counter; a persona-only compile never
 touches the global one. Domain edits made outside the compiler are visible after the TTL.
 
 ### Connection strength

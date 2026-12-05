@@ -27,7 +27,8 @@ Rules that decide what `remember` accepts:
 - Never passwords, keys, or financial or government ids.
 - Where it is saved depends on what it is about. A fact about you is an **About you** item. A fact about a project or other thing ("Sparky uses Postgres advisory locks for the job queue") is a private note in **Knowledge**, linked to that project. It is never filed as a fact about you.
 - A fact about someone else, for example "my sister Ana prefers tea", is saved as a private note about Ana, marked "not you". It is never treated as a fact about you. Sparky does this by passing the person's name.
-- If you say how Sparky itself should behave from now on, such as "stop ending every reply with a question", it can save a lesson in its self-model. That applies to every user, so it takes effect at once only when an admin says it. When anyone else says it, it is stored as evidence and takes effect only after several chats back it. It can never change permissions or safety rules.
+- If you say how Sparky itself should behave from now on, such as "stop ending every reply with a question", it can save a lesson in its self-model. The self-model is your own: it applies in your chats only, and takes effect at once because you said it. It can never change permissions or safety rules.
+- Sparky may also form views of its own about itself and its work (what it finds interesting, what it is good or bad at, what it values) and record them with the `reflect` tool. They are its descriptions of itself, written in the first person, never rules, and they never change what it may do. They appear in **About Sparky** in the Brain, and you can delete any of them there or by asking Sparky to forget it.
 
 ## Things and duplicates
 

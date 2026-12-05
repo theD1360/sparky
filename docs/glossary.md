@@ -24,7 +24,7 @@ Each term has one meaning and one name.
 | **Persona** | What Sparky has learned about one user: preferences, facts, goals. Private to that user. Called **About you** in the Brain. |
 | **Research mode** | A turn started with `/research <question>`. See [Research mode](user-guide/research.md). |
 | **Scheduled task** | A prompt that Sparky runs for you later or on a repeat, without you present. See [Scheduled tasks](user-guide/scheduled-tasks.md). |
-| **Self-model** | What Sparky has learned about itself, such as lessons about reply style. Global, not per user. Called **About Sparky** in the Brain. |
+| **Self-model** | What Sparky has learned about itself with one user: lessons about reply style, facts about its own system, and its own views (opinions, interests, traits, values). Kept per user. Called **About Sparky** in the Brain. |
 | **Slash command** | A message that starts with `/` and names a prompt, such as `/research`. |
 | **Sub-agent** | A helper agent the main agent can start for one job, such as the `researcher`. |
 | **Turn** | One message from you and everything Sparky does to answer it. |

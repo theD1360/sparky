@@ -14,13 +14,13 @@ Each dot is one item Sparky knows. Each line is a link between two items. The ma
 |--------------------|---------------|-------------|
 | **Knowledge** | Facts and concepts with a source link, from research and from conversations. Also your private notes about your own projects. | Items with a source: every user of the server. Private notes: only you. |
 | **About you** | Preferences, facts, goals and traits Sparky learned about you, and notes about other people you mentioned. | Only you. |
-| **About Sparky** | Lessons Sparky learned about its own behavior, such as reply style. | Every user sees the active ones. Admins also see ones that are still pending. |
+| **About Sparky** | What Sparky has learned about itself **with you**: lessons about its behavior (reply style), facts about its own system, and its own views: opinions, interests, traits and values. | Only you. Another user, an admin included, has their own and never sees yours. |
 
-The color shade shows the type of the item (a concept, a fact, a preference, a goal, and so on). The legend at the bottom left lists them. A bigger dot means a stronger item: one that was seen more often, has more links and was seen recently. A **hollow** dot is waiting for confirmation: Sparky inferred it but has not seen it often enough yet (see [Teaching and forgetting](teaching-and-forgetting.md#how-sparky-decides-something-is-true-about-you)).
+The color shade shows the type of the item (a concept, a fact, a preference, a goal, and so on). In **About Sparky** the types are **Lesson**, **Self fact**, **Self trait**, **Value**, **Opinion** and **Interest**: the last four are Sparky's own views of itself, in its own first-person words ("I find the Brain map fascinating"). The legend at the bottom left lists them. A bigger dot means a stronger item: one that was seen more often, has more links and was seen recently. A **hollow** dot is waiting for confirmation: Sparky inferred it but has not seen it often enough yet (see [Teaching and forgetting](teaching-and-forgetting.md#how-sparky-decides-something-is-true-about-you)).
 
 Some items are diamonds. A diamond is a **thing**: a person, project, organization, product, system, place or file that your notes are about, such as "Priya Raman" or "Sparky". Sparky links each note to the thing it is about, so you can see everything it knows about one person or project in one place (see [Things your notes are about](#things-your-notes-are-about)).
 
-Lines are of two kinds. A solid line is a relation Sparky recorded, such as "supports" or "depends on". A faint line joins items with similar meaning. Switch faint lines off with **Similar links**.
+Lines are of two kinds. A solid line is a relation Sparky recorded, such as "supports" or "depends on". A faint line joins items with similar meaning; it is what ties Sparky's views of itself together into one cluster. A view that is about a thing you share with Sparky, such as a project, also has a solid **about** line to that thing. Switch faint lines off with **Similar links**.
 
 Private notes appear in the Knowledge group. They are the items there with no **Sources** list in the details panel, because they came from a conversation rather than a web page. The API marks them `origin: "conversation"`, but the page does not show that label.
 
@@ -95,7 +95,7 @@ Changes made by other people to shared knowledge reach your map too. The signal 
 - your own facts, preferences, goals and traits in **About you**, and notes about other people (not the "You" anchor),
 - your private notes in **Knowledge**,
 - your private things (the diamonds). The notes about them stay,
-- as an admin, any item in **About Sparky**.
+- your own items in **About Sparky**: a lesson, or one of Sparky's views about itself. Sparky may write it again in other words later, so a view you delete can come back if Sparky forms it again.
 
 You cannot delete shared items with a source link, and you cannot delete another user's items. The button does not appear for them. Asking Sparky in chat to forget something does the same, see [Teaching and forgetting](teaching-and-forgetting.md).
 

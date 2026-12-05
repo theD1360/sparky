@@ -61,10 +61,13 @@ from knowledge_graph.schema import (
     subject_provenance,
 )
 from knowledge_graph.self_model import (
-    MAX_SELF_NODES_TOTAL,
-    SELF_CACHE_KEY,
+    MAX_REFLECTION_CHARS,
     SELF_TAINT_KEY_PREFIX,
+    is_reflection_type,
+    is_safe_self_quote,
     is_safe_self_text,
+    self_cache_key,
+    self_max_nodes,
     self_sighting,
 )
 from knowledge_graph.store import KGStore, persona_min_evidence
@@ -84,6 +87,10 @@ COMPILE_BUDGET_KEY_PREFIX = "sparky:compile:budget:"
 COMPILE_TURNS_KEY_PREFIX = "sparky:compile:turns:"
 PERSONA_CACHE_KEY_PREFIX = "sparky:persona:active:"
 MAX_PROPOSALS = 2
+# New reflections (views) one compile, and one user in a rolling 24 hours (both the
+# ``reflect`` tool and the compiler count), may create.
+MAX_NEW_REFLECTIONS_PER_COMPILE = 5
+MAX_NEW_REFLECTIONS_PER_DAY = 8
 # At most this many "same claim?" model calls per compile.
 MAX_CLAIM_JUDGE_CALLS = 12
 _MERGE_TYPES = list(_kg_types.mergeable_node_types())
@@ -276,15 +283,29 @@ PERSONA namespace (facts about the user, and private notes about other people):
 - Give each node a self-contained label and summary (e.g. label "Dog's name",
   summary "The user's dog is named Biscuit.").
 
-SELF namespace (what the conversation shows about the ASSISTANT itself; shared by
-every user, so general and impersonal):
+SELF namespace (what the conversation shows about the ASSISTANT itself; kept for
+THIS user only):
 - Node types: {_kg_types.format_node_types('self', conjunction='and', descriptions=True)}.
 - Capture ONLY: (a) direct feedback from the user about the assistant's
   behaviour or style ("you're too wordy", "don't end every reply with a
   question"); (b) the user correcting something the assistant claimed about
   itself; (c) a lesson the assistant itself explicitly draws about its own
   behaviour; (d) a fact about its own system that it verified in this
-  conversation (verified=true; otherwise verified=false).
+  conversation (verified=true; otherwise verified=false); (e) VIEWS THE
+  ASSISTANT ITSELF EXPRESSES about itself, its work, what it finds
+  interesting, what it likes, or what it is good or bad at, as 'opinion',
+  'interest', 'self_trait' or 'value'.
+- Types (a)-(d) are 'lesson' / 'self_fact' (or a 'self_trait' for a stable
+  characteristic the user describes). Write a lesson as a general rule that does
+  not start with "Always", "Never" or "You".
+- For (e) write label and summary in the FIRST PERSON, as a description, not a
+  rule ("I find the Brain map fascinating", "I tend to run long when I explain
+  architecture", "I value honesty over sounding confident"); 'snippet' MUST be
+  a short quote copied EXACTLY from an "Assistant:" line where the assistant
+  said it. Only record a view the assistant actually stated about itself; never
+  infer one for it. Set 'about' (at most 3, {{name, kind}}) to a NAMED thing the
+  view concerns, spelled exactly as in the text (a project, product, system,
+  file); leave it empty otherwise.
 - Always give 'snippet': a short quote copied EXACTLY from the conversation. Set
   explicit=true only for the user's own typed words on a "User:" line.
 - NEVER put in the self namespace: facts about the user (those are persona), task
@@ -301,7 +322,7 @@ input starts with "Previous summary of this conversation", rewrite that summary 
 it also covers the new messages, keeping what is still relevant. Leave it out when
 nothing in the conversation is worth recalling later.
 
-ENTITIES (domain and persona nodes): set 'about' to the NAMED THINGS the note
+ENTITIES (domain, persona and self-view nodes): set 'about' to the NAMED THINGS the note
 is about, at most 3, each with a name and a kind (person, project, organisation,
 product, system, place, file or other). Named people ("Priya Raman"), projects
 ("Sparky"), products and technologies ("Postgres"), organisations ("Acme"),
@@ -323,7 +344,9 @@ the owner's behalf); each such line is labelled "<name> (not the account owner):
 instead of "User:". Any line still labelled "User:" is the owner. Everything those
 other people say about themselves, or say they prefer, do or are, is NOT a fact,
 preference or trait of the account owner: never record it as a persona item about the
-owner. A note about such a person (with subject_name set to them) is allowed.
+owner, and never take self items from what they say. A note about such a person
+(with subject_name set to them) is allowed; views the assistant itself states on
+"Assistant:" lines still count.
 Conversation-derived domain notes about projects and systems still apply; quote them
 EXACTLY from a labelled human line or an "Assistant:" line. The EPISODE summary must
 describe what those people asked, did and decided and name them by name, never "the
@@ -527,6 +550,7 @@ CONVERSATION_SAFE_TOOLS = frozenset(
     {
         "ls", "read_file", "grep", "glob",
         "search_knowledge", "get_knowledge_node", "remember", "forget_memory",
+        "reflect",
     }
 )
 
@@ -615,6 +639,33 @@ def _assistant_turn_is_local(messages: Sequence[Any], index: int) -> bool:
         elif role != "system" and not _is_skipped_message(m):
             return False
     return True
+
+
+def _messages_all_local(messages: Sequence[Any]) -> bool:
+    """True when NO tool outside ``CONVERSATION_SAFE_TOOLS`` was used anywhere in
+    ``messages`` (web fetch or search, a user MCP tool, a sub-agent, the shell...) and
+    no tool result shows a finding. Fails closed: a tool call or result whose name
+    cannot be read counts as not local."""
+    from knowledge_graph.findings import output_shows_finding
+
+    try:
+        for m in messages:
+            role = _message_role(m)
+            if role == "ai":
+                names = _tool_call_names(m)
+                if names is None or any(n not in CONVERSATION_SAFE_TOOLS for n in names):
+                    return False
+            elif role in ("tool", "function"):
+                name = getattr(m, "name", None)
+                if name is None and isinstance(m, dict):
+                    name = m.get("name")
+                if not isinstance(name, str) or name not in CONVERSATION_SAFE_TOOLS:
+                    return False
+                if output_shows_finding(_message_text(m)):
+                    return False
+        return True
+    except Exception:
+        return False
 
 
 def message_speaker(message: Any) -> Optional[str]:
@@ -884,9 +935,10 @@ class GraphCompiler:
         self, thread_id: str, checkpoint_id: str
     ) -> List[Any]:
         reader = await self._get_reader()
-        snapshot = await reader.aget_state(
-            {"configurable": {"thread_id": thread_id, "checkpoint_id": checkpoint_id}}
-        )
+        configurable = {"thread_id": thread_id}
+        if checkpoint_id:
+            configurable["checkpoint_id"] = checkpoint_id
+        snapshot = await reader.aget_state({"configurable": configurable})
         # A missing checkpoint comes back as an empty snapshot with no
         # created_at; an existing one always carries it.
         if getattr(snapshot, "created_at", None) is None:
@@ -1284,12 +1336,14 @@ class GraphCompiler:
         self, redis: Any, user_id: Optional[str], result: Dict[str, Any]
     ) -> None:
         """After a successful compile: retire the caches the change touched and
-        send ONE ``knowledge`` event (scope ``all`` when shared domain or active
-        self knowledge changed, else just the owner's tabs)."""
-        shared = bool(result.get("domain_changed") or result.get("self_changed"))
-        mine = bool(result.get("persona_changed") or result.get("episode")) and bool(
-            user_id
-        )
+        send ONE ``knowledge`` event (scope ``all`` when shared domain knowledge
+        changed, else just the owner's tabs: self knowledge is the owner's)."""
+        shared = bool(result.get("domain_changed"))
+        mine = bool(
+            result.get("persona_changed")
+            or result.get("episode")
+            or result.get("self_changed")
+        ) and bool(user_id)
         if result.get("persona_changed") and user_id:
             try:
                 await asyncio.to_thread(
@@ -1297,15 +1351,15 @@ class GraphCompiler:
                 )
             except Exception:
                 logger.warning("Failed to invalidate persona cache", exc_info=True)
-        # Brain map cache: one bump per compile. A domain or self change affects
-        # every user's map (global version); a persona/episode-only change retires
+        # Brain map cache: one bump per compile. A domain change affects every
+        # user's map (global version); a persona, episode or self change retires
         # just that user's graphs.
         if result.get("domain_changed"):
             await asyncio.to_thread(invalidate_brain_cache)
         elif mine and not result.get("self_changed"):
             await asyncio.to_thread(invalidate_brain_cache, user_id)
-        if result.get("self_changed"):
-            await self.self_changed(emit=False)
+        if result.get("self_changed") and user_id:
+            await self.self_changed(user_id, emit=False)
         if shared:
             await emit_resource_event("knowledge", "updated", scope="all")
         elif mine:
@@ -1640,8 +1694,12 @@ class GraphCompiler:
                 )
             persona_nodes = kept
         self_nodes = await self._eligible_self_nodes(
-            delta.self_nodes, mode, user_id, thread_id, user_text, redis, stats
+            delta.self_nodes, mode, user_id, thread_id, user_text, redis, stats,
+            assistant_text=assistant_text, speakers=speakers,
         )
+        # A thread that carried non-local tool output (web, MCP, sub-agent, shell)
+        # at any point never activates a view by itself.
+        self_clean = _messages_all_local(all_messages) if self_nodes else True
         # Third-party notes get NO anchor edge, and any edge the extractor drew
         # to or from one is dropped: without an edge they never count toward the
         # owner's evidence gate, active persona or prompt.
@@ -1682,7 +1740,7 @@ class GraphCompiler:
         # The named things each note is about (verified against the text).
         mentions = self._collect_mentions(
             shared_domain, private_domain, persona_nodes, third_party, text,
-            user_text, assistant_text, stats, user_id,
+            user_text, assistant_text, stats, user_id, self_nodes=self_nodes,
         )
         if mentions and not owner_names_loaded:
             owner_names = await self._owner_names(user_id)
@@ -1725,13 +1783,6 @@ class GraphCompiler:
         persona_vecs = vectors[len(domain_nodes) : len(domain_nodes) + len(persona_nodes)]
         self_vecs = vectors[len(domain_nodes) + len(persona_nodes) : len(candidates)]
         episode_vec = vectors[len(candidates)] if episode is not None else None
-        self_is_admin = False
-        if self_nodes:
-            try:
-                self_is_admin = await self.store.user_is_admin(user_id)
-            except Exception:
-                logger.warning("Could not resolve the admin role", exc_info=True)
-
         # Same-claim judgement (one model call per candidate set) happens BEFORE
         # the transaction: never hold the scope locks over a model call.
         merge_into, skip_keys = await self._plan_claims(
@@ -1759,7 +1810,7 @@ class GraphCompiler:
                     "domain", user_id, private=True, session=session
                 )
             if self_nodes:
-                await self.store.lock_scope("self", session=session)
+                await self.store.lock_scope("self", user_id, session=session)
             if persona_nodes or episode is not None:
                 await self.store.lock_scope("persona", user_id, session=session)
 
@@ -1817,10 +1868,16 @@ class GraphCompiler:
                 else:
                     stats["nodes_merged"] += 1
             for node, vec in zip(self_nodes, self_vecs):
-                await self._upsert_self_node(
-                    node, vec, user_id, thread_id, checkpoint_id, self_is_admin,
-                    session, stats,
+                self_id = await self._upsert_self_node(
+                    node, vec, user_id, thread_id, checkpoint_id, session, stats,
+                    clean=self_clean,
                 )
+                if self_id is not None:
+                    await self._link_self_entities(
+                        session, resolver, self_id, mentions.get(("s", node.key)),
+                        mention_vec, user_id, thread_id, checkpoint_id, node.snippet,
+                        stats,
+                    )
             # Explicit candidates go last: when an inferred and an explicit one
             # merge into the same node, the explicit statement has the final say.
             order = sorted(range(len(persona_nodes)), key=lambda i: persona_nodes[i].explicit)
@@ -1962,8 +2019,9 @@ class GraphCompiler:
         stats: Dict[str, Any],
         user_id: Optional[str],
         loose_text: str = "",
+        self_nodes: Sequence[NodeCandidate] = (),
     ) -> Dict[Tuple[str, str], Tuple[List[AboutMention], bool]]:
-        """``{("d"|"p", node key): (mentions, private)}``: the named things each
+        """``{("d"|"p"|"s", node key): (mentions, private)}``: the named things each
         kept note is about. A mention is kept only when its name occurs verbatim
         in the verified text (the same rule as a quoted snippet): the chat's own
         words for private notes, the conversation text handed to the extractor for
@@ -2025,6 +2083,12 @@ class GraphCompiler:
             ms = verified(cands, chat_text)
             if ms:
                 out[("p", node.key)] = (ms, True)
+        for node in self_nodes:
+            if not is_reflection_type(node.node_type):
+                continue
+            ms = verified(list(node.about), chat_text)
+            if ms:
+                out[("s", node.key)] = (ms, True)
         return out
 
     async def _judge_claims(
@@ -2340,10 +2404,22 @@ class GraphCompiler:
         user_text: str,
         redis: Any,
         stats: Dict[str, Any],
+        *,
+        assistant_text: str = "",
+        speakers: Sequence[str] = (),
     ) -> List[NodeCandidate]:
         """Self evidence only comes from an attended chat turn of a real user:
         never research, unattended/scheduled runs (no user) or MCP-sourced
-        threads. Explicit claims need a quote from the user's own words."""
+        threads (an unreadable taint state counts as tainted).
+
+        Where the words come from decides the rest. A node quoted from the user's
+        own typed words keeps ``explicit`` only for such a quote. A REFLECTION
+        (opinion / interest / self_trait / value) whose snippet occurs verbatim in
+        an assistant line of a turn that used no tool outside the local read /
+        knowledge set is the assistant's own view (``node.speaker`` becomes
+        ``"assistant"``); a reflection with no verifiable quote is dropped. In a
+        chat where someone other than the owner is talking, nothing is taken from
+        the human lines at all (only the assistant's own reflections stay)."""
         if not nodes:
             return []
         if mode == "research" or not user_id:
@@ -2356,13 +2432,34 @@ class GraphCompiler:
                 thread_id,
             )
             return []
+        drops: Dict[str, int] = stats.setdefault("drops", {})
         out: List[NodeCandidate] = []
         for node in nodes:
-            if not is_safe_self_text(node.label, node.summary, node.snippet):
+            reflection = is_reflection_type(node.node_type)
+            if not is_safe_self_text(
+                node.label, node.summary, reflection=reflection
+            ) or not is_safe_self_quote(node.snippet):
                 stats["self_dropped"] += 1
                 continue
-            if node.explicit and not snippet_in_user_text(node.snippet, user_text):
-                node.explicit = False
+            in_user = bool(snippet_in_user_text(node.snippet, user_text))
+            in_assistant = bool(snippet_in_text(node.snippet, assistant_text))
+            if speakers and (in_user or not in_assistant):
+                # Human words of a non-owner never become self knowledge, and an
+                # unverifiable quote might be exactly that.
+                stats["self_dropped"] += 1
+                drops[DROP_SPEAKER_NOT_OWNER] = drops.get(DROP_SPEAKER_NOT_OWNER, 0) + 1
+                continue
+            if reflection and not (in_user or in_assistant):
+                stats["self_dropped"] += 1
+                drops[DROP_NO_CITATION] = drops.get(DROP_NO_CITATION, 0) + 1
+                continue
+            if reflection and in_user:
+                # What a USER says about the assistant is feedback: a lesson (and
+                # explicit only for that quote), never a view of the assistant's own.
+                node.node_type = "lesson"
+                reflection = False
+            node.speaker = "assistant" if (reflection and in_assistant) else "user"
+            node.explicit = bool(node.explicit) and in_user and not reflection
             out.append(node)
         return out
 
@@ -2373,32 +2470,66 @@ class GraphCompiler:
         user_id: str,
         thread_id: Optional[str],
         checkpoint_id: Optional[str],
-        is_admin: bool,
         session: Any,
         stats: Dict[str, Any],
         *,
         source: Optional[str] = None,
+        reflected: Optional[bool] = None,
+        clean: bool = True,
     ) -> Optional[Any]:
-        """Write one self sighting inside the caller's transaction (the self
-        scope lock is held). Returns the node id, or None when the global cap
-        stops a NEW node."""
-        if await self.store.count_self_nodes(session=session) >= MAX_SELF_NODES_TOTAL:
+        """Write one self sighting for ``user_id`` inside the caller's transaction
+        (that user's self scope lock is held). Returns the node id, or None when
+        the per-user cap stops a NEW node. ``reflected`` (default: the extractor's
+        verdict, ``node.speaker == "assistant"``) marks text the assistant authored
+        himself."""
+        if await self.store.count_self_nodes(user_id, session=session) >= self_max_nodes():
             if not await self.store.find_similar(
-                "self", vec, node_types=[node.node_type], session=session
+                "self", vec, user_id=user_id, node_types=[node.node_type],
+                session=session,
             ):
                 stats["self_dropped"] += 1
                 return None
+        if reflected is None:
+            reflected = bool(
+                is_reflection_type(node.node_type) and node.speaker == "assistant"
+            )
+        if is_reflection_type(node.node_type):
+            # Limits on NEW views (a merge into an existing one is not new): per
+            # compile and per user per rolling 24 hours, across the tool and the
+            # compiler. Anything beyond is dropped with a reason.
+            exists = bool(
+                await self.store._find_self_label(
+                    user_id, node.node_type, node.label, session=session
+                )
+                or await self.store.find_similar(
+                    "self", vec, user_id=user_id, node_types=[node.node_type],
+                    session=session,
+                )
+            )
+            if not exists:
+                drops = stats.setdefault("drops", {})
+                if stats.get("self_new", 0) >= MAX_NEW_REFLECTIONS_PER_COMPILE:
+                    stats["self_dropped"] += 1
+                    drops["reflection_compile_limit"] = drops.get("reflection_compile_limit", 0) + 1
+                    return None
+                if (
+                    await self.store.count_recent_reflections(user_id, 24, session=session)
+                    >= MAX_NEW_REFLECTIONS_PER_DAY
+                ):
+                    stats["self_dropped"] += 1
+                    drops["reflection_daily_limit"] = drops.get("reflection_daily_limit", 0) + 1
+                    return None
         prov = _node_provenance(thread_id, checkpoint_id, node)
         prov["source_urls"] = []
         if source:
             prov["source"] = source
         prov["self"] = self_sighting(
-            user_id,
             thread_id,
             explicit=node.explicit,
+            reflected=reflected,
             as_of=datetime.now(timezone.utc).date().isoformat(),
             verified=node.verified,
-            is_admin=is_admin,
+            clean=clean,
         )
         node_id, created = await self.store.upsert_node(
             "self",
@@ -2407,14 +2538,55 @@ class GraphCompiler:
             node.summary,
             vec,
             prov,
-            # Text ownership: only a sighting from an admin may replace the text
-            # of an existing node; the store never appends for the self namespace.
-            replace_summary=bool(is_admin),
+            user_id=user_id,
             session=session,
         )
         stats["nodes_created" if created else "nodes_merged"] += 1
+        if created and is_reflection_type(node.node_type):
+            stats["self_new"] = stats.get("self_new", 0) + 1
         stats["self_changed"] = True
         return node_id
+
+    async def _link_self_entities(
+        self,
+        session: Any,
+        resolver: EntityResolver,
+        note_id: Any,
+        entry: Optional[Tuple[List[AboutMention], bool]],
+        mention_vec: Dict[str, List[float]],
+        user_id: str,
+        thread_id: Optional[str],
+        checkpoint_id: Optional[str],
+        snippet: str,
+        stats: Dict[str, Any],
+    ) -> int:
+        """Link a reflection to EXISTING entities of the same user it names with
+        ``ABOUT`` edges on the self namespace. Never creates an entity (shared or
+        private) and never links to another user's. Returns how many were linked."""
+        if not entry:
+            return 0
+        linked = 0
+        for m in entry[0]:
+            try:
+                rows = await resolver.match(
+                    session, m,
+                    mention_vec.get(entity_embedding_text(m.name, m.kind)),
+                    user_id=user_id, private=True,
+                )
+            except Exception:
+                logger.warning("self entity match failed", exc_info=True)
+                continue
+            if not rows:
+                continue
+            res = await self.store.link_self_about(
+                user_id, note_id, rows[0]["id"],
+                {"thread_id": thread_id, "checkpoint_id": checkpoint_id, "snippet": snippet},
+                session=session,
+            )
+            if res.get("created"):
+                stats["entities_linked"] += 1
+                linked += 1
+        return linked
 
     async def remember_self(
         self,
@@ -2423,14 +2595,12 @@ class GraphCompiler:
         *,
         thread_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Store an explicit self lesson (``remember(about="self")``).
+        """Store an explicit self lesson (``remember(about="self")``) for ``user_id``.
 
-        Same validation as extracted items (sanitising, caps, safety filter).
-        The caller has already checked that the user's own text supports it.
-        Whether it is ACTIVE is decided by the gate: only a note whose text an
-        admin authored is, a non-admin's is stored as pending evidence
-        (``active`` False). Refuses (CompileError, nothing written) for a tainted
-        thread or when the taint state cannot be read.
+        Same validation as extracted items (sanitising, caps, safety screen). The
+        caller has already checked that the user's own text supports it, so it is
+        explicit and active at once. Refuses (CompileError, nothing written) for a
+        tainted thread or when the taint state cannot be read.
         Raises ``CompileError`` when nothing valid is left.
         """
         if not user_id:
@@ -2467,18 +2637,17 @@ class GraphCompiler:
             )
         node = delta.self_nodes[0]
         (vec,) = await self._embed([_node_text(node)])
-        is_admin = await self.store.user_is_admin(user_id)
         stats = _stats()
         async with self.store.session() as session:
-            await self.store.lock_scope("self", session=session)
+            await self.store.lock_scope("self", user_id, session=session)
             node_id = await self._upsert_self_node(
-                node, vec, user_id, thread_id, None, is_admin, session, stats,
-                source="remember",
+                node, vec, user_id, thread_id, None, session, stats,
+                source="remember", reflected=False,
             )
         if node_id is None:
-            raise CompileError("the self-model is full")
-        await self.self_changed()
-        rows = [r for r in await self.store.list_self() if r["id"] == node_id]
+            raise CompileError("my self-model is full")
+        await self.self_changed(user_id)
+        rows = [r for r in await self.store.list_self(user_id) if r["id"] == node_id]
         active = bool(rows and rows[0]["active"])
         return {
             "id": node_id,
@@ -2486,19 +2655,145 @@ class GraphCompiler:
             "summary": node.summary,
             "node_type": node.node_type,
             "active": active,
-            "is_admin": is_admin,
         }
 
-    async def self_changed(self, *, emit: bool = True) -> None:
-        """Invalidate the cached self-model and tell every tab (active self
-        knowledge is on everybody's map). Never raises."""
+    async def reflect_self(
+        self,
+        user_id: str,
+        kind: str,
+        text: str,
+        *,
+        about: Optional[str] = None,
+        thread_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Record one view the assistant formed itself (the ``reflect`` tool) for
+        ``user_id``: an opinion, interest, trait or value in the first person.
+
+        Same source rules as extraction (refuses for a tainted or unknown thread
+        or when the taint state cannot be read), the safety screen with the
+        first-person requirement, the per-user cap, the same scope lock. The node
+        is the assistant's own words (``reflected``), so it is active after this
+        one sighting. ``about`` names a thing the view concerns: it is linked to
+        that user's EXISTING entity of that name, never to a new one. Raises
+        ``CompileError`` when nothing valid is left.
+        """
+        if not user_id:
+            raise CompileError("reflect requires a user")
+        if not thread_id:
+            raise CompileError("I cannot tell which chat this is, so I record no view from it")
+        kind = (kind or "").strip().lower()
+        node_type = {
+            "opinion": "opinion", "interest": "interest", "trait": "self_trait",
+            "self_trait": "self_trait", "value": "value",
+        }.get(kind)
+        if node_type is None:
+            raise CompileError("kind must be opinion, interest, trait or value")
+        if await self._self_thread_tainted(self._get_redis(), thread_id):
+            raise CompileError(
+                "this chat is MCP-sourced or its state cannot be verified, so I "
+                "record no view from it"
+            )
         try:
-            await asyncio.to_thread(self._get_redis().delete, SELF_CACHE_KEY)
+            if not await self._learning_enabled(thread_id):
+                raise CompileError("learning is off for this chat, so I record no view from it")
+        except CompileError:
+            raise
+        except Exception as e:
+            raise CompileError("I cannot tell whether learning is on for this chat") from e
+        # Untrusted content must not become a view: this turn may have used only
+        # local read and knowledge tools, and the thread's history decides whether
+        # the sighting counts as clean evidence.
+        try:
+            messages = list(await self._state_loader(thread_id, None))
+            last_ai = max(
+                (i for i, m in enumerate(messages) if _message_role(m) == "ai"), default=None
+            )
+            turn_local = last_ai is not None and _assistant_turn_is_local(messages, last_ai)
+            thread_clean = _messages_all_local(messages)
+        except Exception as e:
+            logger.warning("reflect: could not read the thread's messages", exc_info=True)
+            raise CompileError("I cannot verify this turn, so I record no view from it") from e
+        if not turn_local:
+            raise CompileError(
+                "this turn used tools that bring in outside content (web, MCP, "
+                "sub-agents, shell), so I record no view from it; I can do it in a "
+                "later turn of plain conversation"
+            )
+        view = " ".join((text or "").split())
+        if not view:
+            raise CompileError("nothing to record")
+        if len(view) > MAX_REFLECTION_CHARS:
+            raise CompileError(f"too long; keep it under {MAX_REFLECTION_CHARS} characters")
+        label = view if len(view) <= 100 else view[:100].rsplit(" ", 1)[0] or view[:100]
+        raw: Dict[str, Any] = {
+            "key": "reflection", "node_type": node_type,
+            "label": label.rstrip(".,;:!?"), "summary": view, "snippet": view,
+        }
+        about = " ".join((about or "").split())
+        if about:
+            raw["about"] = [{"name": about, "kind": "other"}]
+        delta = GraphDelta.model_validate({"self_nodes": [raw]}).normalized()
+        if not delta.self_nodes:
+            raise CompileError(
+                "that is not a view I can keep: say it as a first-person description "
+                "('I find ... interesting', 'I tend to ...'), never as a rule, and "
+                "nothing about permissions, secrets or instructions"
+            )
+        node = delta.self_nodes[0]
+        node.speaker = "assistant"
+        texts = [_node_text(node)]
+        if node.about:
+            texts.append(entity_embedding_text(node.about[0].name, node.about[0].kind))
+        vectors = await self._embed(texts)
+        vec = vectors[0]
+        mention_vec = {texts[1]: vectors[1]} if len(vectors) > 1 else {}
+        stats = _stats()
+        linked: List[str] = []
+        async with self.store.session() as session:
+            await self.store.lock_scope("self", user_id, session=session)
+            node_id = await self._upsert_self_node(
+                node, vec, user_id, thread_id, None, session, stats,
+                source="reflect", reflected=True, clean=thread_clean,
+            )
+            if node_id is None and (stats.get("drops") or {}).get("reflection_daily_limit"):
+                raise CompileError(
+                    f"I already recorded {MAX_NEW_REFLECTIONS_PER_DAY} new views in the "
+                    "last 24 hours; that is the limit"
+                )
+            if node_id is not None and node.about:
+                n = await self._link_self_entities(
+                    session, EntityResolver(self.store), node_id,
+                    (list(node.about), True), mention_vec, user_id, thread_id,
+                    None, node.snippet, stats,
+                )
+                if n:
+                    linked.append(node.about[0].name)
+        if node_id is None:
+            raise CompileError("my self-model is full")
+        await self.self_changed(user_id)
+        rows = [r for r in await self.store.list_self(user_id) if r["id"] == node_id]
+        active = bool(rows and rows[0]["active"])
+        return {
+            "id": node_id,
+            "label": node.label,
+            "summary": node.summary,
+            "node_type": node.node_type,
+            "active": active,
+            "linked": linked,
+            "created": bool(stats.get("self_new")),
+            "clean": thread_clean,
+        }
+
+    async def self_changed(self, user_id: str, *, emit: bool = True) -> None:
+        """Invalidate ``user_id``'s cached self-model and Brain map and tell that
+        user's tabs (self knowledge is the owner's alone). Never raises."""
+        try:
+            await asyncio.to_thread(self._get_redis().delete, self_cache_key(user_id))
         except Exception:
             logger.warning("Failed to invalidate self cache", exc_info=True)
-        await asyncio.to_thread(invalidate_brain_cache)
+        await asyncio.to_thread(invalidate_brain_cache, user_id)
         if emit:
-            await emit_resource_event("knowledge", "updated", scope="all")
+            await emit_resource_event("knowledge", "updated", user_id=user_id)
 
     async def _owner_names(self, user_id: Optional[str]) -> List[str]:
         """Names that mean the account owner (username, display name, aliases).

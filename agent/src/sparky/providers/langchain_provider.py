@@ -279,8 +279,9 @@ class LangChainProvider(LLMProvider):
         from knowledge_graph.recall import build_memory_tools, is_knowledge_tool_name
 
         kept = [t for t in (tools or []) if not is_knowledge_tool_name(t.name)]
-        # note_finding keeps tool-derived text: never in an unattended run
-        return kept + build_memory_tools(findings=not unattended)
+        # note_finding keeps tool-derived text and reflect writes the self-model:
+        # neither in an unattended run
+        return kept + build_memory_tools(findings=not unattended, reflect=not unattended)
 
     def _provider_model_kwargs(self) -> Dict[str, Any]:
         """Extra model kwargs that only apply to the resolved provider."""

@@ -3,7 +3,7 @@
 Deleting a chat/user in the API removes database rows, but conversation state
 also lives in LangGraph checkpoints (``thread_id`` = chat id, plus worker task
 threads ``"<chat_id>:task:<task_id>"``), in compile bookkeeping in Redis, and,
-for users, in their persona knowledge. ``purge_chat`` and ``purge_user`` clear
+for users, in their persona knowledge and self-model. ``purge_chat`` and ``purge_user`` clear
 those. Every step is best-effort: failures are logged and the remaining steps
 still run, so a purge problem can never turn a successful delete into an error.
 
@@ -29,6 +29,7 @@ from knowledge_graph.compiler import (
     COMPILE_TURNS_KEY_PREFIX,
     PERSONA_CACHE_KEY_PREFIX,
 )
+from knowledge_graph.self_model import self_cache_key
 
 from commands.idle_compile import ATTEMPTS_KEY_PREFIX
 
@@ -210,6 +211,7 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
         "redis_keys_deleted": 0,
         "persona_nodes_deleted": 0,
         "conversation_nodes_deleted": 0,
+        "self_nodes_deleted": 0,
         "errors": 0,
     }
     if not user_id:
@@ -242,10 +244,21 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
         except Exception:
             logger.warning("Could not delete persona of %s", user_id, exc_info=True)
             result["errors"] += 1
+        try:
+            from database.database import get_database_manager
+            from knowledge_graph.store import KGStore
+
+            db_manager = get_database_manager()
+            if db_manager.engine is None:
+                await db_manager.connect()
+            result["self_nodes_deleted"] = await KGStore(db_manager).delete_self(user_id)
+        except Exception:
+            logger.warning("Could not delete self-model of %s", user_id, exc_info=True)
+            result["errors"] += 1
 
     try:
         result["redis_keys_deleted"] += await _delete_redis_keys(
-            [f"{PERSONA_CACHE_KEY_PREFIX}{user_id}"]
+            [f"{PERSONA_CACHE_KEY_PREFIX}{user_id}", self_cache_key(user_id)]
         )
     except Exception:
         logger.warning("Could not delete persona cache of %s", user_id, exc_info=True)

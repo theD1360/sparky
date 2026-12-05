@@ -118,12 +118,13 @@ def test_node_candidate_and_delta_carry_about():
     ).normalized()
     (n,) = delta.domain_nodes
     assert [m.name for m in n.about] == ["Tomas"]
-    # a self node never carries entities
+    # a self view may name what it concerns (linked only to an existing entity)
     delta = GraphDelta.model_validate(
-        {"self_nodes": [{"key": "s", "node_type": "lesson", "label": "Be brief",
-                         "snippet": "be brief", "about": [{"name": "Tomas", "kind": "person"}]}]}
+        {"self_nodes": [{"key": "s", "node_type": "interest", "label": "I like Tomas's tests",
+                         "summary": "I like how Tomas writes tests", "snippet": "I like how Tomas writes tests",
+                         "about": [{"name": "Tomas", "kind": "person"}]}]}
     ).normalized()
-    assert all(not s.about for s in delta.self_nodes)
+    assert [m.name for s in delta.self_nodes for m in s.about] == ["Tomas"]
     assert NodeCandidate().about == []
 
 

@@ -23,10 +23,11 @@ docker compose exec server sparky db migrate
 
 `sparky db migrate` applies all pending migrations and then creates or updates the tables LangGraph uses for checkpoints. Run it after your first start and after every pull that adds a migration. See the [CLI reference](../reference/cli.md#sparky-db) for the other commands (`status`, `current`, `history`, `downgrade`).
 
-Two migrations deserve care:
+Three migrations deserve care:
 
 - **009** creates the knowledge graph. It reads `SPARKY_EMBEDDING_DIM` (default 768) from the environment of the process that runs it and sizes the `embedding` column from it. Set the variable before the first migration. Changing it later needs a new migration and a re-embedding of every item.
 - **010** moves old knowledge into the new tables and then deletes the old rows. Its downgrade does nothing, so the deleted rows do not come back. Take a backup first if you upgrade from a version before the knowledge graph. It copies old `Concept` and `Memory` rows as shared knowledge without embeddings; run `sparky db backfill-embeddings --all` afterwards so they become searchable.
+- **018** makes the self-model per user. Self nodes used to be global (`user_id` NULL). Each existing one is assigned to the user whose wording it carries (`provenance.self.text_author_user_id`), else the first user that contributed evidence, else the only user when exactly one exists. A node with none of these is deleted: there is nobody to own it. Contributions by other users are dropped, the admin-author keys are removed and `reflected: false` is added. It also creates the partial index `idx_kg_self_user`. Take a backup of the self rows first if you want to be able to restore them (`\copy (select * from kg_nodes where namespace='self') to stdout`). Its downgrade makes the nodes global again but cannot restore the dropped keys.
 
 ## Check the state
 

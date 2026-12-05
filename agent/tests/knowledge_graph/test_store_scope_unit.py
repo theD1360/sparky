@@ -53,6 +53,12 @@ async def test_private_domain_scope_needs_an_explicit_opt_in_and_a_user(store):
         await store.upsert_node("domain", "concept", "A", "s", VEC, {}, private=True)
     with pytest.raises(ValueError):
         await store.lock_scope("domain", None, private=True, session=object())
-    # self never takes a user, private or not
+    # self is per user: it always needs one
     with pytest.raises(ValueError):
-        await store.find_similar("self", VEC, user_id="alice", private=True)
+        await store.find_similar("self", VEC)
+    with pytest.raises(ValueError):
+        await store.upsert_node("self", "lesson", "L", "s", VEC, {})
+    with pytest.raises(ValueError):
+        await store.insert_node("self", "lesson", "L", "s", VEC, {}, user_id="")
+    with pytest.raises(ValueError):
+        await store.lock_scope("self", None, session=object())

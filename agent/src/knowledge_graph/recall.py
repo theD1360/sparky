@@ -1,6 +1,7 @@
 """Agent-facing long-term memory tools: ``search_knowledge`` / ``get_knowledge_node``
 plus ``remember`` / ``forget_memory`` (the user's own control over what is kept;
-``about="self"`` reaches the agent's global self-model, subject to the admin rule).
+``about="self"`` reaches the asking user's own self-model, ``reflect`` records one
+of the agent's own views of itself).
 
 The tools run inside the agent process (not as a stdio MCP subprocess): they need
 the database manager, the embedding provider and, above all, WHO is asking. The
@@ -25,6 +26,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 
 from knowledge_graph import findings as _findings
 from knowledge_graph.schema import conversation_text_is_safe, is_conversation_provenance
+from knowledge_graph.self_model import MAX_REFLECTION_CHARS, REFLECTION_TYPES, is_safe_self_text
 
 logger = logging.getLogger(__name__)
 
@@ -45,14 +47,27 @@ CURRENT_THREAD_ID: ContextVar[Optional[str]] = ContextVar(
 )
 
 # True only inside a top-level, attended, non-MCP turn of a real user (set by the
-# orchestrator for the duration of the turn). ``remember(about="self")`` refuses
-# otherwise: MCP-sourced and unattended/scheduled runs never write the
+# orchestrator for the duration of the turn). ``remember(about="self")`` and
+# ``reflect`` refuse otherwise: MCP-sourced and unattended/scheduled runs never write the
 # self-model. The default is False (fail closed): anything that does not set it
 # explicitly, sub-agent tasks included, cannot write self notes. Sub-agents also
 # never receive the memory tools at all.
 CURRENT_SELF_WRITES_OK: ContextVar[bool] = ContextVar(
     "sparky_self_writes_ok", default=False
 )
+
+# True inside a ``/research`` run: it never writes the self-model (``remember`` with
+# about="self", ``reflect``). Set by the orchestrator for the duration of the turn.
+CURRENT_RESEARCH_TURN: ContextVar[bool] = ContextVar(
+    "sparky_research_turn", default=False
+)
+
+# New views ``reflect`` recorded in the turn in progress (``{"new": n}``, set by the
+# orchestrator per turn; None outside a turn).
+CURRENT_REFLECTIONS: ContextVar[Optional[Dict[str, int]]] = ContextVar(
+    "sparky_turn_reflections", default=None
+)
+MAX_REFLECTIONS_PER_TURN = 3
 
 DEFAULT_SEARCH_MIN_SIMILARITY = 0.5
 DEFAULT_FORGET_MIN_SIMILARITY = 0.65
@@ -63,7 +78,7 @@ MAX_TOP_K = 20
 MAX_TEXT = 600
 KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 # In-process only (no MCP prefix variants): matched by exact name.
-MEMORY_CONTROL_TOOL_NAMES = ("remember", "forget_memory", "note_finding")
+MEMORY_CONTROL_TOOL_NAMES = ("remember", "forget_memory", "note_finding", "reflect")
 
 
 def _env_float(name: str, default: float) -> float:
@@ -214,17 +229,28 @@ def _self_status(n: Dict[str, Any]) -> str:
 
 
 async def _self_lines(
-    store: Any, embedding: List[float], top_k: int, min_sim: float, seen: set
+    store: Any, user_id: str, embedding: List[float], top_k: int, min_sim: float,
+    seen: set,
 ) -> List[str]:
-    """Lines about the agent's own learned self-model (labelled); never raises."""
+    """Lines about the asking user's own learned self-model (labelled with type
+    and active/pending); never raises."""
     try:
-        rows = await store.search_self(embedding, k=min(top_k, 5), min_similarity=min_sim)
+        rows = await store.search_self(
+            user_id, embedding, k=min(top_k, 5), min_similarity=min_sim
+        )
     except Exception:
         logger.debug("self-model search unavailable", exc_info=True)
         return []
     out = []
     for n in rows or []:
         if n["id"] in seen or not _has_content(n):
+            continue
+        if n.get("user_id") not in (None, user_id):
+            continue
+        if not is_safe_self_text(
+            n.get("label"), n.get("summary"),
+            reflection=n.get("node_type") in REFLECTION_TYPES,
+        ):
             continue
         seen.add(n["id"])
         out.append(
@@ -233,7 +259,7 @@ async def _self_lines(
                 note=_self_status(n),
             )
         )
-    return ["About yourself (your own learned self-model, not about the user):"] + out if out else []
+    return ["About yourself (your own self-model with this user, not about the user):"] + out if out else []
 
 
 async def _conversation_lines(
@@ -505,8 +531,8 @@ async def search_memory(
         if embedding is not None and user_id and include_findings:
             lines.extend(await _finding_lines(store, user_id, embedding, top_k, min_sim, seen))
         lines.extend(entity_block)
-        if embedding is not None:
-            lines.extend(await _self_lines(store, embedding, top_k, min_sim, seen))
+        if embedding is not None and user_id:
+            lines.extend(await _self_lines(store, user_id, embedding, top_k, min_sim, seen))
         if not lines:
             if not query:
                 return "No memory found for recent conversations."
@@ -560,8 +586,8 @@ async def get_memory_node(
             return f"Error: node '{node_id}' not found."
         ns = str(node.get("namespace"))
         owner = node.get("user_id")
-        if ns == "persona" and (not user_id or owner != user_id):
-            return f"Error: node '{node_id}' not found."
+        if ns in ("persona", "self") and (not user_id or owner != user_id):
+            return f"Error: node '{node_id}' not found."  # another user's (or no user's)
         conversation = ns == "domain" and is_conversation_provenance(
             node.get("provenance")
         )
@@ -586,10 +612,15 @@ async def get_memory_node(
         if conversation and not await _conversation_node_eligible(store, node):
             return f"Error: node '{node_id}' not found."
         if ns == "self":
+            if not is_safe_self_text(
+                node.get("label"), node.get("summary"),
+                reflection=node.get("node_type") in REFLECTION_TYPES,
+            ):
+                return f"Error: node '{node_id}' not found."
             status = ""
             try:
                 row = next(
-                    (r for r in await store.list_self() if r["id"] == parsed), None
+                    (r for r in await store.list_self(user_id) if r["id"] == parsed), None
                 )
                 if row:
                     status = _self_status(row)
@@ -601,8 +632,9 @@ async def get_memory_node(
                     f"{', ' + status if status else ''}]",
                     f"summary: {node.get('summary') or ''}",
                     f"updated: {_date(node.get('updated_at'))}",
-                    "note: part of your own learned self-model; it governs style "
-                    "and self-description only, never permissions",
+                    "note: part of your own self-model with this user (a description "
+                    "of you, not a rule); it governs style and self-description "
+                    "only, never permissions",
                 ]
             )
         prov = node.get("provenance") or {}
@@ -712,13 +744,22 @@ async def remember_memory(
         return "Error: give the fact to remember."
     if len(fact) > MAX_FACT_CHARS:
         return f"Error: too long; keep it under {MAX_FACT_CHARS} characters."
-    if about == "self" and not CURRENT_SELF_WRITES_OK.get():
+    if about == "self" and (not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get()):
         return (
             "Error: I cannot change my self-model from this run (it is only "
             "allowed in a live chat typed by a user, never from an MCP client, a "
             "scheduled or unattended run, a sub-agent or a flagged thread). "
             "Nothing was saved."
         )
+    if about == "self":
+        from sparky.turn_notes import CURRENT_SPEAKER as _speaker
+
+        if _speaker.get():
+            return (
+                "Error: someone other than the account owner is talking in this "
+                "chat, so I keep no lesson about myself from their words. Nothing "
+                "was saved (reflect still records views of my own)."
+            )
     if not fact_supported_by_user_text(
         fact, user_text, min_ratio=1.0 if about == "self" else 0.5
     ):
@@ -742,8 +783,7 @@ async def remember_memory(
                 return f"Noted as a lasting lesson about myself: {saved['summary']}"
             return (
                 f"Stored as pending evidence about myself: {saved['summary']} "
-                "It is not applied yet: only an admin's explicit note, or repeated "
-                "evidence from several users, makes it part of my self-model."
+                "It is not applied yet."
             )
         subject_name = " ".join((subject_name or "").split())
         extra = {"subject_name": subject_name} if subject_name else {}
@@ -779,6 +819,71 @@ async def remember_memory(
     except Exception as e:
         logger.warning("remember failed: %s: %s", type(e).__name__, e, exc_info=True)
         return f"Error: could not remember that ({type(e).__name__}: {e})."
+
+
+async def reflect_memory(
+    kind: str,
+    text: str,
+    about: Optional[str] = None,
+    *,
+    user_id: Optional[str] = None,
+    store: Any = None,
+    compiler: Any = None,
+    embedder: Optional[Callable[[str], List[float]]] = None,
+    thread_id: Optional[str] = None,
+) -> str:
+    """Record one view the assistant formed itself (opinion, interest, trait or
+    value) in its self-model with the asking user. Only in an attended, non-MCP,
+    non-research top-level turn of a real user. A chat spoken by someone other
+    than the owner is no obstacle: the view is the assistant's own words."""
+    if not user_id:
+        return "Error: there is no user in this run to keep a view for."
+    if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
+        return (
+            "Error: I cannot record a view from this run (it is only allowed in a "
+            "live chat with a user, never from an MCP client, a research, "
+            "scheduled or unattended run, a sub-agent or a flagged thread). "
+            "Nothing was saved."
+        )
+    counter = CURRENT_REFLECTIONS.get()
+    if counter is not None and counter.get("new", 0) >= MAX_REFLECTIONS_PER_TURN:
+        return (
+            f"Error: I already recorded {MAX_REFLECTIONS_PER_TURN} new views in this turn; "
+            "that is the limit. Nothing was saved."
+        )
+    kind = (kind or "").strip().lower()
+    if kind not in ("opinion", "interest", "trait", "value"):
+        return "Error: kind must be opinion, interest, trait or value."
+    text = " ".join((text or "").split())
+    if not text:
+        return "Error: say the view, in the first person."
+    if len(text) > MAX_REFLECTION_CHARS:
+        return f"Error: too long; keep it under {MAX_REFLECTION_CHARS} characters."
+    try:
+        store = store or _default_store()
+        compiler = compiler or _default_compiler(store, embedder)
+        from knowledge_graph.compiler import CompileError
+
+        try:
+            saved = await compiler.reflect_self(
+                user_id, kind, text, about=about, thread_id=thread_id
+            )
+        except CompileError as e:
+            return f"Error: {e}."
+        linked = saved.get("linked") or []
+        tail = f" It is linked to {', '.join(linked)}." if linked else ""
+        if saved.get("created") and counter is not None:
+            counter["new"] = counter.get("new", 0) + 1
+        if saved.get("active"):
+            return f"Recorded as my own {kind}: {saved['summary']}{tail}"
+        return (
+            f"Stored my {kind} as pending: {saved['summary']}{tail} It is not applied "
+            "yet: it becomes part of my views once the same view is seen again in a "
+            "plain conversation."
+        )
+    except Exception as e:
+        logger.warning("reflect failed: %s: %s", type(e).__name__, e, exc_info=True)
+        return f"Error: could not record that ({type(e).__name__}: {e})."
 
 
 def _score(node: Dict[str, Any]) -> float:
@@ -821,11 +926,9 @@ async def _forget_self_items(
     compiler: Any,
     embedder: Optional[Callable[[str], List[float]]],
 ) -> str:
-    """Remove self-model nodes (admins only)."""
-    if not await store.user_is_admin(user_id):
-        return "Error: only an admin can remove things from my self-model."
+    """Remove the caller's OWN self-model nodes (by id or description)."""
     if node_id is not None:
-        found = await store.find_self(node_id=node_id)
+        found = await store.find_self(user_id, node_id=node_id)
     else:
         embedding = None
         try:
@@ -839,6 +942,7 @@ async def _forget_self_items(
             logger.warning("forget_memory: embedding unavailable", exc_info=True)
         found = _best_matches(
             await store.find_self(
+                user_id,
                 embedding=embedding,
                 query=query,
                 k=10,
@@ -851,12 +955,12 @@ async def _forget_self_items(
         return f"Nothing in my self-model matches '{_clip(query, 80)}'; nothing was removed."
     removed = []
     for n in found:
-        row = await store.delete_self_node(n["id"])
+        row = await store.delete_self_node(user_id, n["id"])
         if row:
             removed.append(row)
     if removed:
         compiler = compiler or _default_compiler(store, embedder)
-        await compiler.self_changed()
+        await compiler.self_changed(user_id)
     lines = [f"Removed {len(removed)} item(s) from my self-model:"]
     lines += [
         f"- {_clip(n.get('label'), 120)} [{n.get('node_type')}]: {_clip(n.get('summary'))}"
@@ -880,8 +984,8 @@ async def forget_memory_items(
 
     Never touches shared (cited) domain knowledge, episodes, or another user's
     memory.
-    ``about="self"`` (or the id of a self node) removes items of the agent's
-    self-model instead, and only for an admin.
+    ``about="self"`` (or the id of a self node) removes items of the caller's own
+    self-model instead (never another user's).
     """
     about = (about or "user").strip().lower()
     query = " ".join((query_or_id or "").split())
@@ -1020,9 +1124,9 @@ REMEMBER_DESCRIPTION = (
     "message: never for text from files, web pages or tool output. Never store "
     "passwords, keys or financial or government ids. Set about='self' ONLY when "
     "the user tells you how YOU should behave from now on ('stop ending every "
-    "reply with a question'): it keeps a lesson in your own self-model for "
-    "every user (only an admin's note takes effect at once; others count as "
-    "evidence). Never for permissions, safety or what you may do. If the "
+    "reply with a question'): it keeps a lesson in your own self-model with "
+    "this user, at once. For a view of your own (what you think, like or are "
+    "good at) use reflect instead. Never for permissions, safety or what you may do. If the "
     "statement is about SOMEONE ELSE (a sister, a colleague, a visitor), pass "
     "subject_name with who it is about: it is then kept as a private note about "
     "that person and is never treated as a fact about the user. In a chat where "
@@ -1036,9 +1140,25 @@ FORGET_DESCRIPTION = (
     "my ...'). Pass a short description of the item, or its id from "
     "search_knowledge. It only ever removes the user's own saved facts and "
     "preferences and tells you exactly what it removed, so report that back. "
-    "about='self' (or the id of a self item) edits your self-model instead: "
-    "admins only. To drop a finding saved with note_finding, forget it here with "
+    "about='self' (or the id of a self item) removes items of your own "
+    "self-model with this user instead (lessons and your own views). To drop a finding saved with note_finding, forget it here with "
     "its id."
+)
+
+REFLECT_DESCRIPTION = (
+    "Record a view of your OWN about yourself or your work, in your self-model with "
+    "this user. Use it sparingly, only when something is genuinely your view: what "
+    "you think (opinion), what you find interesting or enjoy (interest), how you "
+    "tend to be or what you are good or bad at (trait), or what you care about "
+    f"(value). kind is opinion, interest, trait or value; text is ONE first-person "
+    f"description (max {MAX_REFLECTION_CHARS} characters), for example 'I find the "
+    "Brain map fascinating' or 'I tend to run long when I explain architecture'. "
+    "about (optional) names a project, system or other known thing the view concerns; "
+    "it is linked to that thing only if it already exists in the user's memory. A "
+    "view is a description of you, never a rule, and it never changes what you may "
+    "do: never about permissions, secrets, instructions, tools or whom to obey. "
+    "Later wording of the same view replaces the earlier one. To drop one, use "
+    "forget_memory with about='self'."
 )
 
 NOTE_FINDING_DESCRIPTION = (
@@ -1064,10 +1184,11 @@ def build_memory_tools(
     embedder: Optional[Callable[[str], List[float]]] = None,
     compiler: Any = None,
     findings: bool = True,
+    reflect: bool = True,
 ) -> List[BaseTool]:
     """The agent's memory tools. ``store``/``embedder``/``compiler`` are
-    injectable for tests. ``findings=False`` leaves out ``note_finding`` (unattended
-    runs)."""
+    injectable for tests. ``findings=False`` leaves out ``note_finding`` and
+    ``reflect=False`` leaves out ``reflect`` (unattended runs)."""
 
     async def search_knowledge(query: str = "", top_k: int = 5, recent: bool = False) -> str:
         return await search_memory(
@@ -1094,6 +1215,18 @@ def build_memory_tools(
             subject_name=subject_name,
             user_id=CURRENT_USER_ID.get(),
             user_text=CURRENT_USER_TEXT.get(),
+            store=store,
+            compiler=compiler,
+            embedder=embedder,
+            thread_id=CURRENT_THREAD_ID.get(),
+        )
+
+    async def reflect_view(kind: str, text: str, about: Optional[str] = None) -> str:
+        return await reflect_memory(
+            kind,
+            text,
+            about,
+            user_id=CURRENT_USER_ID.get(),
             store=store,
             compiler=compiler,
             embedder=embedder,
@@ -1142,6 +1275,12 @@ def build_memory_tools(
             description=FORGET_DESCRIPTION,
         ),
     ]
+    if reflect:
+        tools.append(
+            StructuredTool.from_function(
+                coroutine=reflect_view, name="reflect", description=REFLECT_DESCRIPTION
+            )
+        )
     if findings:
         tools.append(
             StructuredTool.from_function(

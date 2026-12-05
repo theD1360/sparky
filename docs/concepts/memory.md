@@ -88,8 +88,10 @@ Code: `src/sparky/agent_orchestrator.py`, `src/sparky/context_assembler.py`,
    - Core directives: `prompts/identity_prompt.md` plus a short hard-coded
      safety section, then a "Runtime" group (model id, backend mode, whether shell
      commands need approval, today's date). Never derived from learned data.
-   - What Sparky has learned about itself: the active nodes of the `self`
-     namespace (up to `SPARKY_SELF_MAX_ITEMS`).
+   - What Sparky has learned about itself: the active lessons and facts of THIS
+     user's `self` namespace (up to `SPARKY_SELF_MAX_ITEMS`), then, as a separate
+     group, "Your own views" (opinions, interests, traits and values Sparky formed
+     himself; up to `SPARKY_SELF_MAX_VIEWS`).
    - About this user: persona items. The top items are always included and the
      user's items that are close to the message are added. Skipped when there is
      no real user (see below). Read from the Redis key
@@ -163,7 +165,7 @@ for a text-only answer; if that also fails the user gets an error string.
 |-------|------|------------|---------|----------|
 | Postgres, LangGraph | `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations` | `AsyncPostgresSaver` during turns | the agent graph, the compiler | Conversation state per `thread_id` (chat id), including summaries. Created by `AsyncPostgresSaver.setup()`, not by Alembic. |
 | Postgres, operational | `nodes`, `edges` | services and repository | UI, task queue, workflow tools | Chats, `ChatMessage`s, users, tasks, files, workflows. The legacy memory node types are gone (see migration 010). |
-| Postgres, knowledge | `kg_nodes` | compiler; `remember`; deletes by `forget_memory`, the Brain and chat or user deletion | context assembler, memory tools, Brain | `namespace` (`domain`, `persona` or `self`), `node_type`, `label`, `summary`, `embedding vector(N)`, `provenance` JSONB, `user_id` (NULL for shared domain and `self`; set for persona and private conversation-derived notes), timestamps. |
+| Postgres, knowledge | `kg_nodes` | compiler; `remember`; deletes by `forget_memory`, the Brain and chat or user deletion | context assembler, memory tools, Brain | `namespace` (`domain`, `persona` or `self`), `node_type`, `label`, `summary`, `embedding vector(N)`, `provenance` JSONB, `user_id` (NULL for shared domain; set for persona, `self` and private conversation-derived notes), timestamps. |
 | Postgres, knowledge | `kg_edges` | compiler; `remember` | context assembler, memory tools, Brain | `source_id`, `target_id`, `namespace`, `relation`, `weight` (default 1.0), `evidence_count` (default 1), `last_reinforced_at`, `provenance`. Unique on `(source_id, target_id, relation)`. |
 | Redis | `sparky:persona:active:<user_id>` | context assembler | context assembler | JSON list of the user's active persona items. TTL `SPARKY_PERSONA_CACHE_TTL_SECONDS` (3600). Deleted by the compiler when persona changed. |
 | Redis | `sparky:compile:turns:<thread_id>` | orchestrator (`INCR`) | orchestrator | Turns since the last compile was enqueued. TTL 30 days, refreshed on each turn. Deleted after a successful enqueue. Falls back to an in-process counter when Redis is unreachable. |
@@ -357,8 +359,11 @@ facts.
   they are injected into every user's context block when similar to the message
   and are returned by `search_knowledge` and `get_knowledge_node` (including
   `proposal` nodes). A shared node needs a source URL.
-- **The self-model** is global: lessons Sparky learned about itself, activated
-  only by an admin's note or by repeated evidence.
+- **The self-model** is per user: lessons Sparky learned about itself with you,
+  and his own views of himself (opinions, interests, traits, values). Nobody else
+  reads, searches, edits or deletes yours. Your explicit notes and Sparky's own
+  recorded views are active after one sighting; a lesson he inferred needs two
+  chats (`SPARKY_SELF_MIN_EVIDENCE`).
 - **What user text can reach shared knowledge.** The compiler gives the extractor
   the conversation text, which contains the user's messages. The prompt tells the
   model to put only cited, objective items in the shared domain, but this is an
@@ -373,10 +378,10 @@ facts.
   (`memory:chat:<id>:<key>`, `memory:episode:*`) into the shared namespace. It
   does move general `Concept` and `Memory` rows as domain nodes.
 - **Deletion.** You can delete your own persona facts, your private
-  conversation-derived notes and (admins) self-model items from the Brain or by
+  conversation-derived notes and your self-model items from the Brain or by
   asking Sparky to forget them. Deleting a chat removes its checkpoints and the
   private notes and third-party notes learned only from that chat; facts about you
-  that came from that chat stay. Deleting a user removes their persona and private
+  that came from that chat stay. Deleting a user removes their persona, private and self-model
   nodes. Cited shared knowledge is de-identified by design and is not removed when
   a chat is deleted (`knowledge_graph/retention.py`).
 

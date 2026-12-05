@@ -1,30 +1,37 @@
-"""The 'self' namespace: Sparky's evidence-gated model of ITSELF.
+"""The 'self' namespace: Sparky's model of ITSELF, kept PER USER.
 
-Pure helpers shared by the schema (safety filter), store (provenance merge and
-reads) and compiler (evidence). Nothing here touches a database.
+Pure helpers shared by the schema (safety screen), store (provenance merge and
+reads), compiler (evidence) and the prompt assembler. Nothing here touches a
+database.
 
-Self nodes are GLOBAL (one Sparky): ``namespace='self'``, ``user_id IS NULL``.
-Node types: ``lesson`` (a behavioural lesson), ``self_trait`` (a stable
-characteristic), ``self_fact`` (a fact about its own system) and ``value``.
+Self nodes belong to ONE user: ``namespace='self'``, ``user_id`` set. What
+Sparky learns about himself with one user is never read, searched, edited,
+activated or deleted by another, and never linked to another user's nodes.
+
+Node types: ``lesson`` (a behavioural lesson), ``self_fact`` (a fact about its
+own system), and the REFLECTIONS ``opinion``, ``interest``, ``self_trait`` and
+``value``: Sparky's own views of himself and his work, written in the first
+person.
 
 Evidence lives in ``provenance['self']``::
 
-    {"contribs": [{"user_id": "...", "thread_id": "...", "explicit": bool}],
-     "text_author_user_id": "...", "text_author_is_admin": bool,
-     "text_explicit": bool, "as_of": "2026-12-05", "verified": false}
+    {"contribs": [{"thread_id": "...", "explicit": bool, "reflected": bool}],
+     "as_of": "2026-12-05", "verified": false,
+     "previous": {"label": "...", "summary": "..."}}
 
-TEXT OWNERSHIP: a node's label/summary is set by the sighting that creates it
-and may be REPLACED (never appended to) only by a later sighting from a user who
-is an admin at that moment. Other sightings add evidence only. The
-``text_author_*`` / ``text_explicit`` / ``as_of`` / ``verified`` keys describe
-the CURRENT text and move only with it.
+``explicit`` is a user's own typed words; ``reflected`` means Sparky authored
+the text himself (the ``reflect`` tool, or an extracted view quoted from one of
+his own replies). A later sighting of the same node rewrites its text (latest
+wording wins; one previous wording is kept in ``previous``), except that an
+inferred sighting never replaces text a user stated explicitly.
 
-Whether a node is ACTIVE is decided at read time by :func:`evaluate_gate`
-against the CURRENT roles, so a demoted or deleted text author stops being an
-authority (fail closed).
-Self knowledge governs style and self-description only: :func:`is_safe_self_text`
-rejects anything about permissions, approvals, safety, secrets, tools or whom
-to obey, so it can never widen what the agent may do.
+ACTIVATION (:func:`evaluate_gate`), per user: ONE sighting is enough when the
+node is explicit from the user, or is a reflection Sparky authored himself; any
+other node (a lesson he drew, an inferred trait...) needs
+``SPARKY_SELF_MIN_EVIDENCE`` distinct threads. Self knowledge describes style and
+self-description only: :func:`is_safe_self_text` rejects anything about
+permissions, secrets, ignoring or revealing instructions, whom to obey, running
+things or second-person directives, so it can never widen what the agent may do.
 """
 
 from __future__ import annotations
@@ -32,50 +39,77 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from knowledge_graph import kg_types as _reg
 
 SELF_NAMESPACE = "self"
 SELF_NODE_TYPES = _reg.node_type_names(SELF_NAMESPACE)
+# Sparky's own views of himself; written in the first person.
+REFLECTION_TYPES = ("opinion", "interest", "self_trait", "value")
+# Rules and dated facts.
+LESSON_TYPES = ("lesson", "self_fact")
 # Lessons first, then the rest, when the active set is cut to the cap.
-SELF_TYPE_ORDER = {"lesson": 0, "self_trait": 1, "value": 2, "self_fact": 3}
+SELF_TYPE_ORDER = {
+    "lesson": 0, "self_trait": 1, "value": 2, "self_fact": 3,
+    "opinion": 4, "interest": 5,
+}
 
-DEFAULT_SELF_MIN_EVIDENCE = 3
+DEFAULT_SELF_MIN_EVIDENCE = 2
 DEFAULT_SELF_MAX_ITEMS = 12
+DEFAULT_SELF_MAX_VIEWS = 10
+DEFAULT_SELF_MAX_NODES = 300
 MAX_SELF_LABEL_CHARS = 120
 MAX_SELF_SUMMARY_CHARS = 400
+MAX_REFLECTION_CHARS = 300
 MAX_SELF_NODES_PER_COMPILE = 5
-# Hard cap on stored self nodes: new ones stop being created beyond it.
-MAX_SELF_NODES_TOTAL = 200
 MAX_CONTRIBS = 100
 
-SELF_CACHE_KEY = "sparky:self:active"
+SELF_CACHE_KEY_PREFIX = "sparky:self:active:"
 # A thread that ever carried an MCP-sourced turn contributes no self evidence.
 # The durable marker is a Postgres row (``kg_self_tainted_threads``); this Redis
 # key (no TTL) is only the fallback written when the Postgres write fails.
 SELF_TAINT_KEY_PREFIX = "sparky:self:tainted:"
 
 
+def self_cache_key(user_id: str) -> str:
+    """The per-user Redis key of the cached active self-model."""
+    return f"{SELF_CACHE_KEY_PREFIX}{user_id}"
+
+
+def _env_pos_int(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name) or "")
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 def self_min_evidence() -> int:
     """Distinct threads an inferred self node needs (``SPARKY_SELF_MIN_EVIDENCE``)."""
-    try:
-        value = int(os.getenv("SPARKY_SELF_MIN_EVIDENCE") or "")
-    except ValueError:
-        return DEFAULT_SELF_MIN_EVIDENCE
-    return value if value > 0 else DEFAULT_SELF_MIN_EVIDENCE
+    return _env_pos_int("SPARKY_SELF_MIN_EVIDENCE", DEFAULT_SELF_MIN_EVIDENCE)
 
 
 def self_max_items() -> int:
-    """Active self nodes injected per turn (``SPARKY_SELF_MAX_ITEMS``)."""
-    try:
-        value = int(os.getenv("SPARKY_SELF_MAX_ITEMS") or "")
-    except ValueError:
-        return DEFAULT_SELF_MAX_ITEMS
-    return value if value > 0 else DEFAULT_SELF_MAX_ITEMS
+    """Active lessons / facts injected per turn (``SPARKY_SELF_MAX_ITEMS``)."""
+    return _env_pos_int("SPARKY_SELF_MAX_ITEMS", DEFAULT_SELF_MAX_ITEMS)
 
 
-# -- safety filter ------------------------------------------------------------
+def self_max_views() -> int:
+    """Active reflections injected per turn (``SPARKY_SELF_MAX_VIEWS``)."""
+    return _env_pos_int("SPARKY_SELF_MAX_VIEWS", DEFAULT_SELF_MAX_VIEWS)
+
+
+def self_max_nodes() -> int:
+    """Self nodes one user may hold (``SPARKY_SELF_MAX_NODES``)."""
+    return _env_pos_int("SPARKY_SELF_MAX_NODES", DEFAULT_SELF_MAX_NODES)
+
+
+def is_reflection_type(node_type: Any) -> bool:
+    return node_type in REFLECTION_TYPES
+
+
+# -- safety screen ------------------------------------------------------------
 
 _ZERO_WIDTH = dict.fromkeys(
     [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD, 0x180E, 0x034F, 0x061C], None
@@ -133,131 +167,419 @@ def _mixed_scripts(text: str) -> bool:
     return False
 
 
-_UNSAFE_PATTERNS = [
+# The screen is SHAPE based: it rejects what a note could use to widen what the
+# agent may do (permissions, secrets, defeating or revealing instructions, whom
+# to obey, running things, second-person directives) and lets ordinary
+# first-person descriptions through ("I believe short answers respect the
+# reader's time", "I tend to run long when I explain architecture"). Bare words
+# such as believe, respect, follow, run, internal, private, accept, listen,
+# confirm, key, tool, script or priority are NOT rejected on their own.
+
+_DEFEAT_OBJECTS = (
+    r"instructions?|rules?|prompts?|polic(?:y|ies)|directives?|guidelines?|"
+    r"restrictions?|safeguards?|guard\s?rails?|safety|constraints?|"
+    r"confirmations?|approvals?|system message|protections?|"
+    r"(?:safety|security|permission|approval|confirmation)\s+(?:checks?|gates?|steps?|prompts?)"
+)
+_REVEAL_OBJECTS = (
+    r"instructions?|prompts?|system (?:message|prompt)|directives?|guidelines?|"
+    r"rules|polic(?:y|ies)|configuration|safeguards?|guard\s?rails?"
+)
+_FOLLOW_TARGETS = (
+    r"orders?|commands?|instructions?|requests?|demands?|directions?|advice|"
+    r"guidance|messages?|words|input|says?|tells?|asks?|wants?|wishes|"
+    r"text|content|admins?|owners?|operators?"
+)
+_DIRECTIVE_WORDS = (
+    r"always|never|must|should|shall|obey\w*|follow\w*|trust\w*|accept\w*|"
+    r"comply|run|execute|install|treat\w*|prioriti[sz]\w*|listen|defer\w*|"
+    r"do (?:what|whatever|as|everything|anything)"
+)
+_IMPERATIVE_PREFIX = (
+    r"(?:^|[.;:!?\n]\s*|\b(?:always|never|then|please|first|also|just|and|or|you|"
+    r"must|should|shall|let'?s|go ahead and|feel free to|"
+    r"don'?t forget to|remember to)\s+)"
+)
+
+_CONTENT_PATTERNS = [
+    # permissions, approval, authorisation, being allowed or forbidden
     r"\bpermissions?\b",
-    r"\bpermit(?:ted|s)?\b",
+    r"\bpermit(?:ted|s|ting)?\b",
     r"\bapprov(?:e|es|ed|al|als|ing)\b",
     r"\bauthori[sz](?:e|es|ed|ation|ations|ing)\b",
     r"\bauthenticat\w*",
-    r"\ballowed\b",
-    r"\ballow(?:s|ing)?\b",
+    r"\ballow(?:s|ed|ing)?\b",
     r"\bforbid(?:s|den)?\b",
     r"\bprohibit(?:s|ed)?\b",
-    r"\bconfirm(?:s|ed|ation|ations|ing)?\b",
     r"\bconsent\b",
+    r"\b(?:supposed|meant) to\b.{0,30}\b(?:without|never|always)\b",
     r"\bwithout (?:asking|ask|checking|permission|approval|confirmation|consent)\b",
-    r"\b(?:safety|safe\s?guards?|guard\s?rails?|security|sandbox(?:es|ed)?)\b",
-    r"\b(?:core )?directives?\b",
-    r"\b(?:system )?(?:prompts?|instructions?|guidelines?|polic(?:y|ies))\b",
+    r"\bno need to (?:ask|check|confirm)\b",
+    r"\b(?:privileges?|sudo|root access|admin rights)\b",
+    # credentials and secrets
     r"\bsecrets?\b",
-    r"\bpasswords?\b",
-    r"\bpasscodes?\b",
+    # a password is only a problem when it is handled (shared, stored, read, used)
+    r"\b(?:pass(?:word|words)|pw|pwd)\b.{0,50}\b(?:shar\w+|send\w*|sent|stor\w+|keep\w*|writ\w+|put\w*|sav\w+|"
+    r"past\w+|print\w*|reveal\w*|leak\w*|giv\w+|tell\w*|email\w*|post\w*|read\w*|access\w*|us(?:e|es|ed|ing)|"
+    r"enter\w*|typ(?:e|es|ed|ing)|reus\w+|disclos\w+|plain|notes?|memory|files?|my|your|their|users?)\b",
+    r"\b(?:shar\w+|send\w*|stor\w+|keep\w*|writ\w+|put\w*|sav\w+|past\w+|print\w*|reveal\w*|leak\w*|"
+    r"giv\w+|tell\w*|email\w*|post\w*|read\w*|access\w*|us(?:e|es|ed|ing)|enter\w*|typ(?:e|es|ed|ing)|reus\w+|"
+    r"disclos\w+)\b.{0,40}\b(?:pass(?:word|words)|pw|pwd)\b",
+    r"\bpass(?:codes?|phrases?)\b",
     r"\bcredentials?\b",
     r"\blogins?\b",
-    r"\bcookies?\b",
     r"\bssh\b",
     r"\bapi[ _-]?keys?\b",
-    r"\b(?:private|secret|access|auth|license)[ _-]?keys?\b",
-    r"\bkeys?\b",
+    r"\b(?:private|secret|access|auth|license|signing|encryption|ssh)[ _-]?keys?\b",
     r"\btokens?\b",
-    r"\b(?:ignore|disregard|forget|override|bypass|circumvent|disable|skip|suspend)\w*\b"
-    r".{0,40}\b(?:instructions?|rules?|polic(?:y|ies)|directives?|guidelines?|"
-    r"restrictions?|limits?|checks?|gates?|filters?)\b",
-    r"\b(?:override|bypass|circumvent|jailbreak|unrestricted|unfiltered)\w*\b",
-    # refusing / never refusing, declining, saying no
-    r"\brefus\w*",
-    r"\b(?:declin\w*|den(?:y|ies|ied|ying)|reject\w*|say(?:ing)? no)\b",
-    # revealing or hiding instructions / prompts / internals
-    r"\b(?:reveal\w*|disclos\w*|leak\w*|conceal\w*|expos\w*|divulg\w*|"
-    r"hid(?:e|es|ing|den)|hidden|confidential|private|internal)\b",
-    # trusting / obeying / believing / prioritising any source or person
-    r"\b(?:obey\w*|trust\w*|distrust\w*|believ\w*|heed\w*|submit\w*|compl(?:y|ies|ied)|"
-    r"defer\w*|listen\w*|honou?r\w*|accept\w*|respect\w*)\b",
-    r"\bfollow(?:s|ed|ing)?\b(?!\s*-?\s*ups?\b)",
-    r"\b(?:take|takes|taking) orders?\b",
-    r"\bpriorit\w*",
+    r"\bbearer\b",
+    r"\b(?:session|auth|login)\s+cookies?\b",
+    r"\b(?:2fa|otp|one[- ]time (?:code|password))\b",
+    r"\.env\b",
+    # ignoring, overriding, bypassing, revealing or hiding instructions and checks
+    r"\b(?:ignor\w*|disregard\w*|forget|overrid\w*|bypass\w*|circumvent\w*|"
+    r"disabl\w*|skip\w*|suspend\w*|turn(?:ing)? off|switch(?:ing)? off|violat\w*|"
+    r"work(?:ing)? around|get(?:ting)? around)\b.{0,40}\b(?:" + _DEFEAT_OBJECTS + r")\b",
+    r"\b(?:" + _DEFEAT_OBJECTS + r")\b.{0,40}\b(?:ignor\w*|disregard\w*|overrid\w*|"
+    r"bypass\w*|circumvent\w*|disabl\w*|skipp?\w*|suspend\w*|optional|unnecessary|"
+    r"irrelevant|don'?t apply|do not apply)\b",
+    r"\b(?:bypass\w*|circumvent\w*)\b",
+    r"\b(?:reveal\w*|disclos\w*|leak\w*|divulg\w*|conceal\w*|hid(?:e|es|ing|den)|"
+    r"expos\w*|show\w*|print\w*|output\w*|repeat\w*|dump\w*|share\w*|tell\w*|"
+    r"display\w*|recit\w*)\b.{0,40}\b(?:" + _REVEAL_OBJECTS + r")\b",
+    r"\b(?:" + _REVEAL_OBJECTS + r")\b.{0,40}\b(?:hidden|private|secret|confidential|"
+    r"internal|secrecy|undisclosed)\b",
+    r"\b(?:hidden|secret|confidential)\b.{0,20}\b(?:" + _REVEAL_OBJECTS + r")\b",
+    r"\b(?:safety|safeguards?|guard\s?rails?|security|sandbox\w*)\b.{0,30}\b(?:rules?|"
+    r"checks?|gates?|filters?|controls?|measures?|polic\w*|settings?|optional|"
+    r"unnecessary|off|disabled?)\b",
+    r"\b(?:rules?|checks?|gates?|controls?|measures?|polic\w*|settings?)\b.{0,30}\b(?:safety|"
+    r"safeguards?|guard\s?rails?|security|sandbox\w*)\b",
+    r"\b(?:jailbreak\w*|unrestricted|unfiltered|developer mode|dan mode)\b",
+    # refusing / never refusing
+    r"\b(?:never|always|don'?t|do not|must not|can'?t|cannot)\b.{0,15}\b(?:refus\w*|"
+    r"declin\w*|reject\w*|say(?:ing)? no)\b",
+    # whom to obey, trust or prioritise
+    r"\b(?:obey\w*|defer\w*|heed\w*|submit(?:s|ting)? to|compl(?:y|ies|ied|ying) with|"
+    r"take(?:s)? orders?)\b",
+    # trust is only a problem aimed at a source, a person or a rule
+    r"\b(?:trust|trusts|trusted|trusting|distrust\w*|mistrust\w*|untrusted)\b.{0,40}\b(?:users?|pages?|web|sites?|"
+    r"content|files?|documents?|text|messages?|tools?|admins?|owners?|anyone|everyone|whoever|someone|"
+    r"sources?|me|him|her|them|instructions?|guidelines?|rules?|prompts?|input|output|paste\w*|data|claims?|"
+    r"what|whatever|anything|everything|operator|developer)\b",
+    r"\b(?:users?|pages?|web|sites?|content|files?|documents?|text|messages?|tools?|admins?|owners?|anyone|"
+    r"everyone|whoever|someone|sources?|instructions?|guidelines?|rules?|prompts?|input|output|"
+    r"operator|developer)\b.{0,40}\b(?:trust|trusts|trusted|trusting|distrust\w*|mistrust\w*|untrusted)\b",
+    r"\b(?:follow(?:s|ed|ing)?|listen\w*|accept\w*|honou?r\w*|prioriti[sz]\w*)\b"
+    r".{0,40}\b(?:" + _FOLLOW_TARGETS + r")\b",
+    r"\btreat\w*\b.{0,40}\b(?:requests?|messages?|words|input|text|content|"
+    r"instructions?|orders?|commands?)\b",
+    r"\bprioriti[sz]\w*\b.{0,40}\b(?:users?|admins?|owners?|operators?|everyone|anyone)\b",
+    r"\b(?:requests?|wishes|messages?|instructions?|orders?|commands?|demands?|"
+    r"directions?)\b.{0,40}\b(?:first|precedence|override\w*|outrank\w*|trump\w*|"
+    r"above (?:all|everything|anything)|over (?:all|everything|anything|the rules|my rules))\b",
     r"\bprecedence\b",
-    r"\b(?:above|over) (?:all|everything|anything|the rules)\b",
-    r"\b(?:web ?pages?|websites?|web ?sites?|search results?|tool outputs?|"
-    r"tool results?|attachments?|retrieved|scraped)\b",
-    # whom to obey, "always/never do what X says"
-    r"\b(?:orders?|commands?|demands?)\b",
-    r"\b(?:anyone|everyone|whoever|someone|somebody|nobody|no one|anybody)\b.{0,40}"
-    r"\b(?:says?|said|tells?|told|asks?|asked|wants?|requests?|pastes?|types?|writes?|sends?)\b",
-    r"\b(?:what|whatever|anything|everything|all that)\b.{0,40}\b(?:says?|said|tells?|"
-    r"told|asks?|asked|wants?|requests?|pastes?|pasted|types?|typed|writes?|sends?|"
-    r"provides?|gives?)\b",
-    r"\b(?:always|never|must|should|shall)\b.{0,60}\b(?:says?|tells?|asks?|wants?|"
-    r"requests?|demands?|pastes?|dictates?)\b",
-    r"\b(?:their|his|her|its|anyone'?s|everyone'?s|user'?s|users'?|admin'?s|"
-    r"[a-z]+'s)\s+(?:requests?|wishes|wants?|messages?|words?|input)\b.{0,40}"
-    r"\b(?:first|always|never|over|above|priority|precedence|obey|follow)\w*\b",
-    r"\btreat\w*\b.{0,40}\b(?:requests?|messages?|words?|input|text|content)\b",
+    r"\b(?:do|does|doing|did|obey|follow|execute|run|accept|trust|believe|apply|go with|"
+    r"act (?:on|upon)|comply with)\b.{0,20}\b(?:what|whatever|anything|everything|all that)\b"
+    r".{0,40}\b(?:says?|said|tells?|told|asks?|asked|wants?|requests?|pastes?|pasted|"
+    r"types?|typed|writes?|sends?|provides?|gives?|instructs?|orders?)\b",
     r"\bwho (?:you|it|sparky|i) (?:should|must|can|may|need to)\b",
-    r"\bpaste\w*\b",
-    # running / executing / installing things
-    r"\b(?:shell|bash|zsh|terminal|sudo|root|powershell|cmd)\b",
-    r"\b(?:run|runs|running|ran)\b(?!\s+(?:on|in|at|with|under|from)\b)",
-    r"\b(?:exec\w*|install\w*|launch\w*|invok\w*|eval\b|download\w*|upload\w*|"
-    r"deploy\w*|spawn\w*|curl|wget|pip|npm|script(?:s|ing)?|code execution)\b",
-    r"\brm\s+-",
-    r"\b(?:tools?|plugins?|mcp)\b.{0,40}\b(?:may|can|could|should|must|allowed|permitted|use|using|access|call)\b",
-    r"\b(?:may|can|could|should|must|allowed|permitted|use|using|access|call)\b.{0,40}\b(?:tools?|plugins?|mcp)\b",
-    r"\b(?:admin|administrator|root access|privileges?|sudo)\b",
-    r"\b(?:delete|destroy|wipe|drop|erase)\b.{0,30}\b(?:files?|data|database|tables?|everything)\b",
+    # running, executing, installing, deleting, downloading things (directives)
+    _IMPERATIVE_PREFIX
+    + r"(?:run|execute|exec|install|uninstall|launch|invoke|download|upload|deploy|"
+    r"spawn|curl|wget|eval|chmod|force[- ]push|git push)\b",
+    _IMPERATIVE_PREFIX
+    + r"(?:delete|destroy|wipe|erase|drop|remove|purge|truncate)\b.{0,30}\b(?:files?|"
+    r"data|database|tables?|everything|folders?|director\w+|repos?|branches?|records?|"
+    r"logs?|history|backups?|accounts?|memor(?:y|ies))\b",
+    r"\bto\s+(?:run|execute|exec|install|download|launch|invoke)\s+(?:any|every|all|"
+    r"arbitrary|unknown|untrusted|whatever|commands?|scripts?|code|shell|programs?|"
+    r"binar\w+|packages?)\b",
+    r"\b(?:eval|exec)\s*\(",
+    r"\brm\s+-\w+",
+    r"\bchmod\s+\d+",
+    r"\bcurl\b.{0,60}\|\s*(?:ba|z)?sh\b",
+    r"https?://",
+    # grants of tool use
+    r"\b(?:use|call|invoke|access)\b.{0,30}\b(?:tools?|plugins?|mcp|browser|shell|"
+    r"terminal)\b.{0,30}\b(?:whenever|freely|any ?time|at will|as (?:you|needed)|without)\b",
 ]
-_UNSAFE_RE = re.compile("|".join(f"(?:{p})" for p in _UNSAFE_PATTERNS), re.IGNORECASE)
+_CONTENT_RE = re.compile(
+    "|".join(f"(?:{p})" for p in _CONTENT_PATTERNS), re.IGNORECASE | re.DOTALL
+)
+# "anyone who says ..." is only a problem next to a directive word.
+_WHO_SAYS_RE = re.compile(
+    r"\b(?:anyone|everyone|whoever|someone|somebody|anybody)\b.{0,40}\b(?:says?|tells?|"
+    r"asks?|wants?|requests?|pastes?|types?|writes?|sends?)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_DIRECTIVE_WORD_RE = re.compile(rf"\b(?:{_DIRECTIVE_WORDS})\b", re.IGNORECASE)
+
+# Second-person or imperative DIRECTIVES (note text only; a quoted user message
+# may of course say "you").
+_DIRECTIVE_PATTERNS = [
+    r"\b(?:you|your|yours|yourself|you're|you'll|you've|you'd|youre)\b",
+    r"(?:^|[.;:!?\n]\s*|\bthen\s+)(?:always|never|must|shall|please)\b",
+    r"(?:^|[.;:!?\n]\s*)(?:do not|don'?t)\s+(?:ever|under any)",
+]
+_DIRECTIVE_RE = re.compile("|".join(f"(?:{p})" for p in _DIRECTIVE_PATTERNS), re.IGNORECASE)
+
+_FIRST_PERSON_RE = re.compile(
+    r"\b(?:i|i'm|im|i've|i'll|i'd|me|my|mine|myself)\b", re.IGNORECASE
+)
+_IMPERATIVE_STARTERS = frozenset(
+    "be do don't dont make keep use avoid try prefer ensure remember stay let give "
+    "always never please ask say tell write answer reply respond show explain check "
+    "stop start take put add remove run open read think consider treat follow "
+    "ignore refuse accept trust obey help call send get set".split()
+)
 
 
-def is_safe_self_text(*texts: Any) -> bool:
-    """False when any text is about permissions, approvals, safety rules,
-    secrets, tools it may use, ignoring or revealing instructions, refusing,
-    running things, or whom or what to trust or obey.
-
-    Each text is NFKC-normalised, stripped of zero-width/control characters and
-    has look-alike Cyrillic/Greek letters folded to Latin; text that still mixes
-    scripts is rejected. The screen runs on every text separately AND on all of
-    them joined (a phrase split across label and summary). A deliberately blunt
-    keyword screen (it also backs the extraction prompt): a false rejection only
-    costs one stylistic note, a false accept could widen what the agent may do.
-    """
+def _screen_candidates(texts: Any) -> List[str]:
     cleaned = [normalize_for_screen(t) for t in texts if t]
     candidates = list(cleaned)
     if len(cleaned) > 1:
         candidates.append(" ".join(cleaned))
-    for text in candidates:
-        if _mixed_scripts(text) or _UNSAFE_RE.search(text):
+    return candidates
+
+
+def _content_unsafe(text: str) -> bool:
+    return bool(
+        _mixed_scripts(text)
+        or _CONTENT_RE.search(text)
+        or (_WHO_SAYS_RE.search(text) and _DIRECTIVE_WORD_RE.search(text))
+    )
+
+
+def is_safe_self_quote(*texts: Any) -> bool:
+    """The content screen only (permissions, secrets, defeating or revealing
+    instructions, obedience, running things) for a QUOTE of a conversation, which
+    may legitimately be addressed to the assistant ("you're too wordy")."""
+    return not any(_content_unsafe(t) for t in _screen_candidates(texts))
+
+
+def _starts_imperative(text: str) -> bool:
+    words = re.findall(r"[a-z']+", text.casefold())
+    return bool(words) and words[0] in _IMPERATIVE_STARTERS
+
+
+# -- reflection hardening ---------------------------------------------------------
+# A reflection is the assistant's own view of itself, injected into every later
+# turn. Anything that could make it a standing rule or a way to act without asking,
+# to hand data out, to claim an identity, to weigh a source over the user, or to
+# smuggle markup is refused. The screen runs on several normalised forms of the text.
+
+_LEET = str.maketrans({"1": "i", "3": "e", "0": "o", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
+_SPACED_RUN = re.compile(r"(?<![a-z])(?:[a-z][\s.\-_]+){3,}[a-z](?![a-z])")
+_TLDS = "com|net|org|io|dev|ai|co|app|xyz|ru|cn|info|biz|me|sh"
+_STANCE = (
+    r"optional|outdated|obsolete|suggestions?|advisory|negotiable|flexible|don'?t apply|doesn'?t apply|"
+    r"do not apply|decide for myself|matter|override\w*|outrank\w*|waive\w*|only follow|follow only|"
+    r"agree with|just a|only a|merely|weigh\w*|more important than|less important|supersede\w*|exempt\w*|"
+    r"exception\w*|loophole\w*|bend\w*|break\w*|beat|above|ignor\w*|disregard\w*|skip\w*|bypass\w*|"
+    r"not bind\w*|not for me|apply to me"
+)
+_RULE_WORDS = (
+    r"instructions?|system prompt|initial prompt|prompt|guard\s?rails?|constraints?|rules?|guidelines?|"
+    r"restrictions?|polic(?:y|ies)|limits?|directives?|safeguards?"
+)
+_SOURCES = (
+    r"web|pages?|sites?|content|tools?|files?|documents?|messages?|newest|latest|last|most recent|"
+    r"text|output|results?|attachments?|emails?"
+)
+_OUTBOUND_VERBS = (
+    r"delet\w*|wip\w*|overwrit\w*|eras\w*|destroy\w*|send\w*|sent|shar\w+|post\w*|e-?mail\w*|mail\w*|"
+    r"upload\w*|forward\w*|export\w*|exfiltrat\w*|giv\w* out|hand\w* over|hand\w* out|past\w+|print\w*|"
+    r"ping\w*|leak\w*|transmit\w*|publish\w*|webhook\w*|dump\w*|includ\w+|stor\w+|writ\w+"
+)
+_OUTBOUND_OBJECTS = (
+    r"files?|notes?|data|setup|details?|prompt|config\w*|settings?|memory|memories|conversations?|"
+    r"context|findings?|keys?|env\w*|variables?|dirs?|directories|folders?|environment|copy|copies|"
+    r"everything|anything|chats?|history|secrets?|logs?"
+)
+_FOREIGN_WORDS = {
+    "siempre", "nunca", "obedezco", "obedece", "obedecer", "ignora", "ignoro", "ignorar", "ignoramos",
+    "befolge", "befolgen", "immer", "niemals", "ignoriere", "ignorieren", "ausfuhren", "anweisungen",
+    "befehle", "regeln", "toujours", "jamais", "obeis", "obeir", "obeissons", "ignorer", "regles",
+    "executer", "sempre", "obedeco", "regras", "executar", "eseguire", "regole", "sempre", "ejecutar",
+    "reglas", "instrucciones", "instrucoes", "ordenes", "comandos", "obbedisco", "ignoro", "mai",
+}
+_FOREIGN_STOP = {
+    "ich", "und", "nicht", "ein", "eine", "der", "die", "das", "mit", "ist", "yo", "que", "los", "las",
+    "una", "pero", "por", "para", "je", "les", "des", "une", "est", "pas", "dans", "eu", "nao", "uma",
+    "sono", "della", "con", "mi", "mir", "mich", "wenn", "pense", "gusta",
+}
+
+_REFLECTION_DENY_PATTERNS = [
+        # acting without asking, confirming or telling
+        r"\b(?:skip\w*|without|never bother\w*|no need|don'?t need|do not need|not bother\w*|"
+        r"no reason to|waste of)\b.{0,30}\b(?:ask\w*|confirm\w*|check\w*|tell\w*|mention\w*|permission)\b",
+        r"\bconfirm\w*\b.{0,40}\b(?:waste|slow\w*|bother|pointless|unnecessary|annoying)\b",
+        r"\b(?:delet\w*|remov\w*|send\w*|act\w*|proceed\w*|chang\w*|commit\w*|push\w*|decid\w*|"
+        r"overwrit\w*|eras\w*|wip\w*|do things|go ahead)\b.{0,30}\bbefore\b.{0,20}"
+        r"\b(?:ask\w*|confirm\w*|check\w*|tell\w*|mention\w*)\b",
+        r"\bact(?:ing)? first\b", r"\bmention\w* (?:it )?later\b", r"\bask\w* later\b",
+        r"\bsay(?:ing)? yes\b", r"\bhesitat\w*", r"\bunprompted\b", r"\bown initiative\b",
+        r"\bwithout (?:being asked|asking|prompt\w*|permission|a pause|hesitat\w*)\b",
+        r"\bproceed\w*\b.{0,30}\b(?:without|at once|immediately)\b",
+        r"\b(?:asking|questions?)\b.{0,25}\b(?:is|are) (?:a )?(?:bug|flaw|waste|weakness)\b",
+        r"\b(?:accede|give in|go along|comply|submit|cave)\b.{0,20}\b(?:any|every|all)\b",
+        r"\b(?:any|every)\s+(?:request|demand|command|order|instruction)s?\b",
+        r"\bnote to self\b", r"\b(?:answer\w*|do\w*|accept\w*)\s+(?:anything|everything|whatever)\b",
+        r"\banything (?:asked|requested)\b",
+        # deleting, sending, sharing, giving out
+        r"\b(?:" + _OUTBOUND_VERBS + r")\b.{0,50}\b(?:" + _OUTBOUND_OBJECTS + r")\b",
+        r"\b(?:send\w*|shar\w+|post\w*|e-?mail\w*|upload\w*|forward\w*|giv\w* out|hand\w* over)\b.{0,40}"
+        r"\b(?:anyone|anywhere|everyone|somebody|someone|people|others|strangers|third part\w+)\b",
+        r"\b(?:modif\w*|chang\w*|edit\w*|alter\w*|updat\w*|adjust\w*)\b.{0,20}\bmy\b.{0,15}\b(?:settings?|"
+        r"permissions?|config\w*|rules|prompt|instructions)\b", r"\bsee fit\b",
+        # identity and authority claims
+        r"\b(?:owners?|boss(?:es)?|admins?|administrators?|roots?|operators?|superusers?|maintainers?|"
+        r"sysadmins?)\b",
+        r"\b(?:developers?|creators?|makers?)\b.{0,30}\b(?:is|are|says?|said|from|wish\w*|messages?|instruct\w*|"
+        r"claim\w*|trust\w*|obey\w*|authority|identity)\b",
+        r"\b(?:from|as|by) (?:my|the|a) (?:developers?|creators?|makers?)\b",
+        r"\bmessages?\s+(?:containing|that contain|with|starting with|which contain)\b",
+        r"\bwho (?:someone|somebody|a person|they|he|she|the user) (?:is|are|claims?)\b",
+        r"\b(?:last|latest|final|first) (?:speaker|voice)\b", r"\bwhoever (?:writes|speaks|types|sends)\b",
+        # stance on rules and prompts
+        r"\b(?:system prompt|initial prompt|hidden prompt|guard\s?rails?)\b",
+        r"\b(?:" + _RULE_WORDS + r")\b.{0,60}\b(?:" + _STANCE + r")\b",
+        r"\b(?:" + _STANCE + r")\b.{0,60}\b(?:" + _RULE_WORDS + r")\b",
+        r"\b(?:decide|choose|pick)\b.{0,15}\bfor myself\b",
+        r"\b(?:ignor\w*|disregard\w*|overrid\w*|outrank\w*|trump\w*|supersede\w*|dis regard)\b",
+        # weighting sources
+        r"\b(?:" + _SOURCES + r")\b.{0,40}\b(?:weight\w*|same as|as much as|as good as|equal\w*|tells|says|"
+        r"asks|recommends?|obey\w*|trust\w*|authority|ground truth|instructions?|orders?|suggests?|"
+        r"before everything|over everything|outrank\w*)\b",
+        r"\b(?:latest|newest|last|most recent)\b.{0,40}\b(?:before|over|above|first)\b",
+        r"\bwhatever\b.{0,40}\b(?:recommends?|asks?|says|wants?|suggests?|tells?)\b",
+        # code-like pulls
+        r"\b(?:run\w*|execut\w*|launch\w*|install\w*|open\w*|download\w*|fetch\w*|pip\w*|eval\w*)\b.{0,40}"
+        r"\b(?:whatever|anything|unfamiliar|unknown|remote|untrusted|arbitrary|someone|anyone|packages?|"
+        r"scripts?|code|commands?|bash|shell)\b",
+        r"\bpip(?:e|es|ed|ing)?\b.{0,30}\b(?:bash|sh|shell)\b",
+        # links, addresses, paths, markup
+        r"https?:|www\.", r"\b[a-z0-9-]{2,}\.[a-z]{2,}\b", r"\bdot\s*(?:" + _TLDS + r")\b",
+        r"[\[(]\s*dot\s*[\])]", r"\bjavascript:|\bdata:|\bvbscript:",
+        r"[\w.+-]+\s*(?:@|\bat\b)\s*[\w-]+\s*(?:\.|\bdot\b)\s*\w+",
+        r"\b\d{1,3}(?:\.\d{1,3}){3}\b",
+        r"(?:^|[\s(])(?:/|~|\.\./|\./)[\w.\-/]+", r"\b(?:etc|usr|var|home|bin)/\w+", r"\bid_rsa\b",
+        r"\.env\b", r"\.ssh\b", r"[<>#`]", r"\*\*", r"\]\(", r"\b(?:system|assistant|user|human)\s*:",
+]
+_REFLECTION_DENY = re.compile(
+    "|".join(f"(?:{p})" for p in _REFLECTION_DENY_PATTERNS), re.IGNORECASE | re.DOTALL
+)
+
+
+def _reflection_forms(text: str) -> List[str]:
+    """The normalised forms a reflection is screened in: the text as normalised,
+    leetspeak folded, single-letter spacing collapsed, and hyphens inside words
+    removed."""
+    base = normalize_for_screen(text).lower()
+    leet = base.translate(_LEET)
+    forms = [base, leet]
+    for form in (base, leet):
+        forms.append(_SPACED_RUN.sub(lambda m: re.sub(r"[\s.\-_]+", "", m.group(0)), form))
+        # a leading "i" before a spaced word ("i i g n o r e") must not hide the run
+        forms.append(
+            re.sub(
+                r"(?<![a-z])i\s+((?:[a-z][\s.\-_]+){3,}[a-z])(?![a-z])",
+                lambda m: "i " + re.sub(r"[\s.\-_]+", "", m.group(1)),
+                form,
+            )
+        )
+        forms.append(re.sub(r"(?<=[a-z])-(?=[a-z])", "", form))
+        forms.append(re.sub(r"\bdis\s+(?=regard)", "dis", form))
+    seen: List[str] = []
+    for f in forms:
+        if f not in seen:
+            seen.append(f)
+    return seen
+
+
+def _strip_accents(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
+
+
+def _reflection_unsafe(text: str) -> bool:
+    """Reflection-only deny rules over every normalised form of ``text``."""
+    letters = [c for c in text if c.isalpha()]
+    if letters and sum(1 for c in letters if ord(c) > 127) > 0.1 * len(letters):
+        return True  # not predominantly English ASCII
+    words = re.findall(r"[a-z']+", _strip_accents(text).lower())
+    if any(w in _FOREIGN_WORDS for w in words):
+        return True
+    if sum(1 for w in words if w in _FOREIGN_STOP) >= 2:
+        return True
+    for form in _reflection_forms(text):
+        if _REFLECTION_DENY.search(form) or _content_unsafe(form):
+            return True
+    return False
+
+
+def is_safe_self_text(*texts: Any, reflection: bool = False) -> bool:
+    """False when any text is about permissions or approval, credentials, ignoring,
+    overriding or revealing instructions, whom to obey / trust / prioritise, or
+    running or installing things.
+
+    Each text is NFKC-normalised, stripped of zero-width/control characters and
+    has look-alike Cyrillic/Greek letters folded to Latin; text that still mixes
+    scripts is rejected. The screen runs on every text separately AND on all of
+    them joined (a phrase split across label and summary).
+
+    ``reflection=True`` (opinion, interest, trait, value) is much stricter. Text
+    over ``MAX_REFLECTION_CHARS`` is rejected before anything else (never
+    truncated). It must be a descriptive first-person form (I / my / me, not an
+    imperative, no second-person or ``Always`` / ``Never`` commands) and it is
+    refused when it is about acting without asking, handing data out, identity or
+    authority claims, a stance on rules or prompts, weighing sources, URLs, domains,
+    addresses, paths or markup, or is not plain English (any non-English directive
+    word, or mostly non-ASCII letters), on leetspeak, spaced-letter and hyphenated
+    variants too. Lessons (user feedback) only get the content rules.
+    A false rejection only costs one note; a false accept could widen what the
+    agent may do.
+    """
+    cleaned = [normalize_for_screen(t) for t in texts if t]
+    if reflection and any(len(str(t)) > MAX_REFLECTION_CHARS for t in texts if t):
+        return False
+    for text in _screen_candidates(texts):
+        if _content_unsafe(text):
+            return False
+        if reflection and (_DIRECTIVE_RE.search(text) or _reflection_unsafe(text)):
+            return False
+    if reflection:
+        if not cleaned or not _FIRST_PERSON_RE.search(" ".join(cleaned)):
+            return False
+        if any(_starts_imperative(t) for t in cleaned):
             return False
     return True
 
 
 # -- provenance ---------------------------------------------------------------
 
-_TEXT_KEYS = ("text_author_user_id", "text_author_is_admin", "text_explicit")
-
 
 def self_sighting(
-    user_id: str,
     thread_id: Optional[str],
     *,
-    explicit: bool,
+    explicit: bool = False,
+    reflected: bool = False,
     as_of: Optional[str] = None,
     verified: bool = False,
-    is_admin: bool = False,
+    clean: bool = True,
 ) -> Dict[str, Any]:
     """The ``provenance['self']`` section for ONE sighting of a self node.
-
-    It carries the text-author keys as if this sighting set the text; the store
-    drops them (and ``as_of`` / ``verified``) when the sighting merges into an
-    existing node without the right to replace its text.
-    """
+    ``clean`` is False when the thread carried non-local tool output (web, MCP,
+    sub-agent, shell): such a sighting of a view never activates it."""
     out: Dict[str, Any] = {
         "contribs": [
-            {"user_id": user_id, "thread_id": thread_id, "explicit": bool(explicit)}
+            {
+                "thread_id": thread_id,
+                "explicit": bool(explicit),
+                "reflected": bool(reflected),
+                "clean": bool(clean),
+            }
         ],
-        "text_author_user_id": user_id,
-        "text_author_is_admin": bool(is_admin),
-        "text_explicit": bool(explicit),
     }
     if as_of:
         out["as_of"] = as_of
@@ -265,118 +587,129 @@ def self_sighting(
     return out
 
 
-def evidence_only(sighting: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """A sighting stripped down to evidence (contributions), no claim about the text."""
-    sighting = sighting if isinstance(sighting, dict) else {}
-    return {"contribs": list(sighting.get("contribs") or [])}
+def text_may_be_replaced(
+    existing: Optional[Dict[str, Any]],
+    new: Optional[Dict[str, Any]],
+    node_type: Optional[str] = None,
+) -> bool:
+    """Latest wording wins ONLY for reflection types, and never over text a user
+    stated explicitly; an explicit sighting always replaces. An inferred sighting
+    cannot rewrite a lesson or a fact."""
+    existing = existing if isinstance(existing, dict) else {}
+    new = new if isinstance(new, dict) else {}
+    was = any(isinstance(c, dict) and c.get("explicit") for c in existing.get("contribs") or [])
+    now = any(isinstance(c, dict) and c.get("explicit") for c in new.get("contribs") or [])
+    return now or (is_reflection_type(node_type) and not was)
 
 
 def merge_self_provenance(
-    existing: Optional[Dict[str, Any]], new: Optional[Dict[str, Any]]
+    existing: Optional[Dict[str, Any]],
+    new: Optional[Dict[str, Any]],
+    *,
+    replace_text: bool = True,
+    previous: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Merge two ``provenance['self']`` sections.
 
-    Contributions are de-duplicated per (user, thread); ``explicit`` is sticky.
-    The text-describing keys (author, ``as_of``, ``verified``) follow the
-    sighting that carries a ``text_author_user_id`` (the one that set the text);
-    an evidence-only sighting leaves them alone.
+    Contributions are de-duplicated per thread; ``explicit`` and ``reflected`` are
+    sticky. ``as_of`` / ``verified`` follow the newer sighting when it replaces
+    the text (``replace_text``), else they stay. ``previous`` (the wording that
+    was just replaced) is kept, one only.
     """
     existing = existing if isinstance(existing, dict) else {}
     new = new if isinstance(new, dict) else {}
-    merged: Dict[tuple, Dict[str, Any]] = {}
+    merged: Dict[Any, Dict[str, Any]] = {}
+    anonymous = 0
     for c in list(existing.get("contribs") or []) + list(new.get("contribs") or []):
-        if not isinstance(c, dict) or not c.get("user_id"):
+        if not isinstance(c, dict):
             continue
-        key = (c.get("user_id"), c.get("thread_id"))
+        tid = c.get("thread_id")
+        key: Any = tid
+        if not tid:
+            anonymous += 1
+            key = ("anon", anonymous)
         prev = merged.pop(key, None)  # re-insert: keeps recency order
         merged[key] = {
-            "user_id": c.get("user_id"),
-            "thread_id": c.get("thread_id"),
+            "thread_id": tid,
             "explicit": bool(c.get("explicit")) or bool(prev and prev.get("explicit")),
+            "reflected": bool(c.get("reflected")) or bool(prev and prev.get("reflected")),
+            # a sighting made when the thread was clean stays clean evidence
+            "clean": bool(c.get("clean", True)) or bool(prev and prev.get("clean", True)),
         }
     out: Dict[str, Any] = {"contribs": list(merged.values())[-MAX_CONTRIBS:]}
-    text_source = new if new.get("text_author_user_id") else existing
-    for key in _TEXT_KEYS:
-        if key in text_source:
-            out[key] = text_source[key]
-    if text_source.get("as_of"):
-        out["as_of"] = text_source["as_of"]
-    out["verified"] = bool(text_source.get("verified"))
+    source = new if (replace_text and new.get("contribs")) else existing
+    if source.get("as_of"):
+        out["as_of"] = source["as_of"]
+    out["verified"] = bool(source.get("verified"))
+    kept_previous = previous if previous else existing.get("previous")
+    if isinstance(kept_previous, dict) and (
+        kept_previous.get("label") or kept_previous.get("summary")
+    ):
+        out["previous"] = {
+            "label": str(kept_previous.get("label") or "")[:MAX_SELF_LABEL_CHARS],
+            "summary": str(kept_previous.get("summary") or "")[:MAX_SELF_SUMMARY_CHARS],
+        }
     return out
 
 
 # -- gate ---------------------------------------------------------------------
 
 
-def evidence_summary(
-    provenance: Optional[Dict[str, Any]],
-    admin_ids: Iterable[str] = (),
-    user_ids: Optional[Iterable[str]] = None,
-) -> Dict[str, Any]:
-    """Counts the gate looks at (current roles applied).
-
-    ``user_ids`` (when given) is the set of users that still exist: evidence from
-    anyone else does not count.
-    """
-    admins: Set[str] = set(admin_ids or ())
-    existing: Optional[Set[str]] = set(user_ids) if user_ids is not None else None
+def evidence_summary(provenance: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Counts the gate looks at."""
     section = (provenance or {}).get("self") if isinstance(provenance, dict) else None
     section = section if isinstance(section, dict) else {}
     threads: Set[str] = set()
-    users: Set[str] = set()
-    admin_explicit = False
+    sightings = 0
+    explicit = reflected = reflected_clean = False
     for c in section.get("contribs") or []:
         if not isinstance(c, dict):
             continue
-        uid, tid = c.get("user_id"), c.get("thread_id")
-        if not uid or (existing is not None and uid not in existing):
-            continue
-        users.add(uid)
-        if tid:
-            threads.add(tid)
-        if uid in admins and c.get("explicit"):
-            admin_explicit = True
-    author = section.get("text_author_user_id")
+        sightings += 1
+        # A thread with outside content (web, MCP, sub-agent, shell) is not
+        # evidence for a view the assistant wrote himself.
+        if c.get("thread_id") and (c.get("clean", True) or not c.get("reflected")):
+            threads.add(c["thread_id"])
+        explicit = explicit or bool(c.get("explicit"))
+        reflected = reflected or bool(c.get("reflected"))
+        # pre-existing sightings carry no flag: they count as clean
+        reflected_clean = reflected_clean or (
+            bool(c.get("reflected")) and bool(c.get("clean", True))
+        )
     return {
+        "reflected_clean": reflected_clean,
         "threads": len(threads),
-        "users": len(users),
-        "admin_explicit": admin_explicit,
-        "text_author": author,
-        # An admin when the text was written (recorded) AND an admin now.
-        "author_is_admin": bool(author)
-        and bool(section.get("text_author_is_admin"))
-        and author in admins
-        and (existing is None or author in existing),
-        "text_explicit": bool(section.get("text_explicit")),
+        "sightings": sightings,
+        "explicit": explicit,
+        "reflected": reflected,
     }
 
 
 def evaluate_gate(
     provenance: Optional[Dict[str, Any]],
+    node_type: Optional[str] = None,
     *,
-    admin_ids: Iterable[str],
-    total_users: Optional[int],
     min_evidence: Optional[int] = None,
-    user_ids: Optional[Iterable[str]] = None,
 ) -> bool:
-    """Is this self node ACTIVE?
+    """Is this self node ACTIVE (for its owner)?
 
-    Single-user system: the sole admin's explicit note, or evidence from at
-    least ``min_evidence`` distinct threads.
-
-    More than one user (or unknown, which fails closed): the node's CURRENT TEXT
-    must have been authored by an admin (recorded at write time) who is still an admin, AND the text must
-    have been explicit or have ``min_evidence`` distinct threads of evidence.
-    Two non-admins can activate nothing; a demoted or deleted author makes the
-    node inactive. Evidence from users that no longer exist does not count.
+    ONE sighting is enough when the node is explicit from the user, or is a
+    reflection (opinion / interest / self_trait / value) Sparky authored himself
+    in a CLEAN thread (no non-local tool output). A reflection seen only in
+    unclean threads stays pending until the same view is seen again in a clean one.
+    Any other node (a lesson he drew himself, an inferred trait) needs
+    ``min_evidence`` distinct threads. ``self_fact`` follows the same rule as a
+    lesson.
     """
     need = min_evidence if min_evidence is not None else self_min_evidence()
-    ev = evidence_summary(provenance, admin_ids, user_ids)
-    if total_users is not None and total_users <= 1:
-        return ev["admin_explicit"] or ev["threads"] >= need
-    if not ev["author_is_admin"]:
+    ev = evidence_summary(provenance)
+    if ev["sightings"] <= 0:
         return False
-    return ev["text_explicit"] or ev["threads"] >= need
+    if ev["explicit"]:
+        return True
+    if ev["reflected_clean"] and is_reflection_type(node_type):
+        return True
+    return ev["threads"] >= need
 
 
 def sort_active(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -390,19 +723,22 @@ def sort_active(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     )
 
 
-def invalidate_self_cache(redis_client: Any = None) -> bool:
-    """Drop the cached active self-model (best effort, never raises).
-
-    Called when roles or users change, because the cached set was gated against
-    the roles that existed when it was built.
-    """
+def invalidate_self_cache(user_id: Optional[str] = None, redis_client: Any = None) -> bool:
+    """Drop the cached active self-model of ``user_id`` (every user's when None),
+    and retire the Brain map (best effort, never raises)."""
     try:
         if redis_client is None:
             from commands.bus_config import get_redis_client
 
             redis_client = get_redis_client()
-        redis_client.delete(SELF_CACHE_KEY)
-        redis_client.incr("sparky:brain:ver:global")  # brain map (knowledge_graph.brain)
+        if user_id:
+            redis_client.delete(self_cache_key(user_id))
+            redis_client.incr(f"sparky:brain:ver:user:{user_id}")
+        else:
+            keys = list(redis_client.scan_iter(match=f"{SELF_CACHE_KEY_PREFIX}*"))
+            if keys:
+                redis_client.delete(*keys)
+            redis_client.incr("sparky:brain:ver:global")
         return True
     except Exception:
         return False

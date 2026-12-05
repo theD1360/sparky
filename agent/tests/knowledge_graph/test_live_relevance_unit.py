@@ -180,9 +180,9 @@ async def test_nothing_changed_emits_nothing(published_resource_events):
     assert published_resource_events == []
 
 
-async def test_self_change_notifies_everyone(published_resource_events):
-    await make_compiler().self_changed()
-    assert seen(published_resource_events) == [("knowledge", "updated", "all", None)]
+async def test_self_change_notifies_only_its_owner(published_resource_events):
+    await make_compiler().self_changed("u")
+    assert seen(published_resource_events) == [("knowledge", "updated", "user", "u")]
 
 
 async def test_events_carry_no_content(published_resource_events):

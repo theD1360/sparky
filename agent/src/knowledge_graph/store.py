@@ -34,14 +34,15 @@ from knowledge_graph.schema import (
     subject_key_of,
 )
 from knowledge_graph.self_model import (
+    REFLECTION_TYPES,
     SELF_NODE_TYPES,
     evaluate_gate,
-    evidence_only,
     evidence_summary,
     is_safe_self_text,
     merge_self_provenance,
     self_min_evidence,
     sort_active,
+    text_may_be_replaced,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,7 +168,7 @@ def _merge_summary(existing: Optional[str], new: Optional[str]) -> str:
 def _check_scope(
     namespace: str, user_id: Optional[str], private: bool = False
 ) -> None:
-    """Domain and self nodes are global (no user); persona nodes need an owner.
+    """Domain nodes are global (no user); persona and self nodes need an owner.
 
     ``private=True`` (domain only) is the explicit opt-in for a PRIVATE domain
     node: knowledge learned from one user's conversations, stored with that
@@ -184,8 +185,8 @@ def _check_scope(
         if user_id is not None and not private:
             raise ValueError("domain namespace must not have a user_id")
     elif namespace == "self":
-        if user_id is not None:
-            raise ValueError("self namespace must not have a user_id")
+        if not user_id:
+            raise ValueError("self namespace requires a user_id")
     else:
         raise ValueError(f"unknown namespace: {namespace!r}")
 
@@ -221,7 +222,7 @@ class KGStore:
         """Take a transaction-scoped advisory lock for one node scope.
 
         One lock for the shared domain namespace, one per user for that user's
-        PRIVATE domain nodes (``private=True``), one for the global self
+        PRIVATE domain nodes (``private=True``), one per user for the self
         namespace, one per user for persona. Callers
         that run find-then-insert / read-modify-write node sequences must hold
         it so concurrent writers serialise. Released at commit/rollback. When
@@ -232,7 +233,7 @@ class KGStore:
         if namespace == "domain":
             scope = f"domain:{user_id}" if private else "domain"
         else:
-            scope = namespace if namespace == "self" else f"persona:{user_id}"
+            scope = f"{namespace}:{user_id}"
         await session.execute(
             text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
             {"k": f"kg_scope:{scope}"},
@@ -268,7 +269,7 @@ class KGStore:
         _check_scope(namespace, user_id, private)
         scope = (
             "user_id = :user_id"
-            if namespace == "persona" or private
+            if namespace in ("persona", "self") or private
             else "user_id IS NULL"
         )
         type_filter = "AND node_type = ANY(:node_types)" if node_types else ""
@@ -283,7 +284,7 @@ class KGStore:
                 " AND COALESCE(provenance->'subject'->>'key', '') = :subject_key"
             )
             params["subject_key"] = subject_key
-        if namespace == "persona" or private:
+        if namespace in ("persona", "self") or private:
             params["user_id"] = user_id
         if node_types:
             params["node_types"] = list(node_types)
@@ -435,6 +436,10 @@ class KGStore:
                     subject_key_of(provenance),
                     session=s,
                 )
+            if namespace == "self" and not matches:
+                matches = await self._find_self_label(
+                    user_id, node_type, label, session=s
+                )
             if not matches:
                 # Persona and self nodes only ever merge with the same type: a
                 # "goal" must never swallow a "fact", a "lesson" never a
@@ -462,22 +467,46 @@ class KGStore:
             if matches:
                 match = matches[0]
                 if namespace == "self":
-                    # TEXT OWNERSHIP: a merge never appends. The text is only
-                    # replaced when the caller says the sighting may (an admin);
-                    # otherwise this sighting is evidence only.
-                    replaced = bool(replace_summary and (label or "").strip())
+                    # Latest wording wins for reflections only (one previous wording
+                    # is kept in the provenance), and never over text a user stated
+                    # explicitly; an inferred sighting cannot rewrite a lesson.
+                    old_prov = match.get("provenance") or {}
+                    replaced = bool(
+                        (label or "").strip()
+                        and (summary or "").strip()
+                        and text_may_be_replaced(
+                            old_prov.get("self"), provenance.get("self"), node_type
+                        )
+                    )
+                    previous = None
+                    if replaced and (
+                        (match.get("label") or "") != (label or "")
+                        or (match.get("summary") or "") != (summary or "").strip()
+                    ):
+                        previous = {
+                            "label": match.get("label") or "",
+                            "summary": match.get("summary") or "",
+                        }
                     merged_summary = (
                         (summary or "").strip()[:SUMMARY_CAP]
                         if replaced
                         else match.get("summary") or ""
                     )
-                    new_prov = provenance
-                    if not replaced:
-                        new_prov = {
-                            **{k: v for k, v in provenance.items() if k != "self"},
-                            "self": evidence_only(provenance.get("self")),
-                        }
-                    merged_prov = merge_node_provenance(match.get("provenance"), new_prov)
+                    merged_prov = {
+                        **{k: v for k, v in old_prov.items() if k != "self"},
+                        "self": merge_self_provenance(
+                            old_prov.get("self"),
+                            provenance.get("self"),
+                            replace_text=replaced,
+                            previous=previous,
+                        ),
+                    }
+                    if replaced:
+                        entry = _source_entry(provenance)
+                        sources = [dict(x) for x in (old_prov.get("sources") or [])]
+                        if not sources or sources[-1] != entry:
+                            sources.append(entry)
+                        merged_prov["sources"] = sources[-SOURCES_CAP:]
                 else:
                     explicit_replace = bool(
                         replace_summary and (summary or "").strip()
@@ -554,7 +583,7 @@ class KGStore:
         scope (shared domain, a user's private domain, a user's persona, self)."""
         scope = (
             "user_id = :user_id"
-            if namespace == "persona" or private
+            if namespace in ("persona", "self") or private
             else "user_id IS NULL"
         )
         params: Dict[str, Any] = {"id": node_id, "namespace": namespace}
@@ -2907,76 +2936,93 @@ class KGStore:
         ]
 
 
-    # -- self namespace (Sparky's model of itself, global) -----------------------
+    # -- self namespace (Sparky's model of itself, one per user) -------------------
 
-    async def self_gate_context(self, *, session: Any = None) -> Dict[str, Any]:
-        """Who counts as admin, which users exist and how many (for the self gate).
-
-        Only active users count (a deleted or deactivated user is neither an
-        authority nor a source of evidence). ``total_users`` is None when it
-        cannot be read: the gate then fails closed.
-        """
-        try:
-            async with self.session(session) as s:
-                admins = {
-                    r[0]
-                    for r in (
-                        await s.execute(
-                            text(
-                                "SELECT DISTINCT r.user_id FROM user_roles r "
-                                "JOIN users u ON u.id = r.user_id "
-                                "WHERE r.role = 'admin' AND u.is_active"
-                            )
-                        )
-                    ).all()
-                }
-                user_ids = {
-                    r[0]
-                    for r in (
-                        await s.execute(text("SELECT id FROM users WHERE is_active"))
-                    ).all()
-                }
-            return {
-                "admin_ids": admins,
-                "user_ids": user_ids,
-                "total_users": len(user_ids),
-            }
-        except Exception:
-            logger.warning("Could not read users/roles for the self gate", exc_info=True)
-            return {"admin_ids": set(), "user_ids": set(), "total_users": None}
-
-    async def user_is_admin(self, user_id: Optional[str], *, session: Any = None) -> bool:
-        if not user_id:
-            return False
-        ctx = await self.self_gate_context(session=session)
-        return user_id in ctx["admin_ids"]
-
-    async def count_self_nodes(self, *, session: Any = None) -> int:
+    async def count_self_nodes(self, user_id: str, *, session: Any = None) -> int:
+        """Self nodes ``user_id`` holds (the per-user cap counts these)."""
         async with self.session(session) as s:
             return int(
                 (
                     await s.execute(
                         text(
                             "SELECT count(*) FROM kg_nodes "
-                            "WHERE namespace = CAST('self' AS kg_namespace)"
-                        )
+                            "WHERE namespace = CAST('self' AS kg_namespace) "
+                            "AND user_id = :user_id"
+                        ),
+                        {"user_id": user_id},
                     )
                 ).scalar()
                 or 0
             )
 
+    async def count_recent_reflections(
+        self, user_id: str, hours: int = 24, *, session: Any = None
+    ) -> int:
+        """Reflections (opinion, interest, trait, value) ``user_id`` created in the
+        last ``hours`` hours (by ``created_at``): the rolling per-user limit."""
+        async with self.session(session) as s:
+            return int(
+                (
+                    await s.execute(
+                        text(
+                            "SELECT count(*) FROM kg_nodes "
+                            "WHERE namespace = CAST('self' AS kg_namespace) "
+                            "AND user_id = :user_id AND node_type = ANY(:types) "
+                            "AND created_at > now() - make_interval(hours => :hours)"
+                        ),
+                        {
+                            "user_id": user_id,
+                            "types": list(REFLECTION_TYPES),
+                            "hours": int(hours),
+                        },
+                    )
+                ).scalar()
+                or 0
+            )
+
+    async def _find_self_label(
+        self, user_id: str, node_type: str, label: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """The user's self node of this type whose normalised label equals
+        ``label`` (the same view worded the same way merges whatever the
+        embedding says)."""
+        key = normalize_label(label)
+        if not key:
+            return []
+        sql = text(
+            """
+            SELECT id, node_type, label, summary, provenance
+            FROM kg_nodes
+            WHERE namespace = CAST('self' AS kg_namespace)
+              AND user_id = :user_id AND node_type = :node_type
+              AND lower(regexp_replace(btrim(label), '\\s+', ' ', 'g')) = :key
+            ORDER BY created_at LIMIT 1
+            """
+        )
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    sql, {"user_id": user_id, "node_type": node_type, "key": key}
+                )
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
     async def list_self(
         self,
+        user_id: str,
         *,
         decay_rate: float = 0.05,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Every self node with its evidence summary and ``active`` flag.
+        """Every self node of ``user_id`` with its evidence summary and ``active``
+        flag (another user's nodes are never returned).
 
         Sorted for display: active first (lessons first, then decayed score),
         then pending ones by recency. ``score`` decays with the node's age since
         its last update (``decay_rate`` per day), like the persona query.
         """
+        if not user_id:
+            return []
         sql = text(
             """
             SELECT id, node_type, label, summary, provenance, created_at, updated_at,
@@ -2987,7 +3033,7 @@ class KGStore:
                    ) AS score
             FROM kg_nodes
             WHERE namespace = CAST('self' AS kg_namespace)
-              AND user_id IS NULL
+              AND user_id = :user_id
               AND node_type = ANY(:types)
             """
         )
@@ -2996,28 +3042,33 @@ class KGStore:
                 dict(r)
                 for r in (
                     await s.execute(
-                        sql, {"decay_rate": decay_rate, "types": list(SELF_NODE_TYPES)}
+                        sql,
+                        {
+                            "decay_rate": decay_rate,
+                            "types": list(SELF_NODE_TYPES),
+                            "user_id": user_id,
+                        },
                     )
                 )
                 .mappings()
                 .all()
             ]
-            ctx = await self.self_gate_context(session=s)
         need = self_min_evidence()
         for row in rows:
             prov = row.get("provenance") or {}
-            ev = evidence_summary(prov, ctx["admin_ids"], ctx["user_ids"])
+            ev = evidence_summary(prov)
             section = prov.get("self") or {}
             row["evidence_count"] = ev["threads"]
+            row["explicit"] = ev["explicit"]
             row["as_of"] = section.get("as_of")
             row["verified"] = bool(section.get("verified"))
-            row["safe"] = is_safe_self_text(row.get("label"), row.get("summary"))
+            row["safe"] = is_safe_self_text(
+                row.get("label"),
+                row.get("summary"),
+                reflection=row.get("node_type") in REFLECTION_TYPES,
+            )
             row["active"] = row["safe"] and evaluate_gate(
-                prov,
-                admin_ids=ctx["admin_ids"],
-                total_users=ctx["total_users"],
-                min_evidence=need,
-                user_ids=ctx["user_ids"],
+                prov, row.get("node_type"), min_evidence=need
             )
         active = sort_active([r for r in rows if r["active"]])
         pending = sorted(
@@ -3029,16 +3080,33 @@ class KGStore:
 
     async def active_self(
         self,
+        user_id: str,
         *,
         limit: int = 12,
+        view_limit: Optional[int] = None,
         decay_rate: float = 0.05,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """ACTIVE self nodes (see ``self_model.evaluate_gate``), lessons first,
-        then by decayed weight, at most ``limit``. Rows that fail the safety
-        screen are never returned, whatever is stored."""
-        rows = await self.list_self(decay_rate=decay_rate, session=session)
-        return [r for r in rows if r["active"]][: max(0, limit)]
+        """ACTIVE self nodes of ``user_id`` (see ``self_model.evaluate_gate``):
+        at most ``limit`` lessons / facts (lessons first, then by decayed
+        weight) and at most ``view_limit`` reflections (strongest, most recent
+        first; ``None`` = ``limit``). Rows that fail the safety screen are never
+        returned, whatever is stored."""
+        rows = await self.list_self(user_id, decay_rate=decay_rate, session=session)
+        active = [r for r in rows if r["active"]]
+        views = view_limit if view_limit is not None else limit
+        lessons = [r for r in active if r["node_type"] not in REFLECTION_TYPES]
+        reflections = [r for r in active if r["node_type"] in REFLECTION_TYPES]
+        # user-explicit first, then the most evidence, then the most recent
+        reflections.sort(
+            key=lambda r: (
+                not r.get("explicit"),
+                -int(r.get("evidence_count") or 0),
+                -(r["updated_at"].timestamp() if hasattr(r.get("updated_at"), "timestamp") else 0.0),
+                str(r["id"]),
+            )
+        )
+        return lessons[: max(0, limit)] + reflections[: max(0, views)]
 
     async def mark_thread_tainted(
         self, thread_id: str, source: str = "mcp", *, session: Any = None
@@ -3071,27 +3139,92 @@ class KGStore:
         return row is not None
 
     async def delete_self_node(
-        self, node_id: uuid.UUID, *, session: Any = None
+        self, user_id: str, node_id: uuid.UUID, *, session: Any = None
     ) -> Optional[Dict[str, Any]]:
-        """Delete one self node (admin action). Returns the deleted row or None."""
+        """Delete one of ``user_id``'s own self nodes (never another user's).
+        Returns the deleted row or None."""
+        if not user_id:
+            return None
         sql = text(
             """
             DELETE FROM kg_nodes
             WHERE namespace = CAST('self' AS kg_namespace)
+              AND user_id = :user_id
               AND id = :id AND node_type = ANY(:types)
             RETURNING id, node_type, label, summary
             """
         )
         async with self.session(session) as s:
             row = (
-                (await s.execute(sql, {"id": node_id, "types": list(SELF_NODE_TYPES)}))
+                (
+                    await s.execute(
+                        sql,
+                        {
+                            "id": node_id,
+                            "types": list(SELF_NODE_TYPES),
+                            "user_id": user_id,
+                        },
+                    )
+                )
                 .mappings()
                 .first()
             )
         return dict(row) if row else None
 
+    async def delete_self(self, user_id: str, *, session: Any = None) -> int:
+        """Delete every self node of ``user_id`` (user deletion). Edges go with
+        their nodes by FK cascade; other users' nodes are never touched."""
+        if not user_id:
+            raise ValueError("delete_self requires a user_id")
+        async with self.session(session) as s:
+            result = await s.execute(
+                text(
+                    "DELETE FROM kg_nodes WHERE namespace = CAST('self' AS kg_namespace) "
+                    "AND user_id = :user_id"
+                ),
+                {"user_id": user_id},
+            )
+            return int(result.rowcount or 0)
+
+    async def link_self_about(
+        self,
+        user_id: str,
+        note_id: uuid.UUID,
+        entity_id: uuid.UUID,
+        provenance: Dict[str, Any],
+        *,
+        session: Any = None,
+    ) -> Dict[str, Any]:
+        """Link one of the user's self views to an entity of the SAME user with an
+        ``ABOUT`` edge on the self namespace (reinforced on repeat). Refuses (None)
+        unless the note is the user's own self node and the entity is the user's
+        own private entity."""
+        async with self.session(session) as s:
+            ok = (
+                await s.execute(
+                    text(
+                        """
+                        SELECT
+                          (SELECT count(*) FROM kg_nodes WHERE id = :note
+                             AND namespace = CAST('self' AS kg_namespace)
+                             AND user_id = :user_id) AS notes,
+                          (SELECT count(*) FROM kg_nodes WHERE id = :entity
+                             AND namespace = CAST('domain' AS kg_namespace)
+                             AND node_type = 'entity' AND user_id = :user_id) AS ents
+                        """
+                    ),
+                    {"note": note_id, "entity": entity_id, "user_id": user_id},
+                )
+            ).first()
+            if not ok or not ok[0] or not ok[1]:
+                return {"created": False, "refused": True}
+            return await self.upsert_edge(
+                note_id, entity_id, "self", ABOUT_RELATION, provenance, session=s
+            )
+
     async def find_self(
         self,
+        user_id: str,
         *,
         node_id: Optional[uuid.UUID] = None,
         embedding: Optional[Sequence[float]] = None,
@@ -3100,14 +3233,21 @@ class KGStore:
         min_similarity: float = 0.6,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Self nodes by id, or matching ``query`` by meaning or by words (all of
-        them, active or pending: for removing and showing what is stored)."""
-        params: Dict[str, Any] = {"types": list(SELF_NODE_TYPES), "k": max(1, k)}
+        """``user_id``'s own self nodes by id, or matching ``query`` by meaning or
+        by words (all of them, active or pending: for removing and showing what is
+        stored). Another user's nodes are never found."""
+        if not user_id:
+            return []
+        params: Dict[str, Any] = {
+            "types": list(SELF_NODE_TYPES),
+            "k": max(1, k),
+            "user_id": user_id,
+        }
         select = "SELECT id, node_type, label, summary, updated_at"
         base = """
             FROM kg_nodes
             WHERE namespace = CAST('self' AS kg_namespace)
-              AND user_id IS NULL AND node_type = ANY(:types)
+              AND user_id = :user_id AND node_type = ANY(:types)
         """
         if node_id is not None:
             params["id"] = node_id
@@ -3144,20 +3284,22 @@ class KGStore:
 
     async def search_self(
         self,
+        user_id: str,
         embedding: Sequence[float],
         *,
         k: int = 5,
         min_similarity: float = 0.5,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Self nodes close to ``embedding`` with their ``active`` / evidence
-        fields (pending ones included, so the caller can label them)."""
+        """``user_id``'s self nodes close to ``embedding`` with their ``active`` /
+        evidence fields (pending ones included, so the caller can label them)."""
         found = await self.find_self(
-            embedding=embedding, k=k, min_similarity=min_similarity, session=session
+            user_id, embedding=embedding, k=k, min_similarity=min_similarity,
+            session=session,
         )
         if not found:
             return []
-        by_id = {r["id"]: r for r in await self.list_self(session=session)}
+        by_id = {r["id"]: r for r in await self.list_self(user_id, session=session)}
         out = []
         for row in found:
             full = by_id.get(row["id"])
