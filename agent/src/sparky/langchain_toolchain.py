@@ -6,11 +6,12 @@ import asyncio
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
 from badmcp.config import MCPServerConfig
 from langchain_core.tools import BaseTool
 
+from sparky.tool_names import ToolEntry, ToolRegistry, assign_tool_names
 from sparky.gemini_schema import tools_with_gemini_safe_arg_schemas
 from sparky.mcp_toolkit import (
     clear_mcp_tool_cache,
@@ -67,10 +68,11 @@ def _import_mcp_client():
         raise
 
 
-# Which MCP server each loaded tool came from: tool name (as the model sees it, with or
-# without the server prefix) -> (server name, tool name as the server defines it,
-# whether the server is the git server). The approval gates use it to find the git
-# tools however the server is named in mcp.json.
+# Which built-in MCP server each loaded tool came from: tool name as the model sees it
+# -> (server name, tool name as the server defines it, whether the server is the git
+# server). The approval gates use it to find the git tools however the server is named
+# in mcp.json. Tools of user-added servers are never recorded here (they are never
+# trusted); every toolchain also keeps its own full ``registry``.
 _TOOL_ORIGINS: Dict[str, tuple] = {}
 
 
@@ -80,7 +82,7 @@ def mcp_tool_origins() -> Dict[str, tuple]:
 
 
 def _is_git_server(name: str, connection: Any) -> bool:
-    if (name or "").strip().lower() == "git":
+    if (name or "").strip().lower() == "git":  # (built-in servers only: see _expose)
         return True
     parts: List[str] = []
     if isinstance(connection, dict):
@@ -97,13 +99,17 @@ class LangChainToolchain:
     One instance per websocket connection for stateful sessions.
     """
 
-    def __init__(self, mcp_client: Any):
+    def __init__(self, mcp_client: Any, user_servers: Iterable[str] = ()):
         """Initialize the LangChain toolchain.
 
         Args:
             mcp_client: MultiServerMCPClient instance with configured MCP servers
+            user_servers: names of user-added (untrusted) servers; all others are
+                built-in. See ``sparky.tool_names`` for how tools are named.
         """
         self.client = mcp_client
+        self._user_servers = frozenset(user_servers or ())
+        self.registry = ToolRegistry()
         self._cached_tools: Optional[List[BaseTool]] = None
         self._cached_prompts: Optional[List[tuple]] = None
         self._cached_resources: Optional[List[tuple]] = None
@@ -118,12 +124,14 @@ class LangChainToolchain:
         servers: Dict[str, MCPServerConfig],
         *,
         tool_interceptors: Optional[list] = None,
+        user_servers: Iterable[str] = (),
     ) -> "LangChainToolchain":
         """Create a LangChainToolchain from MCP server configurations.
 
         Args:
             servers: Dictionary mapping server names to MCPServerConfig instances
             tool_interceptors: Optional langchain-mcp-adapters tool interceptors
+            user_servers: names in ``servers`` that the user added (untrusted)
 
         Returns:
             LangChainToolchain instance
@@ -175,16 +183,12 @@ class LangChainToolchain:
 
         MultiServerMCPClient = _import_mcp_client()
         client_kwargs: Dict[str, Any] = {}
-        # When true, LangChain tool names are prefixed with the MCP server name
-        # (e.g. filesystem_read_file vs code_read_file) to avoid collisions.
-        prefix_raw = (os.getenv("SPARKY_MCP_TOOL_NAME_PREFIX") or "").strip().lower()
-        if prefix_raw in ("1", "true", "yes", "on"):
-            client_kwargs["tool_name_prefix"] = True
+        # Tool names are decided by sparky.tool_names, not by the adapter prefix.
         if tool_interceptors:
             client_kwargs["tool_interceptors"] = tool_interceptors
 
         client = MultiServerMCPClient(connections=connections, **client_kwargs)
-        return cls(client)
+        return cls(client, user_servers=user_servers)
 
     @classmethod
     def from_connections(
@@ -192,17 +196,16 @@ class LangChainToolchain:
         connections: Dict[str, Dict[str, Any]],
         *,
         tool_interceptors: Optional[list] = None,
+        user_servers: Iterable[str] = (),
     ) -> "LangChainToolchain":
         """Create a toolchain directly from langchain-mcp-adapters connection dicts."""
         MultiServerMCPClient = _import_mcp_client()
         client_kwargs: Dict[str, Any] = {}
-        prefix_raw = (os.getenv("SPARKY_MCP_TOOL_NAME_PREFIX") or "").strip().lower()
-        if prefix_raw in ("1", "true", "yes", "on"):
-            client_kwargs["tool_name_prefix"] = True
+        # Tool names are decided by sparky.tool_names, not by the adapter prefix.
         if tool_interceptors:
             client_kwargs["tool_interceptors"] = tool_interceptors
         client = MultiServerMCPClient(connections=connections, **client_kwargs)
-        return cls(client)
+        return cls(client, user_servers=user_servers)
 
     async def _load_one_server_tools(
         self,
@@ -248,24 +251,40 @@ class LangChainToolchain:
                 "loaded",
                 f"Loaded {len(server_tools)} tool(s) from {name}",
             )
-        self._record_origins(name, server_tools)
         return list(server_tools)
 
-    def _record_origins(self, server: str, tools: List[BaseTool]) -> None:
+    def _expose(self, loaded: Dict[str, List[BaseTool]], *, replace: bool) -> List[BaseTool]:
+        """Give every loaded tool its exposed name and fill the registry.
+
+        ``loaded``: server -> tools under the names the servers define. The model sees
+        the renamed copies; each copy still calls the server's original tool.
+        """
         connections = getattr(self.client, "connections", None) or {}
-        is_git = _is_git_server(server, connections.get(server))
-        prefixed = f"{server}_"
-        prefix_on = os.getenv("SPARKY_MCP_TOOL_NAME_PREFIX", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
+        builtin = [n for n in loaded if n not in self._user_servers]
+        mapping, _skipped = assign_tool_names(
+            {n: [t.name for t in ts] for n, ts in loaded.items()}, builtin
         )
-        for tool in tools:
-            raw = tool.name
-            if prefix_on and raw.startswith(prefixed):
-                raw = raw[len(prefixed) :]
-            _TOOL_ORIGINS[tool.name] = (server, raw, is_git)
+        if replace:
+            self.registry = ToolRegistry()
+        out: List[BaseTool] = []
+        for server, tools in loaded.items():
+            is_builtin = server not in self._user_servers
+            is_git = is_builtin and _is_git_server(server, connections.get(server))
+            done: set = set()
+            for tool in tools:
+                exposed = mapping.get((server, tool.name))
+                if exposed is None or tool.name in done:
+                    continue
+                done.add(tool.name)
+                out.append(
+                    tool if exposed == tool.name else tool.model_copy(update={"name": exposed})
+                )
+                self.registry.add(
+                    ToolEntry(exposed, server, tool.name, is_builtin, is_git)
+                )
+                if is_builtin:
+                    _TOOL_ORIGINS[exposed] = (server, tool.name, is_git)
+        return out
 
     async def get_langchain_tools(
         self,
@@ -331,6 +350,7 @@ class LangChainToolchain:
         else:
             names = list(self.client.connections.keys())
             tools = []
+            loaded_by_server: Dict[str, List[BaseTool]] = {}
             failed: List[str] = []
             semaphore = asyncio.Semaphore(_DEFAULT_SERVER_LOAD_CONCURRENCY)
 
@@ -360,6 +380,7 @@ class LangChainToolchain:
                         outcome,
                     )
                 else:
+                    loaded_by_server[name] = outcome
                     tools.extend(outcome)
 
             if failed:
@@ -370,6 +391,10 @@ class LangChainToolchain:
                     ", ".join(failed),
                 )
 
+        if server_name is None:
+            tools = self._expose(loaded_by_server, replace=True)
+        else:
+            tools = self._expose({server_name: list(tools)}, replace=False)
         if gemini_safe:
             tools = tools_with_gemini_safe_arg_schemas(tools) or tools
         if server_name is None:

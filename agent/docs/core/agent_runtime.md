@@ -60,7 +60,7 @@ decisions `approve` / `reject` only, one frame/card flow (see below):
 
 1. the shell `execute` tool (next section);
 2. **git changes**: default deny. Every tool of the git MCP server (names start with `git_`;
-   with `SPARKY_MCP_TOOL_NAME_PREFIX` they are `git_git_*`; the toolchain also records which
+   exposed as the server names them, never `git_git_*`; the toolchain also records which
    server each tool came from, so a server renamed in `mcp.json` is still recognised, and any
    other tool with a `git_` word in its name is gated as a fallback) is gated except the read-only
    allow-set `GIT_READ_ONLY_TOOLS`: `git_status`, `git_diff_unstaged`, `git_diff_staged`,

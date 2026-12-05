@@ -40,14 +40,14 @@ def _git(name):
 GIT_TOOLS = [
     _git(n)
     for n in (
-        "git_git_status",
-        "git_git_diff",
-        "git_git_add",
-        "git_git_commit",
-        "git_git_reset",
-        "git_git_checkout",
-        "git_git_create_branch",
-        "git_git_brand_new_tool",  # a tool the allow-set has never heard of
+        "git_status",
+        "git_diff",
+        "git_add",
+        "git_commit",
+        "git_reset",
+        "git_checkout",
+        "git_create_branch",
+        "git_brand_new_tool",  # a tool the allow-set has never heard of
     )
 ]
 
@@ -76,47 +76,44 @@ def seed(workspace, rel, text="old\n"):  # noqa: F811
 
 
 def test_gated_git_set_is_the_live_list_minus_the_read_only_allow_set():
-    live = [t.name for t in GIT_TOOLS] + ["read_file", "fetch_fetch", "git_git_log"]
+    live = [t.name for t in GIT_TOOLS] + ["read_file", "fetch", "git_log"]
     assert git_gated_tool_names(live) == [
-        "git_git_add",
-        "git_git_brand_new_tool",
-        "git_git_checkout",
-        "git_git_commit",
-        "git_git_create_branch",
-        "git_git_reset",
-    ]
-    # unprefixed names (SPARKY_MCP_TOOL_NAME_PREFIX off) work the same way
-    assert git_gated_tool_names(["git_status", "git_add", "git_log", "git_new_thing"]) == [
         "git_add",
-        "git_new_thing",
+        "git_brand_new_tool",
+        "git_checkout",
+        "git_commit",
+        "git_create_branch",
+        "git_reset",
     ]
+    # the retired double-prefixed names are no longer trusted as read-only
+    assert git_gated_tool_names(["git_git_status", "git_git_log"]) == ["git_git_log", "git_git_status"]
     assert {"git_status", "git_diff", "git_diff_staged", "git_diff_unstaged", "git_log",
             "git_show", "git_branch", "git_remote"} == GIT_READ_ONLY_TOOLS
 
 
 def test_a_tool_added_later_is_gated_without_any_code_change():
-    base = ["git_git_status", "git_git_add"]
-    assert "git_git_rebase" not in build_approval_gates("shell", base)
-    gates = build_approval_gates("shell", base + ["git_git_rebase"])
-    assert gates["git_git_rebase"]["allowed_decisions"] == ["approve", "reject"]
-    assert "git_git_status" not in gates
+    base = ["git_status", "git_add"]
+    assert "git_rebase" not in build_approval_gates("shell", base)
+    gates = build_approval_gates("shell", base + ["git_rebase"])
+    assert gates["git_rebase"]["allowed_decisions"] == ["approve", "reject"]
+    assert "git_status" not in gates
 
 
 def test_git_description_shows_tool_name_and_every_argument():
-    cfg = build_approval_gates("shell", ["git_git_add"])["git_git_add"]
+    cfg = build_approval_gates("shell", ["git_add"])["git_add"]
     text = cfg["description"](
-        {"name": "git_git_add", "args": {"repo_path": "/app", "files": ["a.py", "b" * 6000]}}, None, None
+        {"name": "git_add", "args": {"repo_path": "/app", "files": ["a.py", "b" * 6000]}}, None, None
     )
-    assert "git_git_add" in text and "a.py" in text and "b" * 6000 in text
+    assert "git_add" in text and "a.py" in text and "b" * 6000 in text
 
 
 def test_shell_gate_is_unchanged_and_merged():
-    full = build_all_interrupt_on("shell", False, ["git_git_add"])
+    full = build_all_interrupt_on("shell", False, ["git_add"])
     assert full["execute"] == build_interrupt_on("shell", False)["execute"]
-    assert "git_git_add" in full and "write_file" in full
+    assert "git_add" in full and "write_file" in full
     # no shell for an unattended run, but the new gates still apply
-    unattended = build_all_interrupt_on("filesystem", True, ["git_git_add"])
-    assert "execute" not in unattended and "git_git_add" in unattended and "edit_file" in unattended
+    unattended = build_all_interrupt_on("filesystem", True, ["git_add"])
+    assert "execute" not in unattended and "git_add" in unattended and "edit_file" in unattended
     assert build_all_interrupt_on("state", False, []) is None
 
 
@@ -124,17 +121,17 @@ def test_shell_gate_is_unchanged_and_merged():
 async def test_read_only_git_tool_runs_without_interrupt(monkeypatch, workspace):
     bot, _, _, _ = await build_gated(
         monkeypatch,
-        model=shell_model(call("git_git_status", {"repo_path": "/app"}), AIMessage(content="clean")),
+        model=shell_model(call("git_status", {"repo_path": "/app"}), AIMessage(content="clean")),
         toolchain=git_toolchain(),
         every=0,
     )
     assert await bot.send_message("status") == "clean"
-    assert bot.pending_interrupt is None and RAN == [("git_git_status", {"repo_path": "/app", "files": None})]
+    assert bot.pending_interrupt is None and RAN == [("git_status", {"repo_path": "/app", "files": None})]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["git_git_add", "git_git_commit", "git_git_reset", "git_git_checkout",
-                                  "git_git_create_branch", "git_git_brand_new_tool"])
+@pytest.mark.parametrize("name", ["git_add", "git_commit", "git_reset", "git_checkout",
+                                  "git_create_branch", "git_brand_new_tool"])
 async def test_mutating_and_unknown_git_tools_interrupt_with_name_and_args(monkeypatch, workspace, name):
     bot, _, _, _ = await build_gated(
         monkeypatch,
@@ -154,18 +151,18 @@ async def test_git_approve_runs_and_reject_does_not(monkeypatch, workspace):
     bot, _, _, _ = await build_gated(
         monkeypatch,
         model=shell_model(
-            call("git_git_add", {"files": ["a"]}, "g1"), AIMessage(content="staged"),
-            call("git_git_commit", {"files": ["b"]}, "g2"), AIMessage(content="not committed"),
+            call("git_add", {"files": ["a"]}, "g1"), AIMessage(content="staged"),
+            call("git_commit", {"files": ["b"]}, "g2"), AIMessage(content="not committed"),
         ),
         toolchain=git_toolchain(),
         every=0,
     )
     await bot.send_message("stage")
     assert await bot.resume_approval([{"type": "approve"}]) == "staged"
-    assert [r[0] for r in RAN] == ["git_git_add"]
+    assert [r[0] for r in RAN] == ["git_add"]
     await bot.send_message("commit")
     assert await bot.resume_approval([{"type": "reject", "message": "no"}]) == "not committed"
-    assert [r[0] for r in RAN] == ["git_git_add"]
+    assert [r[0] for r in RAN] == ["git_add"]
     tools = [m for m in await bot.provider.get_thread_messages("chat-1") if isinstance(m, ToolMessage)]
     assert tools[-1].status == "error" and "no" in tools[-1].content
     assert_valid_history(await bot.provider.get_thread_messages("chat-1"))
@@ -338,7 +335,7 @@ async def test_without_an_approver_sensitive_writes_and_git_changes_are_rejected
         monkeypatch,
         model=shell_model(
             write("/agent/prompts/p.md", "pwned", "w1"),
-            call("git_git_add", {"files": ["a"]}, "g1"),
+            call("git_add", {"files": ["a"]}, "g1"),
             AIMessage(content="could not"),
         ),
         toolchain=git_toolchain(),
@@ -380,7 +377,7 @@ async def test_subagent_calls_are_gated_too(monkeypatch, workspace):
         model=shell_model(
             task,
             AIMessage(content="", tool_calls=[
-                {"name": "git_git_add", "args": {"files": ["a"]}, "id": "s1"},
+                {"name": "git_add", "args": {"files": ["a"]}, "id": "s1"},
                 {"name": "write_file", "args": {"file_path": "/agent/prompts/p.md", "content": "z"}, "id": "s2"},
             ]),
             AIMessage(content="sub done"),
@@ -390,31 +387,31 @@ async def test_subagent_calls_are_gated_too(monkeypatch, workspace):
         every=0,
     )
     assert await bot.send_message("delegate") == ""
-    assert [a["name"] for a in bot.pending_interrupt["actions"]] == ["git_git_add", "write_file"]
+    assert [a["name"] for a in bot.pending_interrupt["actions"]] == ["git_add", "write_file"]
     assert RAN == [] and target.read_text() == "old\n"
     assert await bot.resume_approval([{"type": "approve"}, {"type": "reject", "message": "no"}]) == "parent done"
-    assert [r[0] for r in RAN] == ["git_git_add"] and target.read_text() == "old\n"
+    assert [r[0] for r in RAN] == ["git_add"] and target.read_text() == "old\n"
 
 
 @pytest.mark.asyncio
 async def test_mixed_batch_resumes_with_positional_decisions(monkeypatch, workspace):
     target = seed(workspace, "agent/prompts/p.md", "old\n")
     batch = AIMessage(content="", tool_calls=[
-        {"name": "git_git_status", "args": {}, "id": "b1"},  # ungated
-        {"name": "git_git_add", "args": {"files": ["a"]}, "id": "b2"},  # gated
+        {"name": "git_status", "args": {}, "id": "b1"},  # ungated
+        {"name": "git_add", "args": {"files": ["a"]}, "id": "b2"},  # gated
         write("/scratch/free.txt", "free", "b3").tool_calls[0],  # ungated
         {"name": "write_file", "args": {"file_path": "/agent/prompts/p.md", "content": "new"}, "id": "b4"},  # gated
-        {"name": "git_git_commit", "args": {"files": ["a"]}, "id": "b5"},  # gated
+        {"name": "git_commit", "args": {"files": ["a"]}, "id": "b5"},  # gated
     ])
     bot, _, _, _ = await build_gated(
         monkeypatch, model=shell_model(batch, AIMessage(content="mixed done")), toolchain=git_toolchain(), every=0
     )
     await bot.send_message("go")
-    assert [a["name"] for a in bot.pending_interrupt["actions"]] == ["git_git_add", "write_file", "git_git_commit"]
+    assert [a["name"] for a in bot.pending_interrupt["actions"]] == ["git_add", "write_file", "git_commit"]
     assert await bot.resume_approval(
         [{"type": "approve"}, {"type": "reject", "message": "no"}, {"type": "approve"}]
     ) == "mixed done"
-    assert sorted(r[0] for r in RAN) == ["git_git_add", "git_git_commit", "git_git_status"]
+    assert sorted(r[0] for r in RAN) == ["git_add", "git_commit", "git_status"]
     assert target.read_text() == "old\n" and (workspace / "scratch/free.txt").read_text() == "free"
     messages = await bot.provider.get_thread_messages("chat-1")
     by_id = {m.tool_call_id: m for m in messages if isinstance(m, ToolMessage)}
@@ -497,14 +494,17 @@ def test_git_tools_found_by_origin_even_when_the_server_is_renamed():
         "vcs_git_commit": ("vcs", "git_commit", True),
         "vcs_new_thing": ("vcs", "new_thing", True),  # not even a git_ name
         "vcs_git_log": ("vcs", "git_log", True),
-        "fetch_fetch": ("fetch", "fetch", False),
+        "fetch": ("fetch", "fetch", False),
     }
     assert git_gated_tool_names(origins, origins) == ["vcs_git_commit", "vcs_new_thing"]
 
 
 def test_read_only_matches_the_unprefixed_name_from_the_origin():
-    origins = {"git_git_status": ("git", "git_status", True), "git_git_remote": ("git", "git_remote", True)}
+    origins = {"git_status": ("git", "git_status", True), "git_remote": ("git", "git_remote", True)}
     assert git_gated_tool_names(origins, origins) == []
+    # a same-named tool of another server is never trusted (identity, not string)
+    other = {"git_status": ("usersrv", "git_status", False)}
+    assert git_gated_tool_names(other, other) == ["git_status"]
     # the server's own name is not what is matched: a raw name outside the allow-set is gated
     odd = {"vcs_git_status": ("vcs", "git_status_all", True)}
     assert git_gated_tool_names(odd, odd) == ["vcs_git_status"]
@@ -513,7 +513,6 @@ def test_read_only_matches_the_unprefixed_name_from_the_origin():
 def test_fallback_without_origins_fails_closed():
     # prefix off, prefix on, and a renamed server whose prefix is unknown
     assert git_gated_tool_names(["git_add", "git_status"]) == ["git_add"]
-    assert git_gated_tool_names(["git_git_add", "git_git_status"]) == ["git_git_add"]
     # renamed server, no origin: even a read-only name is gated (cannot be trusted)
     assert git_gated_tool_names(["vcs_git_add", "vcs_git_status"]) == ["vcs_git_add", "vcs_git_status"]
     # "git" in the middle of a word is not a git tool; my_git_x is gated (acceptable)
@@ -523,29 +522,22 @@ def test_fallback_without_origins_fails_closed():
 def test_toolchain_records_origins_and_detects_the_git_server_by_command():
     from sparky.langchain_toolchain import LangChainToolchain, _TOOL_ORIGINS, mcp_tool_origins
 
-    class T:
-        def __init__(self, name):
-            self.name = name
-
     class Client:
         connections = {"vcs": {"command": "uvx", "args": ["mcp-server-git"]}, "time": {"command": "uvx", "args": ["x"]}}
 
     tc = LangChainToolchain(Client())
     try:
-        monkey = os.environ.get("SPARKY_MCP_TOOL_NAME_PREFIX")
-        os.environ["SPARKY_MCP_TOOL_NAME_PREFIX"] = "true"
-        tc._record_origins("vcs", [T("vcs_git_commit")])
-        tc._record_origins("time", [T("time_get_time")])
-        os.environ.pop("SPARKY_MCP_TOOL_NAME_PREFIX")
-        tc._record_origins("vcs", [T("git_status")])
+        tools = tc._expose(
+            {"vcs": [_git("git_commit"), _git("git_status")], "time": [_git("get_time")]},
+            replace=True,
+        )
+        assert sorted(t.name for t in tools) == ["get_time", "git_commit", "git_status"]
         origins = mcp_tool_origins()
-        assert origins["vcs_git_commit"] == ("vcs", "git_commit", True)
-        assert origins["time_get_time"] == ("time", "get_time", False)
+        assert origins["git_commit"] == ("vcs", "git_commit", True)
+        assert origins["get_time"] == ("time", "get_time", False)
         assert origins["git_status"] == ("vcs", "git_status", True)
     finally:
-        if monkey is not None:
-            os.environ["SPARKY_MCP_TOOL_NAME_PREFIX"] = monkey
-        for k in ("vcs_git_commit", "time_get_time", "git_status"):
+        for k in ("git_commit", "get_time", "git_status"):
             _TOOL_ORIGINS.pop(k, None)
 
 
