@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Box, Button, IconButton, InputAdornment, List, ListItemButton, Popover, TextField, Tooltip, useMediaQuery } from '@mui/material';
 import {
   AutoAwesomeOutlined as ModelIcon,
@@ -14,10 +14,12 @@ const MAX_VISIBLE = 100;
  * name would be cut to a few letters) that opens a searchable list.
  * Only the filtered list (first 100 matches) is rendered, since providers can expose 600+ models.
  */
-function ModelPicker({ models, value, onChange, disabled }) {
+function ModelPicker({ models, value, onChange, disabled, onPicked }) {
   const iconOnly = useMediaQuery((theme) => theme.breakpoints.down('sm'));
   const [anchor, setAnchor] = useState(null);
   const [query, setQuery] = useState('');
+  // Set when an option is chosen (not on Escape / click-away) so onPicked fires once the popover has exited.
+  const pickedRef = useRef(false);
 
   const current = models.find((m) => m.id === value);
   const label = (current && (current.display_name || current.id)) || value || 'Model';
@@ -80,7 +82,18 @@ function ModelPicker({ models, value, onChange, disabled }) {
         onClose={close}
         anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
         transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        slotProps={{ paper: { sx: { width: 320, maxWidth: 'calc(100vw - 32px)' } } }}
+        slotProps={{
+          paper: { sx: { width: 320, maxWidth: 'calc(100vw - 32px)' } },
+          // Must run after the exit: MUI's focus trap restores focus to the trigger on unmount and would
+          // override an earlier focus call.
+          transition: {
+            onExited: () => {
+              if (!pickedRef.current) return;
+              pickedRef.current = false;
+              if (onPicked) onPicked();
+            },
+          },
+        }}
       >
         <Box sx={{ p: 1 }}>
           <TextField
@@ -108,6 +121,7 @@ function ModelPicker({ models, value, onChange, disabled }) {
               aria-selected={m.id === value}
               selected={m.id === value}
               onClick={() => {
+                pickedRef.current = true;
                 close();
                 onChange(m.id);
               }}
