@@ -573,3 +573,41 @@ def test_pure_python_similarity_is_skipped_above_its_ceiling(monkeypatch):
     assert brain.compute_similar(same, set(), 6, 0.6)
     monkeypatch.setattr(brain, "PURE_PYTHON_SIMILAR_MAX", 5)
     assert brain.compute_similar(same, set(), 6, 0.6) == []
+
+
+# -- conversation-derived (private) domain nodes ------------------------------------------------
+
+CONV = {"thread_id": "t-chat", "source_urls": [], "snippet": "types live in kg_types.py",
+        "origin": "conversation", "speaker": "user", "uncited": True}
+
+
+async def test_conversation_nodes_are_owner_only_marked_and_forgettable(api, world, store):
+    async def private(label, vec, user, summary="s"):
+        return str(await store.insert_node(
+            "domain", "concept", label, summary, vec, dict(CONV), user_id=user,
+            private=True))
+
+    mine = await private("Registry decision", unit(8), A, "types live in code")
+    theirs = await private("Cys note", unit(9), B)
+    graph = (await api.get("/api/brain/graph")).json()
+    by_id = {n["id"]: n for n in graph["nodes"]}
+    assert mine in by_id and by_id[mine]["origin"] == "conversation"
+    assert theirs not in by_id and "origin" not in by_id[world.d1]
+    detail = (await api.get(f"/api/brain/node/{mine}")).json()
+    assert detail["node"]["origin"] == "conversation" and detail["can_forget"] is True
+    assert (await api.get(f"/api/brain/node/{theirs}")).status_code == 404
+    # nobody else, admins included, sees or forgets it
+    api.as_user(B)
+    assert mine not in ids_of((await api.get("/api/brain/graph")).json())
+    assert (await api.get(f"/api/brain/node/{mine}")).status_code == 404
+    assert (await api.delete(f"/api/brain/node/{mine}")).status_code == 404
+    api.as_user(ADM)
+    assert mine not in ids_of((await api.get("/api/brain/graph")).json())
+    assert (await api.delete(f"/api/brain/node/{mine}")).status_code == 404
+    assert await store.get_node(uuid.UUID(mine)) is not None
+    # the owner forgets it; shared domain nodes stay unforgettable
+    api.as_user(A)
+    assert (await api.delete(f"/api/brain/node/{mine}")).status_code == 204
+    api.events.assert_awaited_once_with("knowledge", "deleted", user_id=A)
+    assert await store.get_node(uuid.UUID(mine)) is None
+    assert (await api.delete(f"/api/brain/node/{world.d1}")).status_code == 404

@@ -100,6 +100,7 @@ def _make(store, redis, saver, received):
                         "node_type": "concept",
                         "label": "Lenses",
                         "snippet": "s",
+                        "source_urls": ["https://example.com/lenses"],
                     }
                 ]
             }

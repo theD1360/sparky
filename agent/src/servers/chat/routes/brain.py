@@ -2,8 +2,8 @@
 
 ``GET /api/brain/graph``: nodes, links and layout for the knowledge map.
 ``GET /api/brain/node/{id}``: one node with neighbours and ``can_forget``.
-``DELETE /api/brain/node/{id}``: forget one of the caller's persona nodes (or,
-for admins, a self node). Anything the caller may not see is a 404, never a 403.
+``DELETE /api/brain/node/{id}``: forget one of the caller's persona nodes or
+private conversation-derived domain nodes (or, for admins, a self node). Anything the caller may not see is a 404, never a 403.
 See ``knowledge_graph/brain.py`` for the visibility rules and the math.
 """
 
@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from knowledge_graph import brain
 from knowledge_graph.compiler import PERSONA_CACHE_KEY_PREFIX
+from knowledge_graph.schema import is_conversation_provenance
 from knowledge_graph.self_model import SELF_CACHE_KEY
 from knowledge_graph.store import KGStore
 
@@ -95,6 +96,17 @@ async def forget_node(
     ns = str(getattr(node["namespace"], "value", node["namespace"]))
     if ns == "persona" and node.get("user_id") == uid:
         removed = await store.delete_persona_nodes(uid, [parsed])  # same path as forget_memory
+        if not removed:
+            raise HTTPException(status_code=404, detail=NOT_FOUND)
+        await _persona_changed(uid)
+    elif (
+        ns == "domain"
+        and node.get("user_id") == uid
+        and is_conversation_provenance(node.get("provenance"))
+    ):
+        # The owner forgets a private, conversation-derived note (same path as
+        # forget_memory). Shared domain knowledge is never deletable here.
+        removed = await store.delete_conversation_nodes(uid, [parsed])
         if not removed:
             raise HTTPException(status_code=404, detail=NOT_FOUND)
         await _persona_changed(uid)

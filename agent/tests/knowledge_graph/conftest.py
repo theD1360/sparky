@@ -78,9 +78,12 @@ async def db_manager(migrated_db_url):
 
 @pytest.fixture
 def store(db_manager):
+    import fakeredis
+
     from knowledge_graph.store import KGStore
 
-    return KGStore(db_manager)
+    # A fake Redis for the read-time taint fallback (no real Redis in tests).
+    return KGStore(db_manager, redis_client=fakeredis.FakeRedis())
 
 
 @pytest.fixture(autouse=True)

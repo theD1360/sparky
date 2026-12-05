@@ -5,7 +5,10 @@ Backs ``GET /api/brain/graph`` and ``GET /api/brain/node/{id}`` (see
 ``docs/knowledge_graph/knowledge_graph.md``).
 
 Visibility (one rule set, enforced here and nowhere else)
-    * ``domain`` nodes (``user_id IS NULL``): everyone.
+    * ``domain`` nodes (``user_id IS NULL``): everyone. Conversation-derived
+      domain nodes (``user_id`` set, ``provenance.origin = "conversation"``) are
+      PRIVATE: only their owner sees them (``origin: "conversation"`` marks them)
+      and only their owner may forget them.
     * ``persona`` nodes: the caller's own only (episodes, the per-chat rolling
       summaries, are not shown).
     * ``self`` nodes: ACTIVE ones for everyone, PENDING ones for admins only. The
@@ -57,7 +60,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
-from knowledge_graph.schema import PERSONA_NODE_TYPES
+from knowledge_graph.schema import ORIGIN_CONVERSATION, PERSONA_NODE_TYPES
 from knowledge_graph.self_model import SELF_NAMESPACE
 from knowledge_graph.store import EDGE_WEIGHT_MAX, persona_min_evidence
 
@@ -210,7 +213,10 @@ def _scope_predicate(namespaces: Sequence[str], alias: str = "") -> Optional[str
     p = f"{alias}." if alias else ""
     parts = []
     if "domain" in namespaces:
-        parts.append(f"({p}namespace = CAST('domain' AS kg_namespace) AND {p}user_id IS NULL)")
+        parts.append(
+            f"({p}namespace = CAST('domain' AS kg_namespace) "
+            f"AND ({p}user_id IS NULL OR {p}user_id = :user_id))"
+        )
     if "persona" in namespaces:
         parts.append(
             f"({p}namespace = CAST('persona' AS kg_namespace) "
@@ -230,7 +236,10 @@ def _scored_cte(namespaces: Sequence[str]) -> Optional[str]:
             SELECT id, CAST(namespace AS text) AS namespace, node_type, label,
                    left(summary, {SUMMARY_CHARS + 1}) AS summary, created_at, updated_at,
                    CASE WHEN namespace = CAST('persona' AS kg_namespace)
-                        THEN provenance->'subject'->>'name' END AS subject_name
+                        THEN provenance->'subject'->>'name' END AS subject_name,
+                   CASE WHEN namespace = CAST('domain' AS kg_namespace)
+                             AND user_id IS NOT NULL
+                        THEN provenance->>'origin' END AS origin
             FROM kg_nodes WHERE {pred}
         ), pairs AS (
             SELECT e.source_id, e.target_id, e.evidence_count
@@ -298,7 +307,8 @@ async def load_visible(
             cte
             + f"""
             SELECT v.id, v.namespace, v.node_type, v.label, v.summary, v.created_at,
-                   v.updated_at, v.subject_name, coalesce(d.degree, 0) AS degree,
+                   v.updated_at, v.subject_name, v.origin,
+                   coalesce(d.degree, 0) AS degree,
                    coalesce(d.evidence, 0) AS evidence,
                    count(*) OVER () AS total,
                    {_SCORE_SQL} AS score
@@ -328,6 +338,8 @@ async def load_visible(
                 "active": True,
                 "degree": int(r["degree"] or 0),
             }
+            if r["origin"] == ORIGIN_CONVERSATION:
+                nodes[str(r["id"])]["origin"] = ORIGIN_CONVERSATION
     sql_ids = set(nodes)
     if SELF_NAMESPACE in namespaces:
         for sid, r in (await _visible_self(store, admin)).items():
@@ -605,7 +617,7 @@ def compute_similar(
 
 def _public_node(n: Dict[str, Any], pos: Optional[List[float]]) -> Dict[str, Any]:
     x, y, z = pos or [0.0, 0.0, 0.0]
-    return {
+    out = {
         "id": n["id"],
         "namespace": n["namespace"],
         "type": n["type"],
@@ -619,6 +631,9 @@ def _public_node(n: Dict[str, Any], pos: Optional[List[float]]) -> Dict[str, Any
         "y": y,
         "z": z,
     }
+    if n.get("origin") == ORIGIN_CONVERSATION:
+        out["origin"] = ORIGIN_CONVERSATION  # private, learned from a chat
+    return out
 
 
 def _layout_and_links(
@@ -750,6 +765,8 @@ def _sources(provenance: Any) -> List[Dict[str, str]]:
 def can_forget(node: Dict[str, Any], admin: bool) -> bool:
     if node["namespace"] == "persona":  # only the caller's own nodes are loaded
         return node["type"] in PERSONA_NODE_TYPES
+    if node["namespace"] == "domain":  # only the caller's own private nodes are loaded
+        return node.get("origin") == ORIGIN_CONVERSATION
     if node["namespace"] == SELF_NAMESPACE:
         return admin
     return False
@@ -806,6 +823,13 @@ async def get_node_detail(
                 "active": True,
                 "degree": 0,
             }
+            if (
+                r["namespace"] == "domain"
+                and isinstance(prov, dict)
+                and prov.get("origin") == ORIGIN_CONVERSATION
+            ):
+                node["origin"] = ORIGIN_CONVERSATION
+                node["speaker"] = prov.get("speaker")
     if node is None:
         return None
 
@@ -908,6 +932,10 @@ async def get_node_detail(
     public["summary"] = node["summary"]
     public["created_at"] = _iso(node["created_at"])
     public["sources"] = sources
+    if node.get("origin") == ORIGIN_CONVERSATION:
+        public["origin"] = ORIGIN_CONVERSATION
+        public["speaker"] = node.get("speaker") or "user"
+        public["uncited"] = True
     return {"node": public, "neighbors": out, "can_forget": can_forget(node, admin)}
 
 

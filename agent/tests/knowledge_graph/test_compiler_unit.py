@@ -162,8 +162,10 @@ def make_delta():
     return GraphDelta.model_validate(
         {
             "domain_nodes": [
-                {"key": "a", "node_type": "concept", "label": "A", "snippet": "s"},
-                {"key": "b", "node_type": "concept", "label": "B", "snippet": "s"},
+                {"key": "a", "node_type": "concept", "label": "A", "snippet": "s",
+                 "source_urls": ["https://example.com/a"]},
+                {"key": "b", "node_type": "concept", "label": "B", "snippet": "s",
+                 "source_urls": ["https://example.com/b"]},
             ],
             "domain_edges": [
                 {"source_key": "a", "target_key": "b", "relation": "RELATES_TO"}
@@ -272,7 +274,8 @@ async def test_persona_write_invalidates_cache_domain_only_does_not():
     domain_only = GraphDelta.model_validate(
         {
             "domain_nodes": [
-                {"key": "a", "node_type": "fact", "label": "A", "snippet": "s"}
+                {"key": "a", "node_type": "fact", "label": "A", "snippet": "s",
+                 "source_urls": ["https://example.com/a"]}
             ]
         }
     )
@@ -669,12 +672,14 @@ class Recorder:
                             "node_type": "concept",
                             "label": "A",
                             "snippet": "s",
+                            "source_urls": ["https://example.com/a"],
                         },
                         {
                             "key": "b",
                             "node_type": "concept",
                             "label": "B",
                             "snippet": "s",
+                            "source_urls": ["https://example.com/b"],
                         },
                     ],
                     "domain_edges": [
@@ -763,7 +768,8 @@ async def test_unparseable_extractor_result_is_compile_error_and_releases():
     async def as_dict(text, mode):
         return {
             "domain_nodes": [
-                {"key": 1, "node_type": "concept", "label": "A", "snippet": "s"}
+                {"key": 1, "node_type": "concept", "label": "A", "snippet": "s",
+                     "source_urls": ["https://example.com/a"]}
             ]
         }
 

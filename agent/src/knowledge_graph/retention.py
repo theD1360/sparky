@@ -7,11 +7,13 @@ for users, in their persona knowledge. ``purge_chat`` and ``purge_user`` clear
 those. Every step is best-effort: failures are logged and the remaining steps
 still run, so a purge problem can never turn a successful delete into an error.
 
-KNOWN LIMITATION: shared *domain* knowledge that was compiled from a deleted
-chat is NOT removed. Domain nodes are merged across conversations and users and
-are de-identified by design (sanitised, general facts only), so there is no
-per-chat or per-user record to delete; its provenance only keeps thread ids.
-Per-user *persona* knowledge is deleted by ``purge_user``.
+KNOWN LIMITATION: shared, *cited* domain knowledge that was compiled from a
+deleted chat is NOT removed. Those nodes are merged across conversations and
+users and are de-identified by design (sanitised, general facts only), so there
+is no per-chat or per-user record to delete; its provenance only keeps thread
+ids. Per-user *persona* knowledge and the user's PRIVATE conversation-derived
+domain nodes (``user_id`` set) are deleted by ``purge_user``; a chat purge also
+removes the private nodes learned only from that chat.
 """
 
 from __future__ import annotations
@@ -116,6 +118,7 @@ async def purge_chat(chat_id: str) -> Dict[str, Any]:
     # OTHER people learned only from this chat are removed with it.
     result["episodes_deleted"] = 0
     result["third_party_notes_deleted"] = 0
+    result["conversation_notes_deleted"] = 0
     if _postgres_configured():
         try:
             from database.database import get_database_manager
@@ -132,7 +135,14 @@ async def purge_chat(chat_id: str) -> Dict[str, Any]:
             result["third_party_notes_deleted"] = (
                 await kg.delete_third_party_for_threads(threads)
             )
-            if result["third_party_notes_deleted"]:
+            # Private conversation-derived domain notes follow the same rule.
+            result["conversation_notes_deleted"] = (
+                await kg.delete_conversation_for_threads(threads)
+            )
+            if (
+                result["third_party_notes_deleted"]
+                or result["conversation_notes_deleted"]
+            ):
                 from knowledge_graph.brain import invalidate_brain_cache
 
                 await asyncio.to_thread(invalidate_brain_cache)
@@ -178,6 +188,7 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
         "threads_deleted": 0,
         "redis_keys_deleted": 0,
         "persona_nodes_deleted": 0,
+        "conversation_nodes_deleted": 0,
         "errors": 0,
     }
     if not user_id:
@@ -202,8 +213,10 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
             db_manager = get_database_manager()
             if db_manager.engine is None:
                 await db_manager.connect()
-            result["persona_nodes_deleted"] = await KGStore(db_manager).delete_persona(
-                user_id
+            kg = KGStore(db_manager)
+            result["persona_nodes_deleted"] = await kg.delete_persona(user_id)
+            result["conversation_nodes_deleted"] = (
+                await kg.delete_conversation_knowledge(user_id)
             )
         except Exception:
             logger.warning("Could not delete persona of %s", user_id, exc_info=True)
