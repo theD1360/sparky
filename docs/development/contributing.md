@@ -6,8 +6,8 @@ This page gives the conventions for changing Sparky: branches, commits, tests, d
 
 1. Start from `main` on a new branch. Do not commit to `main` directly.
 2. Make small, atomic commits with [Conventional Commits](#conventional-commits) messages.
-3. Add or update tests for every feature, fix or behaviour change, and run them: see [Testing](testing.md).
-4. Update the documentation in the same change if behaviour, settings or commands change.
+3. Add or update tests for every feature, fix or behavior change, and run them: see [Testing](testing.md).
+4. Update the documentation in the same change if behavior, settings or commands change.
 5. Remove temporary and one-off files before you commit. Do not commit `.env`, `agent/mcp.json` or any secret.
 6. Open a pull request against `main`.
 
@@ -72,14 +72,7 @@ Rules for writing:
 - Verify defaults, variable names and routes in the code. The code wins over a document.
 - Write relative links to `.md` files. The build fails on a broken link.
 
-Preview and check locally:
-
-```bash
-python3 -m venv .venv-docs
-.venv-docs/bin/pip install -r docs-requirements.txt
-.venv-docs/bin/mkdocs serve          # http://127.0.0.1:8000
-.venv-docs/bin/mkdocs build --strict
-```
+To preview and check the documentation locally, follow [Testing: Documentation](testing.md#documentation). `mkdocs serve` serves the site at `http://127.0.0.1:8000`.
 
 Some code and tests point at old documentation paths. `agent/docs/knowledge_graph/knowledge_graph.md` is a symbolic link to `docs/concepts/knowledge-graph.md`, because a test reads the generated type tables from that path. A few other files under `agent/docs/` and `web_ui/docs/` are one-line pointers to the new pages. Do not delete them without updating the code comments that name them.
 

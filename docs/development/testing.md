@@ -2,8 +2,8 @@
 
 This page explains how to run the backend and frontend tests, what the integration tests need, and what is and is not covered by continuous integration.
 
-!!! note
-    The commands below come from the project configuration (`agent/pytest.ini`, `agent/pyproject.toml`, `web_ui/package.json`). The full suites were not run while writing this page.
+!!! warning "Not verified"
+    The commands below come from the project configuration (`agent/pytest.ini`, `agent/pyproject.toml`, `web_ui/package.json`). Nobody ran the full suites to write this page, so a failing test may exist that this page does not mention.
 
 ## Backend (pytest)
 
@@ -15,7 +15,7 @@ poetry install
 poetry run pytest
 ```
 
-Configuration is in `agent/pytest.ini`: async tests run automatically (`asyncio_mode = auto`) and `pythonpath = . src`, so test files import modules from `agent/src` directly. Test folders under `agent/tests/` mirror the source areas: `cli`, `commands`, `database`, `events`, `knowledge_graph`, `middleware`, `prompts`, `scheduled_tasks`, `server` (including `server/mcp`), `services`, `sparky`, `task_queue` and `tool_chain`. Two folders keep old names (`badrobot`, `badmcp`) and `bot` holds an older test of the orchestrator.
+Configuration is in `agent/pytest.ini`: async tests run automatically (`asyncio_mode = auto`) and `pythonpath = . src`, so test files import modules from `agent/src` directly. Test folders under `agent/tests/` mirror the source areas: `cli`, `commands`, `database`, `events`, `knowledge_graph`, `middleware`, `prompts`, `scheduled_tasks`, `server` (including `server/mcp`), `services`, `sparky`, `task_queue` and `tool_chain`. Two folders keep old names (`badrobot`, `badmcp`). The `bot` folder holds an older test of the orchestrator. It patches `sparky.providers.gemini_provider`, a module that no longer exists, so it probably fails. Not run; do not rely on it.
 
 Run part of the suite:
 
@@ -40,7 +40,7 @@ cd agent
 poetry run pytest tests/knowledge_graph tests/sparky/test_checkpoint_postgres.py
 ```
 
-The tests assume the default embedding size of 768. Tests that do not need PostgreSQL run with a plain `poetry run pytest`.
+The tests assume the default embedding size of 768. The database setup commands above were not run for this documentation. Tests that do not need PostgreSQL run with a plain `poetry run pytest`.
 
 ## Frontend (Jest)
 

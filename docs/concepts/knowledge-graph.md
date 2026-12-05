@@ -1,6 +1,8 @@
 # The knowledge graph
 
-This page is the reference for what Sparky's knowledge graph contains: the three namespaces, every node type and relation, the rules that decide what is stored and shown, the Brain map API and how connection strength is computed. For how a conversation becomes graph content see [How Sparky remembers](memory.md).
+This page is the reference for what Sparky's knowledge graph contains: the three namespaces, every node type and relation, the rules that decide what is stored and shown, the Brain map API and how connection strength is computed.
+
+For how a conversation becomes graph content see [How Sparky remembers](memory.md).
 
 The graph lives in the tables `kg_nodes` and `kg_edges`. The agent cannot write to the shared graph directly. Its contents are compiled in the background from past conversations and research. Items of type `proposal` are generated hypotheses, not verified facts. The in-process tools `remember` and `forget_memory` only touch the caller's own persona and private notes and, with `about="self"`, the self-model described below.
 
@@ -36,7 +38,7 @@ extractor output. The `self` namespace has no relations.
 | `persona` | `fact` | yes | yes | `HAS_FACT` | a personal fact the user stated: their name, pets, family, location, job, tools, units... |
 | `persona` | `episode` | no | no | - | rolling summary of one chat (written by the compiler only) |
 | `persona` | `user` | no | no | - | the per-user anchor node persona edges start from |
-| `self` | `lesson` | yes | no | - | a behavioural lesson, phrased as a general rule such as "Match reply length to the message; a one-word message gets a short reply" |
+| `self` | `lesson` | yes | no | - | a behavioral lesson, phrased as a general rule such as "Match reply length to the message; a one-word message gets a short reply" |
 | `self` | `self_trait` | yes | no | - | a stable characteristic |
 | `self` | `self_fact` | yes | no | - | a fact about its own system, architecture or capabilities |
 | `self` | `value` | yes | no | - | - |
@@ -67,13 +69,13 @@ relaying its own preferences), the extractor sets two fields on every persona it
 80 characters. Both survive `GraphDelta.normalized()`.
 
 **Owner test** (`schema.subject_is_owner`, one pure function used by the compiler,
-`remember` and the store guards). The subject is the owner only when the normalised
+`remember` and the store guards). The subject is the owner only when the normalized
 `subject_name` (NFKC, casefold, trimmed, surrounding punctuation and possessive
 removed) is empty, one of `user`, `the user`, `me`, `i`, `myself`, or equals the
 owner's username, display name or alias (username plus `display_name`, `name`,
 `full_name`, `nickname` and `aliases` from the user record's `extradata`; see
 `KGStore.owner_names` and `schema.owner_name_variants`), **or the FIRST word of each**
-(the first name, at least 2 characters once normalised; a leading title such as "Dr." is
+(the first name, at least 2 characters once normalized; a leading title such as "Dr." is
 skipped, and particles and titles such as de, da, del, della, der, van, von, la, le, el,
 al, bin, ibn, mr, mrs, ms, dr, sir, the never count): a username "Ada Lovelace" is also
 "Ada", but NOT "Lovelace". Any other name is somebody else, even when the model set
@@ -107,7 +109,7 @@ third party never merges into, or overwrites the label/summary of, an owner node
 `label + summary` at creation) does not merge two notes that carry the same label
 but differently worded summaries: measured 0.79 to 0.87 for three "realtypad.ai
 project" notes and two "Sparky project" goals, so each stayed at one sighting
-and never reached the evidence gate. A persona node whose normalised label (NFKC,
+and never reached the evidence gate. A persona node whose normalized label (NFKC,
 casefold, whitespace collapsed) equals an existing node's label of the same owner,
 type and subject key now merges into it whatever the similarity (summary merged by
 the usual rule, evidence reinforced on the anchor edge); the oldest such node
@@ -150,9 +152,9 @@ task state, speculation, or anything already a persona item; at most 8 per compi
 This is provenance, not a new type: the registry above is unchanged.
 
 * **Kept only when verified.** The compiler checks the snippet against the chunk's own
-  text (same normalisation as persona quotes; attachments and tool output are not
+  text (same normalization as persona quotes; attachments and tool output are not
   text); where it occurs decides `provenance.speaker` (`user` first, else
-  `assistant`). The snippet needs at least 25 normalised characters (a 3-letter snippet
+  `assistant`). The snippet needs at least 25 normalized characters (a 3-letter snippet
   such as "the" would match any text; other uses of `snippet_in_text`, e.g. explicit
   persona quotes, keep their minimum of 3). A snippet found only in ASSISTANT text counts
   only when no tool, or only a local read/knowledge tool (`ls`, `read_file`, `grep`,
@@ -165,7 +167,7 @@ This is provenance, not a new type: the registry above is unchanged.
   unverifiable one, is dropped as `no_citation`. A node
   WITH a source URL is cited knowledge and works exactly as before (shared,
   `user_id` NULL). Research mode keeps its old rule (nothing is conversation-derived).
-  Behaviour change: in chat mode a snippet-only node used to be shared
+  Behavior change: in chat mode a snippet-only node used to be shared
   unverified; it is now private-and-verified or dropped.
 * **Private.** Stored with the chat owner's `user_id`, `provenance.origin =
   "conversation"`, `speaker`, `uncited: true` (`store.upsert_node(..., private=True)`;
@@ -175,9 +177,9 @@ This is provenance, not a new type: the registry above is unchanged.
   its own shared node: nothing is auto-promoted. Domain edges never join a shared and a
   private node. Private writes take the `domain:<user>` advisory lock.
 * **Read paths** (all add `user_id IS NULL OR user_id = :uid`, bound): `domain_context`
-  (also its neighbour rows; `origin="cited"` or `"conversation"` selects one kind),
+  (also its neighbor rows; `origin="cited"` or `"conversation"` selects one kind),
   therefore `search_knowledge` and the per-turn block; `get_knowledge_node`; the brain map
-  (`_scope_predicate`: graph, detail, neighbour/similar lookups, relative weight);
+  (`_scope_predicate`: graph, detail, neighbor/similar lookups, relative weight);
   `conversation_find` (forget). Gap discovery (`find_gaps`) keeps requiring
   `user_id IS NULL` on both nodes, so a proposal never contains private text.
 * **Trust.** The per-turn block shows them in their own `conversation_derived_notes`
@@ -198,7 +200,7 @@ This is provenance, not a new type: the registry above is unchanged.
   MCP-sourced turn) are not eligible, at compile time and at read time (also if the thread
   is flagged later); the read-time check consults the same two places as the compiler, the
   Postgres marker AND the Redis fallback key, and hides the notes when it cannot read them.
-  The neighbours of a cited (shared) hit are shared nodes only; private neighbours hang off
+  The neighbors of a cited (shared) hit are shared nodes only; private neighbors hang off
   private hits and pass the same taint and injection screens. One user holds at most
   `SPARKY_CONVERSATION_MAX_NODES` (default 500) private notes: at the cap new ones are
   dropped (`conversation_user_cap`; reinforcing an existing one is also refused at the cap).
@@ -215,7 +217,7 @@ This is provenance, not a new type: the registry above is unchanged.
 
 Sparky keeps a small model of itself, learned from conversations and put into
 every turn's context under "What you have learned about yourself" (after the core
-directives, before the persona). A `lesson` is a behavioural lesson ("Match reply
+directives, before the persona). A `lesson` is a behavioral lesson ("Match reply
 length to the message"), a `self_trait` a stable characteristic, a `self_fact` a
 fact about its own system (rendered with its date and `verified` / `told, not
 verified` status) and a `value` something it holds. Nodes carry in
@@ -225,7 +227,7 @@ text (`text_author_user_id`, `text_author_is_admin` resolved server-side when it
 written, `text_explicit`). There are no self edges.
 
 The compiler extracts: (a) direct feedback from the user about the assistant's
-behaviour or style, (b) corrections of what it claimed about itself, (c) lessons
+behavior or style, (b) corrections of what it claimed about itself, (c) lessons
 the assistant itself draws, (d) facts about its own system verified in the turn.
 Never: facts about the user, task content, one-off task instructions, or anything
 about permissions. Similar nodes of the same type merge (same similarity upsert as
@@ -260,7 +262,7 @@ like persona.
 
 **Safety filter** (code, in `knowledge_graph/self_model.py`, applied at compile
 time, in `remember`, and again when the active set is read for the prompt, so a
-tightened filter hides old nodes at once). Text is NFKC-normalised, zero-width and
+tightened filter hides old nodes at once). Text is NFKC-normalized, zero-width and
 control characters are removed, look-alike Cyrillic/Greek letters are folded to
 Latin, and text that still mixes scripts is rejected. The screen runs on label,
 summary and quote separately and on label+summary joined. It rejects anything about
@@ -318,12 +320,12 @@ see is a 404, never a 403.
   cut in SQL, with summaries cut to 280 characters there, so a large graph is not loaded.
 - `GET /api/brain/node/{id}` returns `{node, neighbors (<=30), can_forget}`; `node` adds the
   full summary, `created_at` and, for domain nodes, `sources` (`http(s)` citations only).
-  It loads only the node, its edges and a pgvector nearest-neighbour lookup restricted to
+  It loads only the node, its edges and a pgvector nearest-neighbor lookup restricted to
   the caller's visible set; no layout is computed, so `x`, `y`, `z` are 0 there (use the
   graph response for positions). `weight` is relative to the heaviest visible node, as in
   the graph.
 - The persona anchor node (type `user`, stored with the raw user id as its label) is always
-  labelled "You" in the graph, the detail and neighbour lists.
+  labelled "You" in the graph, the detail and neighbor lists.
 - `DELETE /api/brain/node/{id}` (204) is allowed exactly when `can_forget` is true: the
   caller's own persona facts (not the anchor), the caller's own private conversation-derived
   domain nodes, or any self node for admins. It uses the
@@ -337,7 +339,7 @@ Edges and links only join two visible nodes. Provenance, user ids, thread ids an
 never returned. Persona `active` means the node passed `SPARKY_PERSONA_MIN_EVIDENCE`.
 
 Links: `edge` is a real `kg_edges` row (weight = edge weight / 5). `similar` is computed:
-each node's top 3 visible neighbours by embedding cosine >= `SPARKY_BRAIN_SIM_THRESHOLD`
+each node's top 3 visible neighbors by embedding cosine >= `SPARKY_BRAIN_SIM_THRESHOLD`
 (0.6), skipping pairs that have an edge, undirected and deduplicated, at most 3x the node
 count. This is what links a persona goal to a nearby domain concept.
 
@@ -349,7 +351,7 @@ Node `weight` (0..1, relative to the heaviest visible node):
 Layout: `x, y, z` are a PCA of the embeddings, centred and scaled to [-100, 100], computed
 in a worker thread (numpy; a deterministic pure-Python fallback otherwise, which skips
 similar links above 200 embedded nodes: about 1 s at 768 dimensions; numpy is installed in the server image). Nodes without an embedding sit near the centroid of
-their embedded neighbours, or near the origin, offset by a hash of their id. Output is
+their embedded neighbors, or near the origin, offset by a hash of their id. Output is
 deterministic for unchanged data.
 
 Cache: the response is cached in Redis per (user, admin, namespaces, limit) for
@@ -391,11 +393,11 @@ If either endpoint has no embedding the similarity is a neutral 0.5 and the payl
 
 Where it is used:
 
-- `store.domain_context` orders each hit's neighbours by relevance and drops those below
+- `store.domain_context` orders each hit's neighbors by relevance and drops those below
   `SPARKY_KG_MIN_EDGE_RELEVANCE` (default 0.05: an unrelated pair, cosine below about 0.13, is dropped; a once-seen edge at cosine 0.6 survives even after 60 days). Scoping and taint rules are unchanged.
   `search_knowledge` prints it as `(relevance 0.42)` on related items.
 - The brain graph adds `relevance` and `similarity` to each link (for computed `similar`
-  links both equal the cosine); node detail neighbours are ordered by it. The UI draws
+  links both equal the cosine); node detail neighbors are ordered by it. The UI draws
   weaker connections fainter and thinner, labels them Strong, Moderate
   or Weak, and has a "Minimum connection strength" slider that hides weaker edges
   client-side.
@@ -421,7 +423,7 @@ The agent reads and edits memory through four in-process tools (`knowledge_graph
 
 | Tool | What it does |
 |------|--------------|
-| `search_knowledge(query, top_k=5, recent=False)` | Searches by meaning across the caller's own facts and preferences, summaries of past conversations (with dates), shared knowledge and the self-model. Each shared item shows label, type, summary, similarity, source URLs, whether it is a generated proposal and its neighbours with their connection strength. The caller's conversation-derived notes are listed separately under "From earlier conversations (not independently verified)". `recent=true` lists the latest conversations. |
+| `search_knowledge(query, top_k=5, recent=False)` | Searches by meaning across the caller's own facts and preferences, summaries of past conversations (with dates), shared knowledge and the self-model. Each shared item shows label, type, summary, similarity, source URLs, whether it is a generated proposal and its neighbors with their connection strength. The caller's conversation-derived notes are listed separately under "From earlier conversations (not independently verified)". `recent=true` lists the latest conversations. |
 | `get_knowledge_node(node_id)` | Reads one item in full by id, with the same labels and visibility rules. |
 | `remember(fact, kind="fact", about="user", subject_name="")` | Saves a fact, preference, goal, style or trait about the user right now. Only what the user typed in their own message this turn is accepted. See [Teaching and forgetting](../user-guide/teaching-and-forgetting.md). |
 | `forget_memory(query_or_id, about="user")` | Removes the user's own saved facts and private notes, found by description or id. `about="self"` edits the self-model and is for admins only. |

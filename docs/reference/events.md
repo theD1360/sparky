@@ -1,6 +1,8 @@
 # Internal event types
 
-This page lists the internal event names used by the event bus in `agent/src/events/` (`BotEvents` and `TaskEvents`). They are not the WebSocket frames; for those see [WebSocket protocol](websocket.md).
+This page lists the internal event names used by the event bus in `agent/src/events/` (`BotEvents` and `TaskEvents`).
+
+They are not the WebSocket frames; for those see [WebSocket protocol](websocket.md).
 
 The module is the central hub for all event type definitions used within the Sparky system. Centralizing these event names prevents circular import issues and provides a clear overview of the types of messages that flow through the application's event bus.
 

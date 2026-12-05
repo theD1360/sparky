@@ -1,6 +1,8 @@
 # Safety: approvals, permissions and call limits
 
-This page is the reference for what the agent may do on its own, what needs your approval, what is blocked outright, and what is not covered. For the user view see [Approvals](../user-guide/approvals.md). For what is stock Deep Agents and what is custom, see [Deep Agents](deep-agents.md).
+This page is the reference for what the agent may do on its own, what needs your approval, what is blocked outright, and what is not covered.
+
+For the user view see [Approvals](../user-guide/approvals.md). For what is stock Deep Agents and what is custom, see [Deep Agents](deep-agents.md).
 
 `agent/src/sparky/agent_runtime.py` configures three standard Deep Agents and LangChain facilities: the backend, the permission rules and the call limits. `LangChainProvider.initialize_model` passes the result to `create_deep_agent`.
 
@@ -61,7 +63,7 @@ decisions `approve` / `reject` only, one frame/card flow (see below):
 1. the shell `execute` tool (next section);
 2. **git changes**: default deny. Every tool of the git MCP server (names start with `git_`;
    with `SPARKY_MCP_TOOL_NAME_PREFIX` they are `git_git_*`; the toolchain also records which
-   server each tool came from, so a server renamed in `mcp.json` is still recognised, and any
+   server each tool came from, so a server renamed in `mcp.json` is still recognized, and any
    other tool with a `git_` word in its name is gated as a fallback) is gated except the read-only
    allow-set `GIT_READ_ONLY_TOOLS`: `git_status`, `git_diff_unstaged`, `git_diff_staged`,
    `git_diff`, `git_log`, `git_show`, `git_branch` (lists only), `git_remote` (lists only).
@@ -83,7 +85,7 @@ decisions `approve` / `reject` only, one frame/card flow (see below):
    case-insensitively (each ASCII letter folded to `[xX]` by `_ci`, always on): the workspace
    may be a case-insensitive bind mount where `/.ENV` is the real `.env`. It is an `interrupt`-mode `FilesystemPermission`
    rule placed after the deny rules, so Deep Agents' own predicate decides: the path is
-   normalised and its symlink target resolved against the workspace (a link to a sensitive
+   normalized and its symlink target resolved against the workspace (a link to a sensitive
    file is gated; `..` / `~` never reach a file because the workspace backend refuses them),
    and a path a `deny` rule covers stays denied with no prompt (deny is matched first). All
    other writes are unaffected. `delete` is a bulk-scope tool in Deep Agents, so under these
@@ -189,7 +191,7 @@ Plainly:
   `web_ui/package.json` and lockfiles), so writing them asks. `delete` is different: a
   Deep Agents bulk-scope tool that asks for any delete not covered by a deny rule, according
   to the comment in `build_approval_gates`. A test pins that a delete of a sensitive path asks
-  and a delete of a denied path does not; the behaviour for other paths was not run for this page.
+  and a delete of a denied path does not. For other paths, the Deep Agents 0.7.44 source treats `delete` as bulk scope, which asks whenever an interrupt rule has a wildcard anchor, as it does here. Read from the source, not run end to end.
 * Other MCP tools (fetch, time, knowledge, user-added servers) are not approval-gated; only
   tools named `git_*` are.
 * An approved `execute` command is not limited by any of this (see above).

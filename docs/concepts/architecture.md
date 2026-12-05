@@ -46,7 +46,7 @@ flowchart LR
 5. The reply is streamed back as WebSocket frames (thoughts, tool calls, results, the final message). Messages are saved for the chat history.
 6. When due (a research turn, a summarized history, every third turn, or a quiet chat), a compile job goes to Redis. The worker later reads the checkpoint and writes the knowledge graph, then tells open browser tabs that something changed.
 
-Details, storage layout, privacy and failure behaviour: [How Sparky remembers](memory.md).
+Details, storage layout, privacy and failure behavior: [How Sparky remembers](memory.md).
 
 ## Design rules worth knowing
 

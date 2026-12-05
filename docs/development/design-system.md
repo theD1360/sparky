@@ -73,7 +73,7 @@ through `App` to `SettingsModal`, which also persists via `useSettings().updateS
 ## Component defaults you get for free
 - Button: pill, min-height 44 (small 36), no elevation. `contained` + `color="primary"` = accent (use once
   per view). `outlined` = transparent, strong border. `text` = neutral. `color="error"` gives a danger look.
-- IconButton: 44px (small 36), 10px radius, muted colour, hover `bgHover`.
+- IconButton: 44px (small 36), 10px radius, muted color, hover `bgHover`.
 - Switch: neutral 44x26 pill from the switch tokens (never the accent).
 - Dialog: `bgPaper`, 1px border, 20px radius, no shadow; title 17px/600; actions padded 16px 24px with 8px gap.
 - Menu/Popover: `bgPaper`, border, 14px radius, min-width 200; MenuItem 44px, 8px radius.
@@ -93,7 +93,7 @@ through `App` to `SettingsModal`, which also persists via `useSettings().updateS
 - Do not remove outlines in component styles; override only the offset.
 
 ## Shared components and helpers
-- `SparkMark` (`src/components/common/SparkMark.js`): the logo mark. Accent colour in dark mode, `text.primary`
+- `SparkMark` (`src/components/common/SparkMark.js`): the logo mark. Accent color in dark mode, `text.primary`
   in light mode (the accent is too faint as a thin stroke on a light page). Decorative unless given `title`.
   The "speaking" icon in `SpeechOutput` follows the same rule.
 - `ConfirmDialog` (`src/components/common/ConfirmDialog.js`): replaces `window.confirm`. Props: `open`, `title`,
@@ -107,8 +107,8 @@ through `App` to `SettingsModal`, which also persists via `useSettings().updateS
 Stored server resources (chats, models, MCP servers, admin tables, the account) are cached with TanStack Query
 and refreshed by server `resource_event` frames. See [Web UI server state](web-ui-server-state.md).
 
-## Literal colours
-`src/styles/tokens.js` is the only place colour values may live, with one exception: `public/spark.svg`
+## Literal colors
+`src/styles/tokens.js` is the only place color values may live, with one exception: `public/spark.svg`
 (the favicon / notification icon), which is a static file and cannot read tokens.
 
 ## Rules

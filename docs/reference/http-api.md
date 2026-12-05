@@ -1,6 +1,8 @@
 # HTTP API reference
 
-This page lists every HTTP route the chat server serves, with its authentication and purpose, and gives request and response shapes for the main ones. The WebSocket is described on [WebSocket protocol](websocket.md). The remote MCP tools are on [Remote MCP server](mcp-server.md).
+This page lists every HTTP route the chat server serves, with its authentication and purpose, and gives request and response shapes for the main ones.
+
+The WebSocket is described on [WebSocket protocol](websocket.md). The remote MCP tools are on [Remote MCP server](mcp-server.md).
 
 The server is FastAPI, so it also serves its own interactive description at `/docs` (Swagger UI) and `/openapi.json` on the API port, for example `http://localhost:8000/docs`. Those are generated from the code and are the authority for field details.
 

@@ -5,7 +5,7 @@ site_author: theD1360
 repo_url: https://github.com/theD1360/sparky
 repo_name: theD1360/sparky
 edit_uri: edit/main/docs/
-copyright: Sparky is released under the MIT licence.
+copyright: Sparky is released under the MIT license.
 
 docs_dir: docs
 use_directory_urls: true
@@ -101,12 +101,12 @@ nav:
       - Background worker and command bus: concepts/background-worker.md
       - Token budget and summaries: concepts/token-budget.md
   - Operations:
-      - Configuration reference: operations/configuration.md
       - Docker Compose services and ports: operations/docker.md
-      - Database, migrations and backups: operations/database.md
+      - Configuration reference: operations/configuration.md
       - Production and hardening: operations/hardening.md
-      - Logging and monitoring: operations/logging.md
+      - Database, migrations and backups: operations/database.md
       - MCP servers and tool loading: operations/mcp-servers.md
+      - Logging and monitoring: operations/logging.md
       - Troubleshooting: operations/troubleshooting.md
   - Reference:
       - CLI: reference/cli.md

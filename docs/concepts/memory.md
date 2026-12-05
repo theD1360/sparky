@@ -1,8 +1,10 @@
 # How Sparky remembers
 
-This page explains how Sparky stores conversations and learns from them, from the checkpoint written during a turn to the background job that turns it into the knowledge graph. For what the graph contains see [The knowledge graph](knowledge-graph.md). For what you can do with it see [The Brain map](../user-guide/brain.md) and [Teaching and forgetting](../user-guide/teaching-and-forgetting.md).
+This page explains how Sparky stores conversations and learns from them, from the checkpoint written during a turn to the background job that turns it into the knowledge graph.
 
-The page describes behaviour and configuration, not line numbers. Check `agent/src/sparky/checkpointing.py`, `agent/src/sparky/context_assembler.py`, `agent/src/knowledge_graph/` and the `CompileGraph` command for exact signatures.
+For what the graph contains see [The knowledge graph](knowledge-graph.md). For what you can do with it see [The Brain map](../user-guide/brain.md) and [Teaching and forgetting](../user-guide/teaching-and-forgetting.md).
+
+The page describes behavior and configuration, not line numbers. Check `agent/src/sparky/checkpointing.py`, `agent/src/sparky/context_assembler.py`, `agent/src/knowledge_graph/` and the `CompileGraph` command for exact signatures.
 
 ## Overview
 
@@ -95,8 +97,8 @@ Code: `src/sparky/agent_orchestrator.py`, `src/sparky/context_assembler.py`,
      The current chat is excluded.
    - Possibly relevant knowledge: the message is embedded and `KGStore.domain_context`
      returns the top 5 cited domain nodes with cosine similarity at or above
-     `SPARKY_CONTEXT_MIN_SIMILARITY` (default 0.62), each with up to 3 neighbours
-     (neighbours below `SPARKY_KG_MIN_EDGE_RELEVANCE` are dropped). Nodes of type
+     `SPARKY_CONTEXT_MIN_SIMILARITY` (default 0.62), each with up to 3 neighbors
+     (neighbors below `SPARKY_KG_MIN_EDGE_RELEVANCE` are dropped). Nodes of type
      `proposal` or with `provenance.generated` are marked
      `(unverified hypothesis)`. At most 2 source URLs are shown per node.
    - From earlier conversations (not independently verified): the user's own
@@ -120,7 +122,7 @@ Code: `src/sparky/agent_orchestrator.py`, `src/sparky/context_assembler.py`,
    LangGraph restores the rest from the checkpoint of the thread. The context
    block is held in a `ContextVar` and prepended to the system message by
    `TurnContextMiddleware` on every model call of the turn. It is never written
-   to the graph state, so it is not checkpointed, summarised or replayed.
+   to the graph state, so it is not checkpointed, summarized or replayed.
    Other middleware: tool retry (2 retries) and, when the threshold is set,
    `SummarizationMiddleware` (trigger at a fraction of the context window,
    keeping the newest 10 percent). Deep Agents adds file-system tools and a
@@ -180,7 +182,7 @@ after a turn when any of these holds:
 
 - the turn was in research mode (always);
 - the turn compacted the history (some earlier message ids disappeared from the
-  checkpoint, which is what summarisation does);
+  checkpoint, which is what summarization does);
 - `SPARKY_COMPILE_EVERY_TURNS` (default 3) is greater than 0 and the thread's turn
   counter has reached it. Setting it to 0 disables only this periodic trigger;
   a negative value is treated as 0 and an invalid one as the default.
@@ -215,7 +217,7 @@ returns False and the turn counter is not reset.
 3. **Apply the message cursor (chat mode only).** The newest message id in the
    checkpoint is remembered as the new cursor. If `sparky:compile:cursor:<thread_id>`
    holds an id that is still in the message list, only messages after it are
-   used. If the id is not found (expired, or the message was summarised away)
+   used. If the id is not found (expired, or the message was summarized away)
    the whole current message list is used. Research mode ignores the cursor and
    never writes it.
 4. **Build the text.** Only human and AI messages are used (tool and system
@@ -234,7 +236,7 @@ returns False and the turn counter is not reset.
    gap-hypothesis functions can be injected for tests. The default LLM extractor
    has been unit-tested with fakes; this document makes no claim about its
    quality against a live model.
-6. **Normalise.** `GraphDelta.normalized()` never raises. It lower-cases and
+6. **Normalize.** `GraphDelta.normalized()` never raises. It lower-cases and
    validates node types, truncates label to 200 characters, summary to 2000,
    snippet to 500, URL to 2000, keeps at most 10 distinct URLs per node, keeps at
    most 40 nodes and 80 edges per namespace, drops nodes with a duplicate key or
@@ -250,7 +252,7 @@ returns False and the turn counter is not reset.
    `SPARKY_COMPILER_EMBED_TIMEOUT_SECONDS` (60). Every vector must have the
    provider's dimension, be non-zero and finite; otherwise `CompileError` and
    nothing is written.
-8. **Write in one transaction.** Advisory locks (`pg_advisory_xact_lock`) serialise
+8. **Write in one transaction.** Advisory locks (`pg_advisory_xact_lock`) serialize
    writers per scope: one lock for `domain`, one per user for `persona`, taken
    in that order. Then:
    - **Dedup and merge.** For each node, `find_similar` looks in the same
@@ -357,7 +359,7 @@ facts.
   nodes. Cited shared knowledge is de-identified by design and is not removed when
   a chat is deleted (`knowledge_graph/retention.py`).
 
-## Failure behaviour
+## Failure behavior
 
 "No retry" below means the job is not re-enqueued by anything in the code; a
 later turn that triggers a new compile covers the same messages again because
@@ -400,12 +402,12 @@ The ones that matter most for memory:
 | `SPARKY_CONTEXT_MIN_SIMILARITY` | `0.62` | Minimum cosine similarity for shared knowledge to enter the context. |
 | `SPARKY_PERSONA_MIN_SIMILARITY` | `0.58` | Same, for your own facts and past-chat summaries. |
 | `SPARKY_PERSONA_MIN_EVIDENCE` | `3` | Evidence an inferred persona item needs. |
-| `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbours with a weaker connection are left out of the context. |
+| `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbors with a weaker connection are left out of the context. |
 | `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold. |
 | `SPARKY_COMPILER_MODEL` | `AGENT_MODEL` | Model used by the extractor and the gap hypothesiser. |
 | `SPARKY_EMBEDDING_MODEL`, `SPARKY_EMBEDDING_DIM` | `google_genai:gemini-embedding-001`, `768` | Embedding model and dimension. Migration 009 reads the dimension once to size the `vector` column. |
 
-The other limits (top 5 nodes, 3 neighbours, 2 sources, the budget floors, the
+The other limits (top 5 nodes, 3 neighbors, 2 sources, the budget floors, the
 persona cap of 2500, merge similarity 0.88, gap band 0.75 to 0.88, 2 proposals,
 edge step 0.25 and cap 5.0, persona list limit 20, decay 0.05 per day) are
 constants in code, not environment variables.
@@ -473,21 +475,7 @@ empty Redis. Consequences:
 
 ### Integration tests
 
-The tests that need a real PostgreSQL with pgvector are marked `integration` and
-skip themselves when `SPARKY_TEST_DB_URL` is not set. They run Alembic migrations
-against that database and truncate `kg_edges` and `kg_nodes`, so use a throwaway
-database.
-
-```bash
-cd agent
-export SPARKY_TEST_DB_URL=postgresql://<user>:<password>@localhost:9433/sparky_test
-poetry run pytest tests/knowledge_graph tests/sparky/test_checkpoint_postgres.py
-```
-
-The database name must contain `test`: the knowledge-graph fixtures fail if it
-does not (and always refuse `sparky_db`), and the checkpoint test skips. The
-database must already exist, and the tests assume a 768 dimension embedding column.
-Tests that do not need Postgres run with plain `poetry run pytest`.
+The tests that need a real PostgreSQL with pgvector skip themselves unless `SPARKY_TEST_DB_URL` is set. They truncate `kg_nodes` and `kg_edges`, so use a throwaway database. Setup is on [Testing](../development/testing.md#integration-tests).
 
 ## Known limitations
 
@@ -507,7 +495,7 @@ Tests that do not need Postgres run with plain `poetry run pytest`.
   a failed research compile is lost unless the user repeats the question.
 - **Gap discovery cost.** `find_gaps` joins each new node against every other
   embedded `concept` or `fact` domain node with a similarity band filter. It is not
-  written as an ordered nearest-neighbour query, so the HNSW index is unlikely to
+  written as an ordered nearest-neighbor query, so the HNSW index is unlikely to
   help and the cost grows with the size of the shared graph. This has not been
   measured.
 - **Source URLs in the context block.** The assembler reads URLs from
@@ -518,7 +506,7 @@ Tests that do not need Postgres run with plain `poetry run pytest`.
   expected to appear in the context block. `search_knowledge` reads the top-level
   `source_urls` and is not affected.
 - **Compaction loses detail.** Only the latest checkpoint is compiled. Messages
-  summarised away before a compile ran are visible only through the summary text.
+  summarized away before a compile ran are visible only through the summary text.
 - **Cursor and idempotency overlap.** Idempotency is per checkpoint and the cursor
   is per thread. If the cursor is lost or expires, an overlapping compile of a
   later checkpoint re-extracts old messages and reinforces edges again.

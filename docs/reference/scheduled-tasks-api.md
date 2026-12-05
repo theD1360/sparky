@@ -1,8 +1,10 @@
 # Scheduled tasks API
 
-This page is the reference for scheduled tasks: the data model, how the scheduler runs them, the safety rules, the HTTP routes and the settings. For the user view see [Scheduled tasks](../user-guide/scheduled-tasks.md).
+This page is the reference for scheduled tasks: the data model, how the scheduler runs them, the safety rules, the HTTP routes and the settings.
 
-A user can ask the agent to do something later or repeatedly ("every weekday at 9, summarise
+For the user view see [Scheduled tasks](../user-guide/scheduled-tasks.md).
+
+A user can ask the agent to do something later or repeatedly ("every weekday at 9, summarize
 my unread news"). Each task is stored per user, fired by the worker, and run unattended **as
 its owner**. The result of every run is a normal chat in the owner's list.
 
@@ -86,7 +88,7 @@ Schedules (`services/schedule_math.py`), always evaluated in the task's time zon
 * Runs as the owner only (`user_id` of the task), never as a service user.
 * Unattended: `autonomous=True` (no persona read or learned, domain-only memory search),
   workspace backend `SPARKY_SCHED_BACKEND` (default `filesystem`: file tools **without** shell
-  `execute`; `shell` is never honoured for an unattended run, it is coerced to `filesystem` with a logged warning because nobody can approve commands), model-call limit `SPARKY_SCHED_MAX_MODEL_CALLS` (default 60) on top of the
+  `execute`; `shell` is never honored for an unattended run, it is coerced to `filesystem` with a logged warning because nobody can approve commands), model-call limit `SPARKY_SCHED_MAX_MODEL_CALLS` (default 60) on top of the
   usual tool-call limit.
 * The scheduling tools are not given to scheduled runs, sub-agents or autonomous worker
   tasks, so a schedule cannot create schedules.

@@ -37,21 +37,19 @@ Every message is a JSON text frame:
 
 -   **`stop`**: Cancel the running turn of the chat named by the frame's `chat_id` (default: the socket's open chat). Payload: `{}`. It works from any of the user's sockets, not only the one that sent the message, and is a no-op when nothing is running (a turn that only waits for an approval is closed instead, its command rejected). The web UI's Stop button (the send button while a turn runs) sends it. The server acknowledges at once; the turn finishes its clean-up in the background and then sends `status` with `state: "cancelled"`. With nothing running it answers `status` with `state: "idle"`.
 
-### Server-to-Client Messages
-
-These messages are how I communicate my internal state and responses to the client.
+### Server-to-client
 
 -   **`ready`**: Sent once after `connect` and tool loading. Payload: `{tools_loaded}`, the number of tools cached so far. Tool discovery may still continue in the background.
 -   **`tool_loading_progress`**: Progress while tools load. Payload: `{tool_name, status: "loading" | "loaded" | "error", message}`.
 -   **`chat_ready`**: The chat is open. Payload: `{chat_id, is_new, model}`, where `model` is the model assigned to the chat.
 -   **`token_usage`**: Tokens used by a turn. Payload: `{input_tokens, output_tokens, total_tokens, cached_tokens?}`.
 -   **`personality`** and **`session_info`**: Defined in the enum for older clients. The server does not send `session_info` now.
--   **`thought`**: A message containing my internal reasoning or monologue. This provides transparency into my thought process as I work on a problem.
--   **`tool_use`**: A notification that I have decided to use a specific tool. The payload includes the `name` of the tool and the `args` I am passing to it.
--   **`tool_result`**: A message containing the outcome of a tool execution. It includes the `name` of the tool and the `result` it returned.
--   **`message`**: My final, user-facing response after my reasoning and tool use are complete.
--   **`status`**: A general-purpose message used to inform the client of my current status. Payload: `{"message": str, "state"?: "running" | "cancelled" | "idle"}`. `state: "running"` means a turn is in progress: it is sent to a socket that opens, switches to or reconnects to a chat meanwhile (right after `chat_ready`), the client shows "working" and shows nothing in the transcript. `state: "idle"` is sent in the same place when no turn is running (and in answer to a `stop` with nothing to stop): the client clears any stale "working", nothing is shown. `state: "cancelled"` means the turn was cancelled (stop, timeout, shutdown, chat deleted) and ends the "working" state; the message says why. A `message`, an `error` and a `cancelled` status are the closing frames of a turn: each ends "working". A plain `status` has no `state`. See [Turn lifecycle](#turn-lifecycle).
--   **`error`**: Sent if an error occurs during message processing.
+-   **`thought`**: The agent's reasoning text as it works.
+-   **`tool_use`**: The agent calls a tool. The payload has the tool `name` and its `args`.
+-   **`tool_result`**: The outcome of a tool call. The payload has the tool `name` and the `result`.
+-   **`message`**: The final reply, sent when the agent has finished reasoning and using tools.
+-   **`status`**: A status update for the client. Payload: `{"message": str, "state"?: "running" | "cancelled" | "idle"}`. `state: "running"` means a turn is in progress: it is sent to a socket that opens, switches to or reconnects to a chat meanwhile (right after `chat_ready`), the client shows "working" and shows nothing in the transcript. `state: "idle"` is sent in the same place when no turn is running (and in answer to a `stop` with nothing to stop): the client clears any stale "working", nothing is shown. `state: "cancelled"` means the turn was cancelled (stop, timeout, shutdown, chat deleted) and ends the "working" state; the message says why. A `message`, an `error` and a `cancelled` status are the closing frames of a turn: each ends "working". A plain `status` has no `state`. See [Turn lifecycle](#turn-lifecycle).
+-   **`error`**: An error occurred while processing a frame.
 -   **`user_message`**: A user message that did **not** come from this tab, sent to every tab that has the chat open *before* the turn starts, so the tab can show the incoming message and then the streamed reply. Payload: `{"text": str, "source": {"kind": "mcp", "client": "<client name>"} | null}`; the frame carries `user_id` and `chat_id`. It is sent for messages submitted through the remote MCP server (see [Remote MCP server](mcp-server.md)) and never for a message the tab itself sent over the WebSocket. The same `source` is stored on the user message and returned as `source` by `GET /api/chats/{id}/messages`.
 
 -   **`approval_request`**: The agent paused before a gated action and waits for the user: a shell command (`execute`), a git change, or a write to a sensitive file (see [Safety](../concepts/safety.md)). Payload (the shape is the same for all of them): `{"run_id": str, "approval_id": str, "actions": [{"name": "execute" | "<git tool>" | "write_file" | "edit_file" | "delete", "args": {...}, "description": str}], "expires_at": "<UTC ISO-8601>"}`. For `execute`, `args.command` is the full command and is never shortened; for the others `description` carries the tool name, the path or git arguments and the change (file content is truncated there with a marker; `args` stays complete). The run status is `awaiting_approval` until a decision, expiry or a new user message. It is sent to every tab that has the chat open and again (replayed) when a tab opens, switches to or reconnects to the chat while the request is pending. Turns started through MCP are never asked (they are rejected automatically). Model: `ApprovalRequestPayload`.
@@ -69,7 +67,7 @@ A turn (one user message and the agent's work on it) belongs to the `(user, chat
 
 ### What the agent keeps
 
-A cancelled or failed turn leaves a trace in the agent's own history (the LangGraph checkpoint), never in the chat. What the turn added is decided by position (the messages after its own user message): nothing before it is touched, so a summarisation that replaced older messages during the turn is kept. The user's message stays. Tool calls that already completed (the AI tool-call message and its results) stay too, because the tools did run (file writes, sent messages); an AI message with some calls still without a result is rewritten to keep only the finished ones; unfinished calls and trailing partial AI text go, so the history stays valid for the model. One `AIMessage` note is appended:
+A cancelled or failed turn leaves a trace in the agent's own history (the LangGraph checkpoint), never in the chat. What the turn added is decided by position (the messages after its own user message): nothing before it is touched, so a summarization that replaced older messages during the turn is kept. The user's message stays. Tool calls that already completed (the AI tool-call message and its results) stay too, because the tools did run (file writes, sent messages); an AI message with some calls still without a result is rewritten to keep only the finished ones; unfinished calls and trailing partial AI text go, so the history stays valid for the model. One `AIMessage` note is appended:
 
 | Cause | Note |
 |---|---|

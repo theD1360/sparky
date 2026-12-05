@@ -1,6 +1,8 @@
 # CLI reference
 
-This page lists every `sparky` command with its options. The command is installed with the backend (`poetry install` in `agent/`). In Docker, run it as `docker compose exec server sparky ...`.
+This page lists every `sparky` command with its options.
+
+The command is installed with the backend (`poetry install` in `agent/`). In Docker, run it as `docker compose exec server sparky ...`.
 
 Run `sparky --help` or `sparky <group> --help` to see the options your version offers. The `sparky` command loads your `.env` file and logs to `sparky.log` like the server.
 

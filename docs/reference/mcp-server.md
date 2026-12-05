@@ -1,6 +1,8 @@
 # Remote MCP server
 
-This page is the reference for Sparky's remote MCP server: how clients authenticate, the scopes and tools, the consent routes, configuration and security notes. For a step-by-step guide see [Connect Claude through MCP](../user-guide/connect-claude.md).
+This page is the reference for Sparky's remote MCP server: how clients authenticate, the scopes and tools, the consent routes, configuration and security notes.
+
+For a step-by-step guide see [Connect Claude through MCP](../user-guide/connect-claude.md).
 
 Sparky serves itself as a remote [MCP](https://modelcontextprotocol.io) server at `<SPARKY_PUBLIC_URL>/mcp` (streamable HTTP, stateless), so tools such as Claude Code and claude.ai can read (and later drive) your chats. Access is granted through OAuth 2.1 with dynamic client registration (DCR) and PKCE. Code: `agent/src/servers/chat/mcp/`.
 
@@ -163,32 +165,15 @@ Scopes offered and admin tool registration are read at server start; restart aft
 
 ## Connecting a client
 
-**Claude Code** (local):
-
-```
-claude mcp add --transport http sparky http://localhost:8000/mcp
-```
-
-then run `/mcp` in Claude Code and choose Authenticate. A browser opens the Sparky login and consent page (the web UI must be running, default `http://localhost:3000`). Manage or revoke the connection under Settings, Connected apps.
-
-**claude.ai** needs a public HTTPS URL for the server (a Cloudflare tunnel or ngrok, for example): set `SPARKY_PUBLIC_URL=https://<public-host>`, add `https://<public-host>` to `API_CORS_ORIGINS` if the UI is served from it, restart (`docker compose up -d server worker`), then add a custom connector with `https://<public-host>/mcp` under Settings, Connectors. Behind a proxy or tunnel run uvicorn with `--proxy-headers --forwarded-allow-ips=<proxy ip>`, otherwise every request (and the registration rate limit) is keyed on the proxy's address. Exposing the server also exposes the legacy unauthenticated WebSocket `user_id` connect path: treat that as a separate, pending decision.
+The steps for Claude Code and claude.ai, including the public HTTPS address that claude.ai needs, are in [Connect Claude through MCP](../user-guide/connect-claude.md).
 
 ## Known limits
 
 * The SDK's `/revoke` form requires a `client_secret` field (send it empty for public clients).
-* The issuer in the metadata has a trailing slash (`http://host/`): the SDK normalises URLs.
+* The issuer in the metadata has a trailing slash (`http://host/`): the SDK normalizes URLs.
 * Client secrets of confidential DCR clients are stored as registered (the SDK compares them directly); tokens and codes are hashed.
 
 ## Outbound URL guard
 
-`services/url_guard.py` accepts a URL only if it is `http`/`https`, has no userinfo, and its host resolves (real resolver, off the event loop) only to globally routable addresses. Loopback, private, link-local, CGNAT, multicast, reserved and unspecified addresses are refused. IPv4 inside IPv6 (mapped, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is checked as IPv4. Shorthand IPv4 hosts (decimal, hex, octal, short forms) are refused, and unresolvable hosts fail closed.
+Every remote MCP server URL goes through `services/url_guard.py` before it is stored and again when tools load. The rules, the `SPARKY_MCP_ALLOWED_HOSTS` exemption and the open gaps (the `fetch` tool has no egress filter, DNS rebinding is not caught, and only the URL host is checked) are on [Production and hardening](../operations/hardening.md#mcp-outbound-url-guard). Redirects are not followed: url-based servers use `no_redirect_httpx_client_factory`, so a redirect cannot carry a bearer token to an unchecked host.
 
-`SPARKY_MCP_ALLOWED_HOSTS=host:port,...` exempts specific local MCP servers (for example another compose service). The match is exact on host (case-insensitive) and port. 169.254.0.0/16, `fe80::/10` and metadata hostnames (`metadata.google.internal`, ...) can never be allowed. The old `SPARKY_MCP_ALLOW_PRIVATE_URLS` flag is ignored. An allowlisted compose service is only usable once the entry is in `.env` and the server and worker are restarted.
-
-Redirects: `langchain-mcp-adapters` 0.3.2 accepts `httpx_client_factory` per connection; url-based servers get a client that does not follow redirects (`no_redirect_httpx_client_factory`), so a redirect cannot carry the request or bearer token to an unchecked host.
-
-**Open gaps**
-
-* The `fetch` MCP tool (stdio, system catalog) has no egress guard. Deferred.
-* DNS rebinding: the host is resolved by the guard right before connecting and again by the HTTP client when it connects. A name that changes between the two (or between tool-loading and later tool calls on the same toolchain) is not caught; pinning the resolved address would need a custom transport and is not done.
-* Address checks cover the URL host only. The MCP server itself (or a server-sent endpoint URL in SSE mode) is trusted for what it tells the client to do next on that origin.

@@ -73,6 +73,6 @@ About 30 test files sit next to the code (`*.test.js`). Brain tests mock `BrainG
 1. **A component:** put it in the matching `components/` folder, export it from that folder's `index.js` if other folders use it, and write a test beside it.
 2. **A page:** add a file in `pages/`, export it from `pages/index.js`, add a `<Route>` in `src/index.js`, and wrap it in `ProtectedRoute`.
 3. **A server resource:** add a function in `services/api.js`, a key in `query/keys.js`, a hook in `query/hooks/`, and an entry in `query/resourceEvents.js` if the server emits events for it.
-4. **A colour or size:** add a token in `styles/tokens.js`. Hex values may live only there.
+4. **A color or size:** add a token in `styles/tokens.js`. Hex values may live only there.
 
 Conventions: sentence case for all UI text, controls at least 44 px tall, and every interactive element has an accessible name. More in [Design system](design-system.md).

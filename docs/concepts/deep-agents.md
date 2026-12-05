@@ -1,6 +1,8 @@
 # Deep Agents: what is stock and what is custom
 
-This page separates what Sparky gets from the Deep Agents library as it ships from what Sparky adds or changes. Read it before you upgrade the library or change the agent's behaviour.
+This page separates what Sparky gets from the Deep Agents library as it ships from what Sparky adds or changes.
+
+Read it before you upgrade the library or change the agent's behavior.
 
 [Deep Agents](https://github.com/langchain-ai/deepagents) is a LangChain library that builds an agent graph with planning, a file system, shell access and sub-agents. Sparky calls its `create_deep_agent` function in `agent/src/sparky/providers/langchain_provider.py`.
 
@@ -46,10 +48,10 @@ docker compose exec server pip show deepagents
 
 ## Upgrade risks
 
-- **A private module.** `build_approval_gates` imports `deepagents.middleware._fs_interrupt`, which is not public API. Tests pin its behaviour. If the library renames it, the server and worker refuse to start with an `ApprovalGateError` instead of running tools without a gate. This is intended. Do not upgrade `deepagents` without running `agent/tests/sparky/test_approval_gates_git_files.py`.
-- **Default behaviour changes.** Several Deep Agents defaults carry safety weight: that `delete` asks under wildcard rules, how the permission predicate resolves symlinks, and the sub-agent tool inheritance. Re-read [Safety](safety.md) after an upgrade.
+- **A private module.** `build_approval_gates` imports `deepagents.middleware._fs_interrupt`, which is not public API. Tests pin its behavior. If the library renames it, the server and worker refuse to start with an `ApprovalGateError` instead of running tools without a gate. This is intended. Do not upgrade `deepagents` without running `agent/tests/sparky/test_approval_gates_git_files.py`.
+- **Default behavior changes.** Several Deep Agents defaults carry safety weight: that `delete` asks under wildcard rules, how the permission predicate resolves symlinks, and the sub-agent tool inheritance. Re-read [Safety](safety.md) after an upgrade.
 - **Floating patch versions.** Because the lock file is ignored, pin the version yourself in a deployment you care about.
 
 ## Where the documentation of the library ends
 
-This page says what Sparky uses. For the library itself, read its own documentation. Behaviour described here as "stock" is taken from the library's public interface and Sparky's tests; it was not re-verified against a specific installed version.
+This page says what Sparky uses. For the library itself, read its own documentation. Behavior described here as "stock" is taken from the library's public interface and Sparky's tests; it was not re-verified against a specific installed version.

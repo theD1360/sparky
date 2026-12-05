@@ -1,6 +1,8 @@
 # Glossary
 
-This page defines the terms the rest of the documentation uses. Each term has one meaning and one name.
+This page defines the terms the rest of the documentation uses.
+
+Each term has one meaning and one name.
 
 | Term | Meaning |
 |------|---------|

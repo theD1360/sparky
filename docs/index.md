@@ -31,6 +31,6 @@ This site documents how to install, use, run and extend it.
 
 New terms are defined once on the [glossary](glossary.md).
 
-## Source and licence
+## Source and license
 
-The code is at [github.com/theD1360/sparky](https://github.com/theD1360/sparky) under the MIT licence. Report problems in the [issue tracker](https://github.com/theD1360/sparky/issues).
+The code is at [github.com/theD1360/sparky](https://github.com/theD1360/sparky) under the MIT license. Report problems in the [issue tracker](https://github.com/theD1360/sparky/issues).
