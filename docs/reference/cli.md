@@ -115,7 +115,8 @@ Database and memory maintenance. Needs `SPARKY_DB_URL`.
 | `db backfill-embeddings` | `--limit N` (50), `--all` | Embed knowledge items that have no embedding, such as migrated rows. With `--all` it repeats until a batch embeds nothing. |
 | `db merge-persona-duplicates` | `--user-id ID` (required), `--dry-run` | Merge exact-label duplicate persona items of one user (see also `merge-duplicates`). |
 | `db backfill-entities` | `--user-id ID` (required), `--dry-run` | Give a user's existing notes their entities: a model pass over the notes in batches, each name checked against the note's own text. Idempotent; scanned notes are skipped. Needs the compiler model. `--dry-run` reports what it would create. |
-| `db merge-duplicates` | `--user-id ID` (required), `--dry-run` | Merge a user's duplicate notes and entities: exact-label persona duplicates, entities with the same key or alias, and notes the model judges to state the same claim. A failing model merges nothing. Idempotent. |
+| `db merge-duplicates` | `--user-id ID` (required), `--dry-run`, `--apply` | Merge a user's duplicate notes and entities: exact-label persona duplicates, entities with the same key or alias, and notes the model judges to state the same claim. A failing model merges nothing. Idempotent. Summaries that repeat one line are only counted unless `--apply` is given; a line with a different number or negation is never treated as a repeat. |
+| `db clean-empty-legacy` | `--dry-run` | Delete empty shared concepts left by the old-graph migration (blank summary, no edge, no sources). |
 | `db compile-history` | `--user-id ID`, `--limit N`, `--dry-run` | Compile existing chats into memory, oldest first. Safe to repeat. |
 
 ## `sparky user`

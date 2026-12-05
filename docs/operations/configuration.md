@@ -109,7 +109,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_CONTEXT_MAX_BLOCK_CHARS` | `11000` | Size cap of the per-turn context block (minimum 1000). |
 | `SPARKY_CONTEXT_MIN_SIMILARITY` | `0.62` | Minimum similarity for shared knowledge to enter the context. |
 | `SPARKY_PERSONA_MIN_SIMILARITY` | `0.58` | Minimum similarity for your own facts and past-chat summaries. |
-| `SPARKY_SEARCH_MIN_SIMILARITY` | `0.5` | Minimum similarity for `search_knowledge` results. |
+| `SPARKY_SEARCH_MIN_SIMILARITY` | unset | Minimum similarity for `search_knowledge` results. When unset, the per-turn floor `SPARKY_CONTEXT_MIN_SIMILARITY` (0.62) applies. |
 | `SPARKY_FORGET_MIN_SIMILARITY` | `0.65` | Minimum similarity for `forget_memory` to match by description. |
 | `SPARKY_PERSONA_MIN_EVIDENCE` | `3` | Sightings an inferred persona item needs to become active. |
 | `SPARKY_PERSONA_CACHE_TTL_SECONDS` | `3600` | Lifetime of the cached persona. |

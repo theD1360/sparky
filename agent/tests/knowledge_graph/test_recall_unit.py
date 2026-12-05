@@ -76,12 +76,12 @@ async def test_search_returns_persona_episodes_and_domain_text():
     store = FakeStore()
     search, _ = tools(store)
     out = await search.ainvoke({"query": "my dog"})
-    assert "About the user" in out and "Dog's name [fact]" in out and "Biscuit" in out
+    assert "About the user" in out and "[fact] Dog's name:" in out and "Biscuit" in out
     assert "Past conversations:" in out and "[2026-12-03] Pets chat" in out
     assert "Shared knowledge:" in out and "pgvector" in out and "https://x.example" in out
     assert "related: RELATES_TO HNSW" in out
     persona_call = next(c for c in store.calls if c[0] == "persona")
-    assert persona_call[1] == "alice" and persona_call[2]["min_similarity"] == 0.5
+    assert persona_call[1] == "alice" and persona_call[2]["min_similarity"] == 0.62
 
 
 async def test_without_a_user_only_the_domain_is_searched():
@@ -111,7 +111,7 @@ async def test_no_matches_says_so():
     store = FakeStore()
     store.persona = store.episodes = store.domain = []
     search, _ = tools(store)
-    assert await search.ainvoke({"query": "zzz"}) == "No memory found for 'zzz'."
+    assert (await search.ainvoke({"query": "zzz"})).startswith("Nothing relevant found for 'zzz'")
 
 
 async def test_embedding_failure_is_reported_not_raised():
@@ -158,3 +158,41 @@ def test_knowledge_tool_name_matching_covers_mcp_prefix():
     assert recall.is_knowledge_tool_name("search_knowledge")
     assert recall.is_knowledge_tool_name("knowledge_get_knowledge_node")
     assert not recall.is_knowledge_tool_name("search_web")
+
+
+# -- search_knowledge: floor, blank summaries, repeats, one clean line per note -----------
+
+
+async def test_no_node_is_listed_twice_across_sections_and_blank_ones_are_dropped():
+    store = FakeStore()
+    dup = {"id": "n-1", "node_type": "fact", "label": "Same note", "summary": "One claim.",
+           "similarity": 0.9, "provenance": {}}
+    store.persona = [{**dup, "user_id": "alice"}]
+    store.domain = [dup, {**dup, "id": "n-2", "label": "Empty", "summary": "  "},
+                    {**dup, "id": "n-3", "label": "Twice", "summary": "Fine."},
+                    {**dup, "id": "n-3", "label": "Twice", "summary": "Fine."}]
+    store.episodes = []
+    search, _ = tools(store)
+    out = await search.ainvoke({"query": "x"})
+    assert out.count("id n-1") == 1 and out.count("id n-3") == 1 and "Empty" not in out
+
+
+async def test_one_line_per_note_with_type_label_summary_and_strength():
+    store = FakeStore()
+    store.persona = [{"id": "p1", "node_type": "preference", "label": "Tabs", "summary": "Likes tabs.\nThe user likes tabs.",
+                      "similarity": 0.8, "provenance": {}}]
+    store.domain, store.episodes = [], []
+    search, _ = tools(store)
+    out = await search.ainvoke({"query": "x"})
+    assert "- [preference] Tabs: The user likes tabs. (strong, id p1)" in out.splitlines()
+
+
+async def test_floor_is_the_context_threshold_and_can_be_overridden(monkeypatch):
+    store = FakeStore()
+    search, _ = tools(store)
+    await search.ainvoke({"query": "x"})
+    assert all(c[-1].get("min_similarity") == 0.62 for c in store.calls if c[0] in ("persona", "domain"))
+    monkeypatch.setenv("SPARKY_CONTEXT_MIN_SIMILARITY", "0.7")
+    store.calls.clear()
+    await search.ainvoke({"query": "x"})
+    assert store.calls[0][-1]["min_similarity"] == 0.7

@@ -221,6 +221,10 @@ def runtime_lines(runtime: Optional[Dict[str, Any]] = None) -> str:
         lines.append("- Shell commands: run without a per-command approval step")
     elif approval is False:
         lines.append("- Shell commands: not available in this backend mode")
+    if backend in ("shell", "filesystem"):
+        from .workspace_paths import ROOT_NOTE
+
+        lines.append(f"- {ROOT_NOTE}")
     today = datetime.now(timezone.utc).date().isoformat()
     lines.append(f"- Today's date: {today}")
     return "\n".join(lines)

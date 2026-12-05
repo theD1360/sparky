@@ -46,6 +46,12 @@ docker compose exec server pip show deepagents
 | Background compiler | `knowledge_graph/compiler.py` | Turns a checkpoint into the knowledge graph in the worker. |
 | Limits per unattended run | `build_call_limits` | Lower model-call limit for scheduled runs. |
 
+### One root for file and git tools
+
+`/` is the workspace for both. The git server works on real paths, so `sparky.workspace_paths` translates the model's arguments: for `repo_path`, an empty value, `.`, `/`, a relative path, a virtual path (`/agent`) and the real path (`/app/agent`) all resolve inside the workspace. `git_add` `files` are handled the same way. Paths that escape the workspace, and entries that start with `-` or `:`, are refused and recorded as a failed tool call. File tools given a real `/app/...` path get it rewritten to `/...`.
+
+A middleware applies this to tool calls before the approval gates and the file permission rules run, so the gate, the deny rules and the approval card all see the path that is really used. Sub-agents get the same middleware.
+
 ## Upgrade risks
 
 - **A private module.** `build_approval_gates` imports `deepagents.middleware._fs_interrupt`, which is not public API. Tests pin its behavior. If the library renames it, the server and worker refuse to start with an `ApprovalGateError` instead of running tools without a gate. This is intended. Do not upgrade `deepagents` without running `agent/tests/sparky/test_approval_gates_git_files.py`.
