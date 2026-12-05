@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { apiUrl } from '../../config';
+import { useMutation } from '@tanstack/react-query';
+import { changePassword } from '../../services/api';
+import { useMe } from '../../query/hooks/useMe';
 import {
   Dialog,
   DialogTitle,
@@ -35,7 +37,13 @@ import { useNavigate } from 'react-router-dom';
  */
 function UserModal({ isOpen, onClose }) {
   const theme = useTheme();
-  const { user, logout, isAuthenticated, getAuthHeaders } = useAuth();
+  const { user: authUser, logout, isAuthenticated } = useAuth();
+  // The account as the server has it now; the sign-in copy shows until the first fetch lands.
+  const { data: me } = useMe();
+  const user = me || authUser;
+  const passwordMutation = useMutation({
+    mutationFn: ({ currentPassword, newPassword }) => changePassword(currentPassword, newPassword),
+  });
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
   const [showPasswordChange, setShowPasswordChange] = useState(false);
@@ -45,7 +53,6 @@ function UserModal({ isOpen, onClose }) {
     confirmPassword: '',
   });
   const [passwordError, setPasswordError] = useState('');
-  const [changingPassword, setChangingPassword] = useState(false);
   const [passwordNotice, setPasswordNotice] = useState('');
   const [idCopied, setIdCopied] = useState(false);
 
@@ -124,39 +131,27 @@ function UserModal({ isOpen, onClose }) {
       return;
     }
 
-    setChangingPassword(true);
     try {
-      const response = await fetch(apiUrl('/api/auth/change-password'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders(),
-        },
-        body: JSON.stringify({
-          current_password: passwordForm.currentPassword,
-          new_password: passwordForm.newPassword,
-        }),
+      await passwordMutation.mutateAsync({
+        currentPassword: passwordForm.currentPassword,
+        newPassword: passwordForm.newPassword,
       });
-
-      if (response.ok) {
-        // Success - reset form and close
-        setPasswordForm({
-          currentPassword: '',
-          newPassword: '',
-          confirmPassword: '',
-        });
-        setShowPasswordChange(false);
-        setPasswordError('');
-        setPasswordNotice('Password updated');
-      } else {
-        const error = await response.json();
-        setPasswordError(error.detail || 'Failed to change password');
-      }
+      // Success - reset form and close
+      setPasswordForm({
+        currentPassword: '',
+        newPassword: '',
+        confirmPassword: '',
+      });
+      setShowPasswordChange(false);
+      setPasswordError('');
+      setPasswordNotice('Password updated');
     } catch (error) {
-      console.error('Password change error:', error);
-      setPasswordError('Network error. Please try again.');
-    } finally {
-      setChangingPassword(false);
+      if (typeof error.status === 'number') {
+        setPasswordError(error.detail || 'Failed to change password');
+      } else {
+        console.error('Password change error:', error);
+        setPasswordError('Network error. Please try again.');
+      }
     }
   };
 
@@ -350,7 +345,7 @@ function UserModal({ isOpen, onClose }) {
                 onChange={(e) =>
                   setPasswordForm({ ...passwordForm, currentPassword: e.target.value })
                 }
-                disabled={changingPassword}
+                disabled={passwordMutation.isPending}
               />
               <TextField
                 fullWidth
@@ -361,7 +356,7 @@ function UserModal({ isOpen, onClose }) {
                 onChange={(e) =>
                   setPasswordForm({ ...passwordForm, newPassword: e.target.value })
                 }
-                disabled={changingPassword}
+                disabled={passwordMutation.isPending}
                 helperText="Must be at least 8 characters"
               />
               <TextField
@@ -373,23 +368,23 @@ function UserModal({ isOpen, onClose }) {
                 onChange={(e) =>
                   setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })
                 }
-                disabled={changingPassword}
+                disabled={passwordMutation.isPending}
               />
               <Box sx={{ display: 'flex', gap: 1.25 }}>
                 <Button
                   variant="contained"
                   onClick={handlePasswordChange}
-                  disabled={changingPassword}
+                  disabled={passwordMutation.isPending}
                   sx={{ flex: 1 }}
                 >
-                  {changingPassword ? 'Updating...' : 'Update password'}
+                  {passwordMutation.isPending ? 'Updating...' : 'Update password'}
                 </Button>
                 <Button
                   onClick={() => {
                     setShowPasswordChange(false);
                     resetPasswordForm();
                   }}
-                  disabled={changingPassword}
+                  disabled={passwordMutation.isPending}
                   sx={{ flex: 1 }}
                 >
                   Cancel

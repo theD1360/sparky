@@ -7,7 +7,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from logging import getLogger
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import aiofiles
 from dotenv import load_dotenv
@@ -29,6 +29,7 @@ from pydantic import BaseModel
 # Import the necessary components for the agent orchestrator
 from database.database import get_database_manager
 from database.repository import KnowledgeRepository
+from events.resource_events import emit_resource_event
 from models import (
     ChatMessagePayload,
     ChatReadyPayload,
@@ -88,6 +89,7 @@ setup_logging()
 _startup_error: str | None = None
 _connection_manager: "ConnectionManager | None" = None
 _task_events_subscriber_task = None
+_resource_events_subscriber_task = None
 
 logger = getLogger(__name__)
 
@@ -115,6 +117,12 @@ class ConnectionManager:
         # id(websocket) -> chat_id that socket currently has open (set on a successful
         # start_chat/switch_chat, cleared on disconnect or when it switches away).
         self.socket_chats: Dict[int, str] = {}  # keyed by id(websocket)
+        # user_id -> role names, recorded at connect time (no DB query per resource event);
+        # cleared when the user's last socket goes away.
+        self.user_roles: Dict[str, Set[str]] = {}
+        # id(websocket) of sockets that connected with a verified token; only these
+        # receive resource_event frames.
+        self.authenticated_sockets: Set[int] = set()
         # user_id -> LangChainToolchain instance (one per websocket connection)
         self.langchain_toolchains: Dict[str, LangChainToolchain] = {}
         # user_id -> background MCP discovery task
@@ -789,13 +797,28 @@ class ConnectionManager:
                         self.current_chat.pop(user_id, None)
                 raise
 
-    def connect(self, user_id: str, websocket: WebSocket):
+    def connect(
+        self,
+        user_id: str,
+        websocket: WebSocket,
+        roles: Optional[Iterable[str]] = None,
+        authenticated: bool = False,
+    ):
         """Register a websocket for a user (a user may have several at once).
 
         Args:
             user_id: User identifier
             websocket: WebSocket connection
+            roles: The authenticated user's role names (used to route admin-scope
+                resource events); None means unknown and never overwrites a cached
+                set. Only an ``authenticated`` connect may set roles.
+            authenticated: True when the socket connected with a verified token.
         """
+        if authenticated:
+            self.authenticated_sockets.add(id(websocket))
+            if roles is not None:
+                self.user_roles[user_id] = set(roles)
+        self.user_roles.setdefault(user_id, set())
         sockets = self.active_connections.setdefault(user_id, [])
         if websocket not in sockets:
             sockets.append(websocket)
@@ -810,12 +833,14 @@ class ConnectionManager:
         # Do not cancel MCP discovery on disconnect — stdio cold-start is expensive and
         # reconnects should reuse an in-flight or completed load. Only drop the socket.
         self.socket_chats.pop(id(websocket), None)
+        self.authenticated_sockets.discard(id(websocket))
         sockets = self.active_connections.get(user_id)
         if sockets is not None and websocket in sockets:
             sockets.remove(websocket)
             self.last_activity[user_id] = datetime.utcnow()
             if not sockets:
                 del self.active_connections[user_id]
+                self.user_roles.pop(user_id, None)
                 if user_id in self.langchain_toolchains:
                     logger.info(
                         f"[{user_id}] Last WebSocket disconnected "
@@ -859,10 +884,27 @@ class ConnectionManager:
             if self.socket_chats.get(id(ws)) == chat_id
         ]
 
-    async def _send_or_drop(self, user_id: str, websocket: WebSocket, text: str) -> bool:
-        """Send to one socket; a failure unregisters that socket and never raises."""
+    def authenticated_sockets_for(self, user_id: str) -> List[WebSocket]:
+        """Open sockets of ``user_id`` that connected with a verified token."""
+        return [
+            ws
+            for ws in self.active_connections.get(user_id, ())
+            if id(ws) in self.authenticated_sockets
+        ]
+
+    async def _send_or_drop(
+        self,
+        user_id: str,
+        websocket: WebSocket,
+        text: str,
+        timeout: Optional[float] = None,
+    ) -> bool:
+        """Send to one socket; a failure (or timeout) unregisters it and never raises."""
         try:
-            await websocket.send_text(text)
+            if timeout is None:
+                await websocket.send_text(text)
+            else:
+                await asyncio.wait_for(websocket.send_text(text), timeout)
             return True
         except Exception as exc:
             logger.debug(f"[{user_id}] Dropping socket after failed send: {exc}")
@@ -870,12 +912,26 @@ class ConnectionManager:
             return False
 
     async def send_to_sockets(
-        self, user_id: str, sockets: List[WebSocket], text: str
+        self,
+        user_id: str,
+        sockets: List[WebSocket],
+        text: str,
+        timeout: Optional[float] = None,
+        concurrent: bool = False,
     ) -> int:
-        """Send ``text`` to each socket; returns how many received it. Never raises."""
+        """Send ``text`` to each socket; returns how many received it. Never raises.
+
+        With ``concurrent`` the sockets are written in parallel (one stalled socket
+        cannot delay the others); ``timeout`` bounds each send.
+        """
+        if concurrent:
+            results = await asyncio.gather(
+                *(self._send_or_drop(user_id, ws, text, timeout) for ws in list(sockets))
+            )
+            return sum(1 for ok in results if ok)
         delivered = 0
         for ws in list(sockets):
-            if await self._send_or_drop(user_id, ws, text):
+            if await self._send_or_drop(user_id, ws, text, timeout):
                 delivered += 1
         return delivered
 
@@ -1028,14 +1084,34 @@ def _setup_signal_handlers():
     signal.signal(signal.SIGINT, signal_handler)
 
 
+async def _load_user_roles(user) -> Optional[List[str]]:
+    """Role names of an authenticated user; None (unknown) when unauthenticated or on
+    any failure, so callers never overwrite a previously cached role set."""
+    if user is None:
+        return None
+    try:
+        from database.database import get_database_manager
+        from services.user_management_service import UserManagementService
+
+        db_manager = get_database_manager()
+        if not db_manager.engine:
+            await db_manager.connect()
+        async with db_manager.get_session() as db:
+            return list(await UserManagementService(db).get_user_roles(user.id))
+    except Exception as e:
+        logger.warning("Could not load roles for user %s: %s", getattr(user, "id", "?"), e)
+        return None
+
+
 @asynccontextmanager
 async def cleanup_server(app: FastAPI):
     """Cleanup the server process when the app is shut down."""
     cleanup_task = None
     events_task = None
+    resource_events_task = None
     try:
         global _app_toolchain, _startup_error, _connection_manager
-        global _task_events_subscriber_task
+        global _task_events_subscriber_task, _resource_events_subscriber_task
 
         # Create PID file and setup signal handlers
         _create_pid_file()
@@ -1062,6 +1138,17 @@ async def cleanup_server(app: FastAPI):
         )
         _task_events_subscriber_task = events_task
         logger.info("Task events Redis subscriber started")
+
+        # Resource-change signals (published by this server and the worker) -> WebSockets
+        from servers.chat.resource_events_subscriber import (
+            run_resource_events_subscriber,
+        )
+
+        resource_events_task = asyncio.create_task(
+            run_resource_events_subscriber(_connection_manager)
+        )
+        _resource_events_subscriber_task = resource_events_task
+        logger.info("Resource events Redis subscriber started")
         logger.info(
             "Background agent tasks run via `sparky agent worker` / compose service `worker`"
         )
@@ -1088,6 +1175,14 @@ async def cleanup_server(app: FastAPI):
             except asyncio.CancelledError:
                 pass
             _task_events_subscriber_task = None
+
+        if resource_events_task:
+            resource_events_task.cancel()
+            try:
+                await resource_events_task
+            except asyncio.CancelledError:
+                pass
+            _resource_events_subscriber_task = None
 
         if cleanup_task:
             cleanup_task.cancel()
@@ -1678,8 +1773,14 @@ async def websocket_endpoint(
             await websocket.close()
             return
 
-        # Register connection with user_id
-        _connection_manager.connect(user_id, websocket)
+        # Register connection with user_id (roles route admin-scope resource events)
+        user_roles = await _load_user_roles(authenticated_user)
+        _connection_manager.connect(
+            user_id,
+            websocket,
+            roles=user_roles,
+            authenticated=authenticated_user is not None,
+        )
 
         # Initialize tools with progress updates (lazy loading on first connection)
         logger.info(f"[{user_id}] Initializing tools...")
@@ -1863,6 +1964,12 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                                     await repository.update_chat_name(
                                         turn_chat_id, auto_name
                                     )
+                                    await emit_resource_event(
+                                        "chat",
+                                        "updated",
+                                        id=turn_chat_id,
+                                        user_id=user_id,
+                                    )
                                     logger.info(
                                         f"[{user_id}:{turn_chat_id}] Updated chat name to: '{auto_name}'"
                                     )
@@ -1875,7 +1982,14 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                                     f"[{user_id}:{turn_chat_id}] Failed to update chat name: {e}"
                                 )
 
-                response = await turn_bot.send_message(user_message, file_id=file_id)
+                try:
+                    response = await turn_bot.send_message(
+                        user_message, file_id=file_id
+                    )
+                finally:
+                    # The user message is stored (and the reply too on success): the
+                    # chat moved in the list, even when the turn itself failed.
+                    await emit_resource_event("chat_list", "updated", user_id=user_id)
                 if not (response or "").strip():
                     logger.warning(
                         f"[{user_id}:{turn_chat_id}] Model returned empty text; "

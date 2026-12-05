@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from database.database import get_database_manager
 from database.repository import KnowledgeRepository
+from events.resource_events import emit_resource_event
 from fastapi import APIRouter, Depends, HTTPException, status
 from middleware.auth_middleware import get_current_user
 from pydantic import BaseModel, Field
@@ -181,6 +182,7 @@ async def update_chat_model(
 
         cm = await _get_connection_manager()
         await cm.set_chat_model(user_id, chat_id, model_name)
+        await emit_resource_event("chat", "updated", id=chat_id, user_id=user_id)
 
         return {
             "chat_id": chat_id,
@@ -216,6 +218,7 @@ async def update_chat_name(
         if not updated_chat:
             raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
 
+        await emit_resource_event("chat", "updated", id=chat_id, user_id=user_id)
         return {
             "chat_id": chat_id,
             "chat_name": request.chat_name,
@@ -306,6 +309,7 @@ async def delete_chat(
         _remove_uploaded_files(deleted_files)
         await _purge_deleted_chat(chat_id)
         await _evict_deleted_chat(user_id, chat_id)
+        await emit_resource_event("chat", "deleted", id=chat_id, user_id=user_id)
         return {"message": "Chat deleted successfully", "chat_id": chat_id}
 
     except HTTPException:
@@ -334,6 +338,7 @@ async def archive_chat(
         if not archived_chat:
             raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
 
+        await emit_resource_event("chat", "archived", id=chat_id, user_id=user_id)
         return {
             "message": "Chat archived successfully",
             "chat_id": chat_id,
@@ -370,6 +375,7 @@ async def unarchive_chat(
         if not unarchived_chat:
             raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
 
+        await emit_resource_event("chat", "unarchived", id=chat_id, user_id=user_id)
         return {
             "message": "Chat unarchived successfully",
             "chat_id": chat_id,
@@ -455,6 +461,7 @@ async def create_user_mcp_server(
         user_id, "mcp.extra", map_to_extras_list(servers)
     )
 
+    await emit_resource_event("mcp_server", "created", id=name, user_id=user_id)
     cm = await _get_connection_manager()
     tool_count, reload_error = await cm.reload_tools_for_user(user_id)
 
@@ -507,6 +514,7 @@ async def update_user_mcp_server(
         user_id, "mcp.extra", map_to_extras_list(servers)
     )
 
+    await emit_resource_event("mcp_server", "updated", id=server_name, user_id=user_id)
     cm = await _get_connection_manager()
     tool_count, reload_error = await cm.reload_tools_for_user(user_id)
 
@@ -550,6 +558,7 @@ async def delete_user_mcp_server(
         user_id, "mcp.extra", map_to_extras_list(servers)
     )
 
+    await emit_resource_event("mcp_server", "deleted", id=server_name, user_id=user_id)
     cm = await _get_connection_manager()
     tool_count, reload_error = await cm.reload_tools_for_user(user_id)
 
@@ -575,4 +584,6 @@ async def reload_user_mcp(
     tool_count, reload_error = await cm.reload_tools_for_user(user_id)
     if reload_error:
         raise HTTPException(status_code=500, detail=reload_error)
+    await emit_resource_event("mcp_server", "reloaded", user_id=user_id)
+    await emit_resource_event("tool_cache", "reloaded", user_id=user_id)
     return {"success": True, "tools_loaded": tool_count}

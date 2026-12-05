@@ -98,6 +98,10 @@ through `App` to `SettingsModal`, which also persists via `useSettings().updateS
   visually hidden polite live region (`role="status"`, `aria-live="polite"`). Use it instead of per-control
   status spans.
 
+## Server state
+Stored server resources (chats, models, MCP servers, admin tables, the account) are cached with TanStack Query
+and refreshed by server `resource_event` frames. See [SERVER_STATE.md](SERVER_STATE.md).
+
 ## Literal colours
 `src/styles/tokens.js` is the only place colour values may live, with one exception: `public/spark.svg`
 (the favicon / notification icon), which is a static file and cannot read tokens.

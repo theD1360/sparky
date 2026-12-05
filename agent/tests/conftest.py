@@ -13,3 +13,23 @@ def db_manager():
     db_manager.close()
 
 print("conftest loaded")
+
+
+@pytest.fixture(autouse=True)
+def published_resource_events(monkeypatch):
+    """Never publish resource events to a real Redis from tests.
+
+    Yields the list of ``ResourceEvent`` objects that would have been published (recorded synchronously at emit time), so a test
+    can assert on exactly what a code path emitted.
+    """
+    try:
+        from events import resource_events
+    except ImportError:  # pragma: no cover - src not importable in this collection
+        yield []
+        return
+    published = []
+    monkeypatch.setattr(resource_events, "_dispatch", published.append)
+    # Real-path tests mutate the circuit breaker; never let that leak between tests.
+    for name, value in (("_circuit_open_until", 0.0), ("_dropped", 0), ("_backlog", 0)):
+        monkeypatch.setattr(resource_events, name, value)
+    yield published

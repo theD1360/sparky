@@ -20,6 +20,59 @@ const getAuthHeaders = () => {
 };
 
 /**
+ * Error thrown for a non-2xx response. `status` lets callers (and the query client's retry rule)
+ * tell a 401/403/404 from a transient failure; `detail` is the server's message when it sent one.
+ */
+export class ApiError extends Error {
+  constructor(message, status, detail) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail || null;
+  }
+}
+
+const errorMessage = (body, fallback) => {
+  if (body && typeof body === 'object') {
+    if (typeof body.detail === 'string') return body.detail;
+    if (typeof body.message === 'string') return body.message;
+    if (typeof body.error === 'string') return body.error;
+  }
+  return fallback;
+};
+
+/**
+ * JSON request against the API with the current access token.
+ * Resolves with the parsed body (null when empty); rejects with an ApiError on a non-2xx response.
+ * @param {string} path - Absolute API path
+ * @param {{method?: string, body?: any, fallback?: string, signal?: AbortSignal}} [options]
+ */
+export const apiRequest = async (path, { method = 'GET', body, fallback, signal } = {}) => {
+  const headers = { ...getAuthHeaders() };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(apiUrl(path), {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    ...(signal ? { signal } : {}),
+  });
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      data = null;
+    }
+  }
+  if (!response.ok) {
+    const detail = errorMessage(data, null);
+    throw new ApiError(detail || fallback || `Request failed (${response.status})`, response.status, detail);
+  }
+  return data;
+};
+
+/**
  * Fetch available resources from the server
  * @returns {Promise<Array>} List of resources
  */
@@ -55,20 +108,18 @@ export const fetchPrompts = async () => {
  * Fetch user chats
  * @param {string} userId - User identifier
  * @param {boolean} includeArchived - Whether to include archived chats
+ * @param {number} [limit] - Page size; the server defaults to 100
  * @returns {Promise<Object>} User chats data
  */
-export const fetchUserChats = async (userId, includeArchived = false) => {
-  try {
-    const response = await fetch(apiUrl(`/api/user/${userId}/chats?include_archived=${includeArchived}`), {
-      headers: getAuthHeaders(),
-    });
-    const data = await response.json();
-    return data;
-  } catch (error) {
-    console.error('Error fetching user chats:', error);
-    throw error;
-  }
-};
+export const fetchUserChats = async (userId, includeArchived = false, limit) =>
+  apiRequest(
+    `/api/user/${encodeURIComponent(userId)}/chats?include_archived=${includeArchived}${
+      limit ? `&limit=${limit}` : ''
+    }`,
+    {
+      fallback: 'Failed to load chats',
+    }
+  );
 
 /**
  * Load chat history/messages for a specific chat
@@ -108,19 +159,11 @@ export const loadChatHistory = async (chatId, signal = null) => {
  * @returns {Promise<void>}
  */
 export const updateChatName = async (userId, chatId, newName) => {
-  try {
-    await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}`), {
-      method: 'PUT',
-      headers: { 
-        'Content-Type': 'application/json',
-        ...getAuthHeaders(),
-      },
-      body: JSON.stringify({ chat_name: newName })
-    });
-  } catch (error) {
-    console.error('Error renaming chat:', error);
-    throw error;
-  }
+  await apiRequest(`/api/user/${encodeURIComponent(userId)}/chats/${encodeURIComponent(chatId)}`, {
+    method: 'PUT',
+    body: { chat_name: newName },
+    fallback: 'Failed to rename chat',
+  });
 };
 
 /**
@@ -130,16 +173,11 @@ export const updateChatName = async (userId, chatId, newName) => {
  * @returns {Promise<boolean>} Success status
  */
 export const deleteChat = async (userId, chatId) => {
-  try {
-    const response = await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}`), {
-      method: 'DELETE',
-      headers: getAuthHeaders(),
-    });
-    return response.ok;
-  } catch (error) {
-    console.error('Error deleting chat:', error);
-    throw error;
-  }
+  await apiRequest(`/api/user/${encodeURIComponent(userId)}/chats/${encodeURIComponent(chatId)}`, {
+    method: 'DELETE',
+    fallback: 'Failed to delete chat',
+  });
+  return true;
 };
 
 /**
@@ -149,16 +187,11 @@ export const deleteChat = async (userId, chatId) => {
  * @returns {Promise<boolean>} Success status
  */
 export const archiveChat = async (userId, chatId) => {
-  try {
-    const response = await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}/archive`), {
-      method: 'POST',
-      headers: getAuthHeaders(),
-    });
-    return response.ok;
-  } catch (error) {
-    console.error('Error archiving chat:', error);
-    throw error;
-  }
+  await apiRequest(`/api/user/${encodeURIComponent(userId)}/chats/${encodeURIComponent(chatId)}/archive`, {
+    method: 'POST',
+    fallback: 'Failed to archive chat',
+  });
+  return true;
 };
 
 /**
@@ -168,16 +201,11 @@ export const archiveChat = async (userId, chatId) => {
  * @returns {Promise<boolean>} Success status
  */
 export const unarchiveChat = async (userId, chatId) => {
-  try {
-    const response = await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}/unarchive`), {
-      method: 'POST',
-      headers: getAuthHeaders(),
-    });
-    return response.ok;
-  } catch (error) {
-    console.error('Error unarchiving chat:', error);
-    throw error;
-  }
+  await apiRequest(`/api/user/${encodeURIComponent(userId)}/chats/${encodeURIComponent(chatId)}/unarchive`, {
+    method: 'POST',
+    fallback: 'Failed to unarchive chat',
+  });
+  return true;
 };
 
 /**
@@ -243,16 +271,7 @@ export const recordToolUsage = async (toolName, toolArgs, result) => {
  * Fetch available LLM models
  * @returns {Promise<{models: Array, default: string}>}
  */
-export const fetchModels = async () => {
-  const response = await fetch(apiUrl('/api/models'), {
-    headers: getAuthHeaders(),
-  });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to load models');
-  }
-  return response.json();
-};
+export const fetchModels = async () => apiRequest('/api/models', { fallback: 'Failed to load models' });
 
 /**
  * Set the LLM model for a chat (live swap when session is active)
@@ -261,103 +280,137 @@ export const fetchModels = async () => {
  * @param {string} model
  * @returns {Promise<Object>}
  */
-export const updateChatModel = async (userId, chatId, model) => {
-  const response = await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}/model`), {
+export const updateChatModel = async (userId, chatId, model) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/chats/${encodeURIComponent(chatId)}/model`, {
     method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      ...getAuthHeaders(),
-    },
-    body: JSON.stringify({ model }),
+    body: { model },
+    fallback: 'Failed to update chat model',
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to update chat model');
-  }
-  return response.json();
-};
 
 /**
  * List system + personal MCP servers for the user
  * @param {string} userId
  * @returns {Promise<{system: Array, extra: Array}>}
  */
-export const fetchUserMcpServers = async (userId) => {
-  const response = await fetch(apiUrl(`/api/user/${userId}/mcp/servers`), {
-    headers: getAuthHeaders(),
-  });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to load MCP servers');
-  }
-  return response.json();
-};
+export const fetchUserMcpServers = async (userId) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/servers`, { fallback: 'Failed to load MCP servers' });
 
 /**
  * Create a personal remote MCP server
  */
-export const createUserMcpServer = async (userId, payload) => {
-  const response = await fetch(apiUrl(`/api/user/${userId}/mcp/servers`), {
+export const createUserMcpServer = async (userId, payload) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/servers`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...getAuthHeaders(),
-    },
-    body: JSON.stringify(payload),
+    body: payload,
+    fallback: 'Failed to add MCP server',
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to add MCP server');
-  }
-  return response.json();
-};
 
 /**
  * Update a personal remote MCP server
  */
-export const updateUserMcpServer = async (userId, serverName, payload) => {
-  const response = await fetch(apiUrl(`/api/user/${userId}/mcp/servers/${encodeURIComponent(serverName)}`), {
+export const updateUserMcpServer = async (userId, serverName, payload) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/servers/${encodeURIComponent(serverName)}`, {
     method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      ...getAuthHeaders(),
-    },
-    body: JSON.stringify(payload),
+    body: payload,
+    fallback: 'Failed to update MCP server',
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to update MCP server');
-  }
-  return response.json();
-};
 
 /**
  * Delete a personal remote MCP server
  */
-export const deleteUserMcpServer = async (userId, serverName) => {
-  const response = await fetch(apiUrl(`/api/user/${userId}/mcp/servers/${encodeURIComponent(serverName)}`), {
+export const deleteUserMcpServer = async (userId, serverName) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/servers/${encodeURIComponent(serverName)}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
+    fallback: 'Failed to delete MCP server',
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to delete MCP server');
-  }
-  return response.json();
-};
 
 /**
  * Reload this user's MCP toolchain
  */
-export const reloadUserMcp = async (userId) => {
-  const response = await fetch(apiUrl(`/api/user/${userId}/mcp/reload`), {
+export const reloadUserMcp = async (userId) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/reload`, {
     method: 'POST',
-    headers: getAuthHeaders(),
+    fallback: 'Failed to reload tools',
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to reload tools');
+
+
+/** The signed-in account (same payload AuthProvider keeps as `user`). */
+export const fetchMe = async () => apiRequest('/api/auth/me', { fallback: 'Failed to load account' });
+
+/** Change the signed-in user's password. */
+export const changePassword = async (currentPassword, newPassword) =>
+  apiRequest('/api/auth/change-password', {
+    method: 'POST',
+    body: { current_password: currentPassword, new_password: newPassword },
+    fallback: 'Failed to change password',
+  });
+
+// ---------------------------------------------------------------------------
+// Admin
+// ---------------------------------------------------------------------------
+
+const enc = encodeURIComponent;
+
+/** @returns {Promise<{servers: Array, config_path: string}>} */
+export const fetchAdminMcpServers = async () =>
+  apiRequest('/api/admin/mcp/servers', { fallback: 'Failed to load MCP servers' });
+
+export const createAdminMcpServer = async (payload) =>
+  apiRequest('/api/admin/mcp/servers', { method: 'POST', body: payload, fallback: 'Save failed' });
+
+export const updateAdminMcpServer = async (name, payload) =>
+  apiRequest(`/api/admin/mcp/servers/${enc(name)}`, { method: 'PUT', body: payload, fallback: 'Save failed' });
+
+export const setAdminMcpServerDisabled = async (name, disabled) =>
+  apiRequest(`/api/admin/mcp/servers/${enc(name)}/disabled`, {
+    method: 'PATCH',
+    body: { disabled },
+    fallback: 'Update failed',
+  });
+
+export const deleteAdminMcpServer = async (name) =>
+  apiRequest(`/api/admin/mcp/servers/${enc(name)}`, { method: 'DELETE', fallback: 'Delete failed' });
+
+export const reloadAdminMcpServers = async () =>
+  apiRequest('/api/admin/mcp/reload', { method: 'POST', fallback: 'Reload failed' });
+
+/** Reload one server. The endpoint answers 200 with `{success, message}`. */
+export const reloadAdminServer = async (name) =>
+  apiRequest(`/api/admin/servers/${enc(name)}/reload`, { method: 'POST', fallback: 'Reload failed' });
+
+export const fetchAdminToolCache = async () =>
+  apiRequest('/api/admin/tool_cache_status', { fallback: 'Failed to load cache status' });
+
+export const fetchAdminEnv = async () => apiRequest('/api/admin/env', { fallback: 'Failed to load environment variables' });
+
+/** Update one variable. The endpoint answers `{success, message}`; a refusal is thrown as an Error. */
+export const updateAdminEnvVar = async (key, value) => {
+  const data = await apiRequest(`/api/admin/env/${enc(key)}`, {
+    method: 'PUT',
+    body: { value },
+    fallback: 'Failed to update variable',
+  });
+  if (data && data.success === false) {
+    throw new ApiError(data.message || data.detail || 'Unknown error', 200, data.message || data.detail);
   }
-  return response.json();
+  return data;
 };
 
+export const fetchAdminSystem = async () => apiRequest('/api/admin/system', { fallback: 'Failed to load system info' });
+
+export const fetchAdminUsers = async () => apiRequest('/api/admin/users', { fallback: 'Failed to load users' });
+
+export const createAdminUser = async (body) =>
+  apiRequest('/api/admin/users', { method: 'POST', body, fallback: 'Failed to save user' });
+
+export const updateAdminUser = async (userId, body) =>
+  apiRequest(`/api/admin/users/${enc(userId)}`, { method: 'PUT', body, fallback: 'Failed to save user' });
+
+export const deleteAdminUser = async (userId) =>
+  apiRequest(`/api/admin/users/${enc(userId)}`, { method: 'DELETE', fallback: 'Failed to delete user' });
+
+export const assignAdminRole = async (userId, role) =>
+  apiRequest(`/api/admin/users/${enc(userId)}/roles`, { method: 'POST', body: { role }, fallback: 'Failed to assign role' });
+
+export const removeAdminRole = async (userId, role) =>
+  apiRequest(`/api/admin/users/${enc(userId)}/roles/${enc(role)}`, { method: 'DELETE', fallback: 'Failed to remove role' });

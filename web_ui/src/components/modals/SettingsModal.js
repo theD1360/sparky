@@ -1,3 +1,4 @@
+import { useLoadErrorAlert } from '../../query/hooks/useLoadErrorAlert';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Dialog,
@@ -41,12 +42,12 @@ import * as tts from '@diffusionstudio/vits-web';
 import { useAuth } from '../auth/AuthProvider';
 import { ConfirmDialog } from '../common';
 import {
-  fetchUserMcpServers,
-  createUserMcpServer,
-  updateUserMcpServer,
-  deleteUserMcpServer,
-  reloadUserMcp,
-} from '../../services/api';
+  useUserMcpServers,
+  useAddUserMcpServer,
+  useUpdateUserMcpServer,
+  useDeleteUserMcpServer,
+  useReloadUserMcp,
+} from '../../query/hooks/useUserMcpServers';
 
 const SECTIONS = ['General', 'Appearance', 'Tools', 'Privacy'];
 
@@ -136,35 +137,22 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
   const [voicesDialogOpen, setVoicesDialogOpen] = useState(false);
   const [voiceToRemove, setVoiceToRemove] = useState(null);
 
-  // User MCP extras
-  const [systemMcp, setSystemMcp] = useState([]);
-  const [extraMcp, setExtraMcp] = useState([]);
-  const [mcpLoading, setMcpLoading] = useState(false);
-  const [mcpSaving, setMcpSaving] = useState(false);
+  // User MCP extras: the server list is cached by TanStack Query; only the form state is local.
+  const mcpQuery = useUserMcpServers({ enabled: isOpen && currentTab === 2 });
+  const systemMcp = mcpQuery.system;
+  const extraMcp = mcpQuery.extra;
+  const addMcp = useAddUserMcpServer();
+  const updateMcp = useUpdateUserMcpServer();
+  const deleteMcp = useDeleteUserMcpServer();
+  const reloadMcp = useReloadUserMcp();
+  const mcpLoading = mcpQuery.isFetching;
+  const mcpSaving = addMcp.isPending || updateMcp.isPending || deleteMcp.isPending || reloadMcp.isPending;
   const [mcpForm, setMcpForm] = useState(EMPTY_MCP_FORM);
   const [editingMcpName, setEditingMcpName] = useState(null);
   const [mcpToRemove, setMcpToRemove] = useState(null);
 
-  const loadUserMcp = useCallback(async () => {
-    if (!user?.id) return;
-    setMcpLoading(true);
-    try {
-      const data = await fetchUserMcpServers(user.id);
-      setSystemMcp(data.system || []);
-      setExtraMcp(data.extra || []);
-    } catch (error) {
-      console.error('Failed to load MCP servers:', error);
-      alert(error.message || 'Failed to load MCP servers');
-    } finally {
-      setMcpLoading(false);
-    }
-  }, [user?.id]);
-
-  useEffect(() => {
-    if (isOpen && currentTab === 2 && user?.id) {
-      loadUserMcp();
-    }
-  }, [isOpen, currentTab, user?.id, loadUserMcp]);
+  // Only a failed first load or a failed Refresh raises the alert; a background refetch keeps the list.
+  const loadUserMcp = useLoadErrorAlert(mcpQuery, (error) => error.message || 'Failed to load MCP servers');
 
   const requestNotificationPermission = async () => {
     if (!('Notification' in window)) {
@@ -383,19 +371,14 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
 
   const handleReloadTools = async () => {
     if (!user?.id) return;
-    setMcpSaving(true);
     try {
-      await reloadUserMcp(user.id);
-      await loadUserMcp();
+      await reloadMcp.mutateAsync();
     } catch (error) {
       alert(error.message || 'Failed to reload tools');
-    } finally {
-      setMcpSaving(false);
     }
   };
 
   const handleSaveMcp = async () => {
-    setMcpSaving(true);
     try {
       const payload = {
         url: mcpForm.url.trim(),
@@ -404,38 +387,31 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
         description: mcpForm.description || undefined,
       };
       if (editingMcpName) {
-        await updateUserMcpServer(user.id, editingMcpName, payload);
+        await updateMcp.mutateAsync({ name: editingMcpName, payload });
       } else {
-        await createUserMcpServer(user.id, {
+        await addMcp.mutateAsync({
           name: mcpForm.name.trim(),
           ...payload,
         });
       }
       resetMcpForm();
-      await loadUserMcp();
     } catch (error) {
       alert(error.message || 'Failed to save MCP server');
-    } finally {
-      setMcpSaving(false);
     }
   };
 
   const handleConfirmRemoveMcp = async () => {
     const server = mcpToRemove;
     if (!server) return;
-    setMcpSaving(true);
     try {
-      await deleteUserMcpServer(user.id, server.name);
+      await deleteMcp.mutateAsync({ name: server.name });
       if (editingMcpName === server.name) {
         resetMcpForm();
       }
       setMcpToRemove(null);
-      await loadUserMcp();
     } catch (error) {
       setMcpToRemove(null);
       alert(error.message || 'Failed to delete server');
-    } finally {
-      setMcpSaving(false);
     }
   };
 
@@ -682,7 +658,7 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
           <Button
             size="small"
             startIcon={<RefreshIcon />}
-            onClick={loadUserMcp}
+            onClick={() => loadUserMcp()}
             disabled={mcpLoading || !user?.id}
           >
             Refresh

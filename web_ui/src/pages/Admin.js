@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { apiUrl } from '../config';
+import React, { useState } from 'react';
+import { useLoadErrorAlert } from '../query/hooks/useLoadErrorAlert';
 import {
   Box,
   Typography,
@@ -36,7 +36,23 @@ import {
   ArrowBack as ArrowBackIcon,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../components/auth/AuthProvider';
+import {
+  useAdminMcpServers,
+  useAdminUsers,
+  useAdminEnv,
+  useAdminSystem,
+  useAdminToolCache,
+  useSaveAdminMcpServer,
+  useToggleAdminMcpServer,
+  useDeleteAdminMcpServer,
+  useReloadAdminMcp,
+  useReloadAdminServer,
+  useUpdateAdminEnvVar,
+  useSaveAdminUser,
+  useDeleteAdminUser,
+  useAssignAdminRole,
+  useRemoveAdminRole,
+} from '../query/hooks/useAdmin';
 import { ConfirmDialog } from '../components/common';
 
 /** Human-readable text for admin API failures; 401/403 get an explicit permission message. */
@@ -45,20 +61,53 @@ const adminErrorMessage = (status, fallback) =>
     ? 'Not authorised: sign in again with an administrator account.'
     : fallback;
 
+const NONE = [];
+
 function Admin() {
   const theme = useTheme();
   const mono = theme.typography.fontFamilyMono;
   const navigate = useNavigate();
-  const { getAuthHeaders } = useAuth();
   const [currentTab, setCurrentTab] = useState(0);
-  const [mcpServers, setMcpServers] = useState([]);
-  const [mcpConfigPath, setMcpConfigPath] = useState('');
-  const [envVars, setEnvVars] = useState([]);
-  const [systemInfo, setSystemInfo] = useState(null);
-  const [cacheStatus, setCacheStatus] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [envLoading, setEnvLoading] = useState(false);
-  const [systemLoading, setSystemLoading] = useState(false);
+
+  // Server data: cached and kept fresh by TanStack Query (refetched on resource events).
+  // The users tab only loads once it is opened.
+  const mcpQuery = useAdminMcpServers();
+  const envQuery = useAdminEnv();
+  const systemQuery = useAdminSystem();
+  const cacheQuery = useAdminToolCache();
+  const usersQuery = useAdminUsers({ enabled: currentTab === 4 });
+  const mcpServers = mcpQuery.data ? mcpQuery.data.servers || NONE : NONE;
+  const mcpConfigPath = (mcpQuery.data && mcpQuery.data.config_path) || '';
+  const envVars = envQuery.data || NONE;
+  const systemInfo = systemQuery.data || null;
+  const cacheStatus = cacheQuery.data || null;
+  const users = usersQuery.data || NONE;
+  const loading = mcpQuery.isLoading;
+  const envLoading = envQuery.isLoading;
+  const systemLoading = systemQuery.isLoading;
+  const usersLoading = usersQuery.isLoading;
+
+  const saveMcpMutation = useSaveAdminMcpServer();
+  const toggleMcpMutation = useToggleAdminMcpServer();
+  const deleteMcpMutation = useDeleteAdminMcpServer();
+  const reloadAllMcpMutation = useReloadAdminMcp();
+  const reloadServerMutation = useReloadAdminServer();
+  const updateEnvMutation = useUpdateAdminEnvVar();
+  const saveUserMutation = useSaveAdminUser();
+  const deleteUserMutation = useDeleteAdminUser();
+  const assignRoleMutation = useAssignAdminRole();
+  const removeRoleMutation = useRemoveAdminRole();
+
+  // A failed first load (or a failed Refresh) is reported; a failing background refetch keeps the stale data.
+  const refreshMcp = useLoadErrorAlert(mcpQuery, (error) => `Failed to load MCP servers: ${error.message}`);
+  useLoadErrorAlert(
+    envQuery,
+    (error) => `Failed to load environment variables: ${adminErrorMessage(error.status, error.message)}`
+  );
+  useLoadErrorAlert(
+    systemQuery,
+    (error) => `Failed to load system info: ${adminErrorMessage(error.status, error.message)}`
+  );
   const [editingVar, setEditingVar] = useState(null);
   const [editValue, setEditValue] = useState('');
   const [showMcpDialog, setShowMcpDialog] = useState(false);
@@ -79,8 +128,6 @@ function Admin() {
   });
   
   // User management state
-  const [users, setUsers] = useState([]);
-  const [usersLoading, setUsersLoading] = useState(false);
   const [showUserDialog, setShowUserDialog] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [userForm, setUserForm] = useState({
@@ -97,18 +144,6 @@ function Admin() {
   const [deleting, setDeleting] = useState(false);
   // Add-role dialog: { user, value }
   const [roleDialog, setRoleDialog] = useState(null);
-
-  // Load data on mount
-  useEffect(() => {
-    loadMcpServers();
-    loadToolCacheStatus();
-    loadEnvVars();
-    loadSystemInfo();
-    if (currentTab === 4) {
-      loadUsers();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentTab]);
 
   const emptyMcpForm = () => ({
     name: '',
@@ -188,44 +223,6 @@ function Admin() {
     return payload;
   };
 
-  const loadMcpServers = async () => {
-    try {
-      setLoading(true);
-      const response = await fetch(apiUrl('/api/admin/mcp/servers'), {
-        headers: getAuthHeaders(),
-      });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || `API returned ${response.status}`);
-      }
-      const data = await response.json();
-      setMcpServers(data.servers || []);
-      setMcpConfigPath(data.config_path || '');
-    } catch (error) {
-      console.error('Error loading MCP servers:', error);
-      alert(`Failed to load MCP servers: ${error.message}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-  // Load users when tab is selected
-  const loadUsers = async () => {
-    try {
-      setUsersLoading(true);
-      const response = await fetch(apiUrl('/api/admin/users'), {
-        headers: getAuthHeaders(),
-      });
-      if (response.ok) {
-        const data = await response.json();
-        setUsers(data);
-      }
-    } catch (error) {
-      console.error('Error loading users:', error);
-    } finally {
-      setUsersLoading(false);
-    }
-  };
-  
   const handleCreateUser = () => {
     setEditingUser(null);
     setUserForm({
@@ -252,167 +249,69 @@ function Admin() {
     setShowUserDialog(true);
   };
   
+  // A refusal by the server (it has a status) is shown with its message; anything else is a network failure.
   const handleSaveUser = async () => {
     try {
-      const url = editingUser 
-        ? apiUrl(`/api/admin/users/${editingUser.id}`)
-        : apiUrl('/api/admin/users');
-      const method = editingUser ? 'PUT' : 'POST';
-      
       const body = { ...userForm };
       if (!body.password && editingUser) {
         delete body.password; // Don't update password if empty
       }
-      
-      const response = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders(),
-        },
-        body: JSON.stringify(body),
-      });
-      
-      if (response.ok) {
-        setShowUserDialog(false);
-        loadUsers();
-      } else {
-        const error = await response.json();
-        alert(`Error: ${error.detail || 'Failed to save user'}`);
-      }
+      await saveUserMutation.mutateAsync({ userId: editingUser ? editingUser.id : null, body });
+      setShowUserDialog(false);
     } catch (error) {
-      console.error('Error saving user:', error);
-      alert('Failed to save user');
+      if (typeof error.status === 'number') {
+        alert(`Error: ${error.message}`);
+      } else {
+        console.error('Error saving user:', error);
+        alert('Failed to save user');
+      }
     }
   };
-  
+
   const handleDeleteUser = async (userId) => {
     try {
-      const response = await fetch(apiUrl(`/api/admin/users/${userId}`), {
-        method: 'DELETE',
-        headers: getAuthHeaders(),
-      });
-      
-      if (response.ok) {
-        loadUsers();
-      } else {
-        const error = await response.json();
-        alert(`Error: ${error.detail || 'Failed to delete user'}`);
-      }
+      await deleteUserMutation.mutateAsync(userId);
     } catch (error) {
-      console.error('Error deleting user:', error);
-      alert('Failed to delete user');
+      if (typeof error.status === 'number') {
+        alert(`Error: ${error.message}`);
+      } else {
+        console.error('Error deleting user:', error);
+        alert('Failed to delete user');
+      }
     }
   };
-  
+
   const handleAssignRole = async (userId, role) => {
     try {
-      const response = await fetch(apiUrl(`/api/admin/users/${userId}/roles`), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders(),
-        },
-        body: JSON.stringify({ role }),
-      });
-      
-      if (response.ok) {
-        loadUsers();
-      } else {
-        const error = await response.json();
-        alert(`Error: ${error.detail || 'Failed to assign role'}`);
-      }
+      await assignRoleMutation.mutateAsync({ userId, role });
     } catch (error) {
-      console.error('Error assigning role:', error);
-      alert('Failed to assign role');
+      if (typeof error.status === 'number') {
+        alert(`Error: ${error.message}`);
+      } else {
+        console.error('Error assigning role:', error);
+        alert('Failed to assign role');
+      }
     }
   };
-  
+
   const handleRemoveRole = async (userId, role) => {
     try {
-      const response = await fetch(apiUrl(`/api/admin/users/${userId}/roles/${role}`), {
-        method: 'DELETE',
-        headers: getAuthHeaders(),
-      });
-      
-      if (response.ok) {
-        loadUsers();
+      await removeRoleMutation.mutateAsync({ userId, role });
+    } catch (error) {
+      if (typeof error.status === 'number') {
+        alert(`Error: ${error.message}`);
       } else {
-        const error = await response.json();
-        alert(`Error: ${error.detail || 'Failed to remove role'}`);
+        console.error('Error removing role:', error);
+        alert('Failed to remove role');
       }
-    } catch (error) {
-      console.error('Error removing role:', error);
-      alert('Failed to remove role');
-    }
-  };
-
-  const loadToolCacheStatus = async () => {
-    try {
-      const response = await fetch(apiUrl('/api/admin/tool_cache_status'), {
-        headers: getAuthHeaders(),
-      });
-      const data = await response.json();
-      setCacheStatus(data);
-    } catch (error) {
-      console.error('Error loading cache status:', error);
-    }
-  };
-
-  const loadEnvVars = async () => {
-    try {
-      setEnvLoading(true);
-      const response = await fetch(apiUrl('/api/admin/env'), { headers: getAuthHeaders() });
-      const responseText = await response.text();
-
-      if (!response.ok) {
-        console.error('Env vars API error:', response.status, responseText);
-        throw new Error(adminErrorMessage(response.status, `API returned ${response.status}`));
-      }
-
-      setEnvVars(JSON.parse(responseText));
-    } catch (error) {
-      console.error('Error loading env vars:', error);
-      alert(`Failed to load environment variables: ${error.message}`);
-    } finally {
-      setEnvLoading(false);
-    }
-  };
-
-  const loadSystemInfo = async () => {
-    try {
-      setSystemLoading(true);
-      const response = await fetch(apiUrl('/api/admin/system'), { headers: getAuthHeaders() });
-      
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error('System info API error:', response.status, errorText);
-        throw new Error(adminErrorMessage(response.status, `API returned ${response.status}: ${errorText}`));
-      }
-      
-      const data = await response.json();
-      setSystemInfo(data);
-    } catch (error) {
-      console.error('Error loading system info:', error);
-      alert(`Failed to load system info: ${error.message}`);
-    } finally {
-      setSystemLoading(false);
     }
   };
 
   const handleRefreshServer = async (serverName) => {
     try {
-      const response = await fetch(apiUrl(`/api/admin/servers/${serverName}/reload`), {
-        method: 'POST',
-        headers: getAuthHeaders(),
-      });
-      const data = await response.json();
-      
-      if (data.success) {
-        await loadMcpServers();
-        await loadToolCacheStatus();
-      } else {
-        alert(`Failed to reload server: ${data.message}`);
+      const data = await reloadServerMutation.mutateAsync(serverName);
+      if (!data || !data.success) {
+        alert(`Failed to reload server: ${data && data.message}`);
       }
     } catch (error) {
       console.error('Error reloading server:', error);
@@ -441,24 +340,8 @@ function Admin() {
         return;
       }
       const payload = formToPayload(mcpForm, { includeName: !isEdit });
-      const url = isEdit
-        ? apiUrl(`/api/admin/mcp/servers/${encodeURIComponent(name)}`)
-        : apiUrl('/api/admin/mcp/servers');
-      const response = await fetch(url, {
-        method: isEdit ? 'PUT' : 'POST',
-        headers: {
-          ...getAuthHeaders(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.detail || `Save failed (${response.status})`);
-      }
+      await saveMcpMutation.mutateAsync({ name, payload, isEdit });
       setShowMcpDialog(false);
-      await loadMcpServers();
-      await loadToolCacheStatus();
     } catch (error) {
       console.error('Error saving MCP server:', error);
       alert(`Failed to save MCP server: ${error.message}`);
@@ -467,22 +350,7 @@ function Admin() {
 
   const handleToggleMcpDisabled = async (server) => {
     try {
-      const response = await fetch(
-        apiUrl(`/api/admin/mcp/servers/${encodeURIComponent(server.name)}/disabled`),
-        {
-          method: 'PATCH',
-          headers: {
-            ...getAuthHeaders(),
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ disabled: !server.disabled }),
-        }
-      );
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.detail || `Update failed (${response.status})`);
-      }
-      await loadMcpServers();
+      await toggleMcpMutation.mutateAsync({ name: server.name, disabled: !server.disabled });
     } catch (error) {
       console.error('Error toggling MCP server:', error);
       alert(`Failed to update server: ${error.message}`);
@@ -491,19 +359,7 @@ function Admin() {
 
   const handleDeleteMcpServer = async (server) => {
     try {
-      const response = await fetch(
-        apiUrl(`/api/admin/mcp/servers/${encodeURIComponent(server.name)}`),
-        {
-          method: 'DELETE',
-          headers: getAuthHeaders(),
-        }
-      );
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.detail || `Delete failed (${response.status})`);
-      }
-      await loadMcpServers();
-      await loadToolCacheStatus();
+      await deleteMcpMutation.mutateAsync(server.name);
     } catch (error) {
       console.error('Error deleting MCP server:', error);
       alert(`Failed to delete server: ${error.message}`);
@@ -512,17 +368,8 @@ function Admin() {
 
   const handleReloadAllMcp = async () => {
     try {
-      const response = await fetch(apiUrl('/api/admin/mcp/reload'), {
-        method: 'POST',
-        headers: getAuthHeaders(),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.detail || `Reload failed (${response.status})`);
-      }
-      await loadMcpServers();
-      await loadToolCacheStatus();
-      alert(data.message || 'Tools reloaded');
+      const data = await reloadAllMcpMutation.mutateAsync();
+      alert((data && data.message) || 'Tools reloaded');
     } catch (error) {
       console.error('Error reloading MCP toolchains:', error);
       alert(`Failed to reload: ${error.message}`);
@@ -531,28 +378,18 @@ function Admin() {
 
   const handleUpdateEnvVar = async (key, value) => {
     try {
-      const response = await fetch(apiUrl(`/api/admin/env/${key}`), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ value }),
-      });
-      if (response.status === 401 || response.status === 403) {
-        alert(adminErrorMessage(response.status, 'Failed to update variable'));
-        return;
-      }
-      const data = await response.json();
-      
-      if (data.success) {
-        await loadEnvVars(); // Reload to show updated value
-      } else {
-        alert(`Failed to update: ${data.message || data.detail || 'Unknown error'}`);
-      }
+      await updateEnvMutation.mutateAsync({ key, value });
     } catch (error) {
-      console.error('Error updating env var:', error);
-      alert(`Error updating variable: ${error.message}`);
+      if (error.status === 401 || error.status === 403) {
+        alert(adminErrorMessage(error.status, 'Failed to update variable'));
+      } else if (typeof error.status === 'number') {
+        alert(`Failed to update: ${error.message}`);
+      } else {
+        console.error('Error updating env var:', error);
+        alert(`Error updating variable: ${error.message}`);
+      }
     }
   };
-
 
   const handleConfirmDelete = async () => {
     if (!pendingDelete) return;
@@ -690,10 +527,10 @@ function Admin() {
                 </Typography>
               ) : null,
               <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                <Button startIcon={<RefreshIcon />} onClick={handleReloadAllMcp} disabled={loading}>
+                <Button startIcon={<RefreshIcon />} onClick={handleReloadAllMcp} disabled={mcpQuery.isFetching}>
                   Reload tools
                 </Button>
-                <Button startIcon={<RefreshIcon />} onClick={loadMcpServers} disabled={loading}>
+                <Button startIcon={<RefreshIcon />} onClick={() => refreshMcp()} disabled={mcpQuery.isFetching}>
                   Refresh
                 </Button>
                 <Button variant="contained" startIcon={<AddIcon />} onClick={handleOpenCreateMcp}>

@@ -34,6 +34,38 @@ These messages are how I communicate my internal state and responses to the clie
 -   **`status`**: A general-purpose message used to inform the client of my current status (e.g., "Thinking...", "Previous message cancelled").
 -   **`error`**: Sent if an error occurs during message processing.
 
+## Resource events
+
+A `resource_event` frame tells every open tab that a stored resource changed, so the client can refetch it through the normal authenticated HTTP API. It is an invalidation signal only.
+
+```json
+{"type": "resource_event",
+ "data": {"resource": "chat", "action": "archived", "id": "c1", "scope": "user"},
+ "user_id": "<recipient user id>", "chat_id": null}
+```
+
+`chat_id` is always `null` (a client that filters frames by its open chat must not drop these). `id` is the resource id or name (chat id, MCP server name, user id, env key name) or `null` for list-level events.
+
+| `resource` | Actions | `id` | Scope |
+|---|---|---|---|
+| `chat` | `created`, `updated` (rename, model, auto-title), `archived`, `unarchived`, `deleted` | chat id | `user` |
+| `chat_list` | `updated` (a reply was stored, a task finished) | null | `user` |
+| `mcp_server` | `created`, `updated`, `deleted`, `reloaded` | server name or null | `user` for personal servers, `admin` for the system catalog |
+| `tool_cache` | `reloaded` | null | same as the MCP change that caused it |
+| `env` | `updated` | key name only | `admin` |
+| `user` | `created`, `updated`, `deleted` | user id | `admin`; `updated` also goes to the user's own tabs (`user` scope) when roles or active/verified status change |
+| `knowledge` | `updated` (persona changed after a graph compile) | null | `user` |
+
+**Scopes.** `user` events go to all authenticated sockets of the owning user. `admin` events go to all authenticated sockets of every connected user who has the `admin` role. Only sockets that connected with a verified token receive `resource_event` frames; a socket opened with the deprecated bare `user_id` never does (ordinary chat frames are unaffected), and such a connect never changes a user's cached roles. Roles are recorded at authenticated connect time and forgotten on the user's last disconnect; the role assign/remove, deactivate and delete routes also update the cache in-process, so a revoked admin stops receiving admin-scope events at once and a new admin starts.
+
+**No content.** Events never carry resource content: no chat names, message text, emails, env values or tokens. The client must refetch and let the HTTP API enforce authorization.
+
+**Delivery.** At-most-once. Events are published to Redis (`REDIS_RESOURCE_EVENTS_CHANNEL`, default `sparky:resource-events`) by whichever process made the change (chat server or worker) and fanned out by the chat server. Nothing is queued or replayed: a dropped event (Redis outage, closed socket) is lost, so clients must refetch every resource they show after a WebSocket reconnect. Emitting never delays the caller: publishing is fire-and-forget on one dedicated thread with a small bounded backlog (overflow is dropped and counted), and after a publish failure publishing pauses for about 10 seconds. Each socket send has a 2 second timeout (a timeout drops the socket) and sockets are written concurrently.
+
+**Resync.** Because events can be lost while the chat server's subscriber is disconnected from Redis, after every successful re-subscribe (not the first subscribe) the server sends reload frames, all with `id` null: each connected authenticated user gets `chat_list/reloaded` and `mcp_server/reloaded` (`user` scope), and each connected admin additionally gets `mcp_server/reloaded`, `user/reloaded` and `env/reloaded` (`admin` scope). Clients treat `reloaded` as "refetch this resource".
+
+Code: `agent/src/events/resource_events.py` (event model and `emit_resource_event`), `agent/src/servers/chat/resource_events_subscriber.py` (delivery).
+
 ## Payload Models
 
 Each message type is associated with a specific Pydantic `BaseModel` that defines the structure of its `data` payload. For example:

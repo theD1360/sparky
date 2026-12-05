@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr
 
 from database.auth_models import User
+from events.resource_events import emit_resource_event
 from middleware.auth_middleware import get_current_active_user, get_db, require_admin
 from services.user_management_service import UserManagementService
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -167,6 +168,7 @@ async def create_user(
             detail="Username or email already exists",
         )
 
+    await emit_resource_event("user", "created", id=user.id, scope="admin")
     return await UserResponse.from_user(user, user_service)
 
 
@@ -215,7 +217,39 @@ async def update_user(
             detail=f"User '{user_id}' not found or update failed",
         )
 
+    if "is_active" in update_kwargs:
+        await _refresh_cached_roles(
+            user_id, user_service, revoke=not update_kwargs["is_active"]
+        )
+    await emit_resource_event("user", "updated", id=user_id, scope="admin")
+    if "is_active" in update_kwargs or "is_verified" in update_kwargs:
+        # The affected user's own account view refreshes too.
+        await emit_resource_event("user", "updated", id=user_id, user_id=user_id)
     return await UserResponse.from_user(user, user_service)
+
+
+async def _refresh_cached_roles(
+    user_id: str, user_service: UserManagementService, *, revoke: bool = False
+) -> None:
+    """Update the chat server's in-process role cache for a connected user.
+
+    Admin-scope resource events are routed from that cache, so a revoked admin must stop
+    receiving them immediately and a new admin must start. ``revoke`` clears the roles
+    (deleted or deactivated user). Never raises.
+    """
+    try:
+        from servers.chat.chat_server import _connection_manager
+
+        if _connection_manager is None or user_id not in _connection_manager.active_connections:
+            return
+        if revoke:
+            _connection_manager.user_roles[user_id] = set()
+        else:
+            _connection_manager.user_roles[user_id] = set(
+                await user_service.get_user_roles(user_id)
+            )
+    except Exception:
+        logger.warning("Could not refresh cached roles of user %s", user_id, exc_info=True)
 
 
 async def _list_chat_ids(user_id: str) -> List[str]:
@@ -277,6 +311,8 @@ async def delete_user(
         )
 
     await _purge_deleted_user(user_id, chat_ids)
+    await _refresh_cached_roles(user_id, user_service, revoke=True)
+    await emit_resource_event("user", "deleted", id=user_id, scope="admin")
     return {"message": "User deleted successfully", "user_id": user_id}
 
 
@@ -311,6 +347,9 @@ async def assign_role(
             detail=f"User '{user_id}' not found or role assignment failed",
         )
 
+    await _refresh_cached_roles(user_id, user_service)
+    await emit_resource_event("user", "updated", id=user_id, scope="admin")
+    await emit_resource_event("user", "updated", id=user_id, user_id=user_id)
     return {"message": f"Role '{request.role}' assigned successfully", "user_id": user_id}
 
 
@@ -345,5 +384,8 @@ async def remove_role(
             detail=f"User '{user_id}' not found or role '{role}' not assigned",
         )
 
+    await _refresh_cached_roles(user_id, user_service)
+    await emit_resource_event("user", "updated", id=user_id, scope="admin")
+    await emit_resource_event("user", "updated", id=user_id, user_id=user_id)
     return {"message": f"Role '{role}' removed successfully", "user_id": user_id}
 
