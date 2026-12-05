@@ -80,7 +80,7 @@ Learning is in the background. Check that the `worker` service is running (`dock
 
 ### A compile fails
 
-Common causes: the chat model of the compiler does not support tool calling, the embedding provider rejects the request, or the embedding size does not match the column. See [How Sparky remembers](../concepts/memory.md#failure-behaviour) for what each failure does.
+Common causes: the chat model of the compiler does not support tool calling, the embedding provider rejects the request, or the embedding size does not match the column. See [How Sparky remembers](../concepts/memory.md#failure-behavior) for what each failure does.
 
 ### The Brain shows "Reconnecting"
 

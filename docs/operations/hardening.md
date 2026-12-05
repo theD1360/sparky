@@ -2,13 +2,13 @@
 
 This page is a checklist for exposing Sparky beyond your own machine: what to set, what to close, and which defaults are unsafe on a shared network.
 
-The Docker Compose file is a development setup. Its defaults favour convenience. Work through the list before anyone else can reach the server.
+The Docker Compose file is a development setup. Its defaults favor convenience. Work through the list before anyone else can reach the server.
 
 ## Checklist
 
 | # | Do this | Why |
 |---|---------|-----|
-| 1 | Set `JWT_SECRET_KEY` | Login tokens are forgeable otherwise. |
+| 1 | Set `JWT_SECRET_KEY` | You control the secret that signs logins, and it survives a database reset. |
 | 2 | Set a strong `POSTGRES_PASSWORD` | The fallback password is published in the repository. |
 | 3 | Keep PostgreSQL, Redis and the API off the public network | They are published on all interfaces by default. |
 | 4 | Put HTTPS in front and set `SPARKY_PUBLIC_URL`, `API_CORS_ORIGINS` and `SPARKY_UI_URL` | Tokens and passwords cross the network. |
@@ -17,35 +17,44 @@ The Docker Compose file is a development setup. Its defaults favour convenience.
 | 7 | Review the remote MCP server settings | It is on by default. |
 | 8 | Serve a built UI and back up PostgreSQL | The development server and a lost volume are not production. |
 
-## 1. Set `JWT_SECRET_KEY`
+## Set `JWT_SECRET_KEY`
 
-`JWT_SECRET_KEY` signs access tokens, refresh tokens and password reset tokens. If it is not set, the code falls back to the literal `your-secret-key-change-in-production`. Docker Compose passes its own public default, `change-this-secret-key-in-production`, when the variable is empty or missing. Both strings are in the public repository.
+`JWT_SECRET_KEY` signs access tokens, refresh tokens and password reset tokens. It must be at least 32 characters.
 
-With a known key, anyone can create a valid login token for any user id, and can create a password reset token that `POST /api/auth/reset-password` accepts. Treat an unset key as no authentication.
+Sparky never signs tokens with a public default. If the variable is unset, shorter than 32 characters, or still one of the old public placeholders (`your-secret-key-change-in-production`, `change-this-secret-key-in-production`), Sparky generates a random secret once and stores it in the `app_secrets` database table. The server and all workers share that value across restarts. Sparky logs a warning that names `JWT_SECRET_KEY` and never logs the value. If neither the variable nor the database is usable, startup fails with an error.
 
-Generate a key and put it in `.env`:
+A generated secret is safe, but you do not control it, and it is lost if you reset the database. To set your own:
 
-```bash
-openssl rand -hex 32
-```
+1. Generate a value.
 
-```text
-JWT_SECRET_KEY=<the output>
-```
+    ```bash
+    openssl rand -hex 32
+    ```
 
-Then apply it. All existing tokens become invalid and everyone logs in again.
+2. Add it to `.env`.
 
-```bash
-docker compose up -d server worker
-```
+    ```text
+    JWT_SECRET_KEY=<the output>
+    ```
 
-Also review the token lifetimes: access tokens last 30 minutes and refresh tokens 7 days (`JWT_ACCESS_TOKEN_EXPIRE_MINUTES`, `JWT_REFRESH_TOKEN_EXPIRE_DAYS`). Logging out does not revoke a token on the server; it only deletes it from the browser.
+3. Apply it.
 
-## 2. Database credentials
+    ```bash
+    docker compose up -d server worker
+    ```
+
+    Everyone is logged out once, because tokens signed with the old secret no longer verify.
+
+!!! note "Upgrading from a version that had the public default"
+    Tokens signed with the old public default are no longer accepted, so every user logs in again once. This is intended: anyone could forge those tokens.
+
+Also review the token lifetimes: access tokens last 30 minutes and refresh tokens 7 days (`JWT_ACCESS_TOKEN_EXPIRE_MINUTES`, `JWT_REFRESH_TOKEN_EXPIRE_DAYS`). Logging out does not revoke a token on the server. It only deletes it from the browser.
+
+## Set the database credentials
 
 If `POSTGRES_PASSWORD` is unset, Compose uses the user `metamcp_user` with the password `m3t4mcp`. `.env.example` ships `change_this_secure_password`, which is also public. Set your own value before the first start. The password is stored in the Postgres volume on first start, so changing `.env` later does not change it. To rotate it, change it inside PostgreSQL (`ALTER USER`) and then in `.env`.
 
-## 3. Close the ports
+## Close the ports
 
 | Port | Default binding | What to do |
 |------|-----------------|------------|
@@ -57,7 +66,7 @@ If `POSTGRES_PASSWORD` is unset, Compose uses the user `metamcp_user` with the p
 
 The containers reach each other over the Compose network, so the Postgres and Redis mappings are only for tools on the host. To bind them to the loopback interface, change the mappings in `docker-compose.yml` to start with `127.0.0.1:`, for example `"127.0.0.1:9433:5432"` and `"127.0.0.1:6379:6379"`. Also use a host firewall.
 
-## 4. HTTPS and addresses
+## Set up HTTPS and addresses
 
 Terminate TLS in a reverse proxy in front of the API. Then:
 
@@ -67,11 +76,11 @@ Terminate TLS in a reverse proxy in front of the API. Then:
 - Run uvicorn behind the proxy with `--proxy-headers --forwarded-allow-ips=<proxy ip>`, so the real client address is used for rate limits.
 - Use WebSocket support in the proxy: the chat runs over `/ws/chat`.
 
-## 5. Registration and the first account
+## Create the admin account first
 
 Registration is open. Anyone who can reach `/register` can create an account, and there is no setting to close it. Create your own account first so you get the admin role, then keep the server on a network where only the people you want can reach it. Each user is isolated from the others, but shared knowledge is visible to everyone (see [How Sparky remembers](../concepts/memory.md#privacy-model)).
 
-## 6. The shell and the workspace
+## Decide about the shell
 
 By default the agent can run shell commands (`SPARKY_AGENT_BACKEND=shell`), and each command waits for approval in the web UI (`SPARKY_APPROVE_SHELL=true`). Understand the limits:
 
@@ -87,15 +96,17 @@ Options, from strictest:
 
 Never set `SPARKY_APPROVE_SHELL=false` on a shared server. See [Safety](../concepts/safety.md) and [Approvals](../user-guide/approvals.md).
 
-## 7. The remote MCP server
+## Review the remote MCP server
 
 `/mcp` and the OAuth routes are on by default. Anyone can register an OAuth client (limited to 10 per IP per hour, 500 in total), but a client gets no access until a signed-in user approves it on the consent page. Set `SPARKY_MCP_ENABLED=false` if you do not use it. Leave `SPARKY_MCP_ADMIN_TOOLS=false` unless you need to administer Sparky from an MCP client. Tokens bind to `SPARKY_PUBLIC_URL`. See the [Remote MCP server reference](../reference/mcp-server.md#security-notes).
 
 ### The legacy WebSocket connect path
 
-The WebSocket accepts a first frame that names a bare `user_id` and no token. The terminal client (`sparky client start`) uses it. This path has no authentication. It is marked deprecated in the code and no setting turns it off. If the WebSocket is reachable by people you do not trust, anyone who knows a user id can chat as that user. Do not expose the WebSocket to untrusted networks. Until the path is removed, restrict access to `/ws/chat` at your proxy to authenticated sessions or to trusted addresses.
+The WebSocket still accepts a first frame that names a bare `user_id` and no token. The terminal client (`sparky client start`) uses it. This path has no authentication, the code marks it deprecated, and no setting turns it off. The server treats such a connection as the named user.
 
-## The MCP outbound URL guard
+Do not expose `/ws/chat` to networks you do not trust until this path is removed. Meanwhile, at your reverse proxy, allow `/ws/chat` only from trusted addresses.
+
+## MCP outbound URL guard
 
 Personal and system MCP servers can be remote URLs, and the agent connects to them from the server. To stop that being used to reach internal services (a server-side request forgery), every such URL goes through one guard before it is stored and again when tools load:
 
@@ -108,7 +119,7 @@ To allow a specific local server, list it in `SPARKY_MCP_ALLOWED_HOSTS` as `host
 
 Known gaps in the guard: the `fetch` tool (a local stdio server in the example config) has no outbound filter; a name that resolves to a public address when checked and to a private one when connected (DNS rebinding) is not caught; and only the URL's host is checked, not what a trusted server tells the client to do next. See the [reference](../reference/mcp-server.md#outbound-url-guard).
 
-## 8. Build the UI and back up
+## Build the UI and back up
 
 - Serve a built UI (`make build-ui`, `make deploy-ui`) instead of the development server. See [Docker Compose services](docker.md#serve-a-built-ui-instead-of-the-development-server).
 - Back up PostgreSQL on a schedule and keep copies off the host. See [Database, migrations and backups](database.md).

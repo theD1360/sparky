@@ -1,6 +1,8 @@
 # Docker Compose services and ports
 
-This page describes each service in `docker-compose.yml`, the ports and volumes it uses, and the everyday commands for running the stack. For first-time setup see the [quick start](../getting-started/quick-start.md).
+This page describes each service in `docker-compose.yml`, the ports and volumes it uses, and the everyday commands for running the stack.
+
+For first-time setup see the [quick start](../getting-started/quick-start.md).
 
 The Compose file is a development setup. It mounts the source tree into the containers and runs the web UI as a development server. See [Production and hardening](hardening.md) for what to change before you expose it.
 

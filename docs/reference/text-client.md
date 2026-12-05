@@ -2,8 +2,8 @@
 
 This page describes the terminal chat client, `sparky client start`, and what to expect from it.
 
-!!! warning "Not checked against the current server"
-    The client connects with the deprecated, unauthenticated `user_id` handshake, waits for a `session_info` frame that the current server no longer sends, and never sends `start_chat`. It probably cannot chat with the current server. This page describes what the code does; the client was not run for this documentation. The web UI is the supported interface.
+!!! warning "Probably does not work with the current server"
+    The client connects with the deprecated, unauthenticated `user_id` handshake and waits for a `session_info` message. The server code never sends that message, and the client never sends `start_chat`. Reading the code, the client cannot start a chat. Not verified by running it. The web UI is the supported interface.
 
 ## Start it
 

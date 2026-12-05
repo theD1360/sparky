@@ -57,7 +57,7 @@ To use a server that really is local, for example another container, allow it by
 SPARKY_MCP_ALLOWED_HOSTS=my-mcp:8080,localhost:9000
 ```
 
-Then apply it with `docker compose up -d server worker`. A plain `restart` does not pick up the change. The rules, the gaps and the reasons are in [Production and hardening](hardening.md#the-mcp-outbound-url-guard).
+Then apply it with `docker compose up -d server worker`. A plain `restart` does not pick up the change. The rules, the gaps and the reasons are in [Production and hardening](hardening.md#mcp-outbound-url-guard).
 
 ## Check what is loaded
 

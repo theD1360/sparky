@@ -56,8 +56,8 @@ docker compose start server worker
 docker compose exec server sparky db migrate
 ```
 
-!!! note
-    These backup and restore commands are standard PostgreSQL usage. They are not specific to Sparky and were not run as part of writing this page. Test a restore on a copy before you rely on it.
+!!! warning "Not verified"
+    These backup and restore commands are standard PostgreSQL usage. They were not run against a Sparky database for this documentation, and the `--clean` option may report errors about the `vector` extension. Test a restore on a copy before you rely on it.
 
 ## Reset everything
 

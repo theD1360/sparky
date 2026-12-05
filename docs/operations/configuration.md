@@ -53,7 +53,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `JWT_SECRET_KEY` | `your-secret-key-change-in-production` in code (Compose passes `change-this-secret-key-in-production`) | Signing key for login and reset tokens. **Must be set to a long random value.** See [Production and hardening](hardening.md). |
+| `JWT_SECRET_KEY` | none | Signing key for login and reset tokens, at least 32 characters. If unset, too short, or an old public placeholder, Sparky generates a random secret once and stores it in the `app_secrets` table. Set it yourself to keep it under your control. See [Set `JWT_SECRET_KEY`](hardening.md#set-jwt_secret_key). |
 | `JWT_ALGORITHM` | `HS256` | Signing algorithm. |
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Lifetime of an access token. |
 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | `7` | Lifetime of a refresh token. |
@@ -65,7 +65,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `SPARKY_DB_URL` | none | PostgreSQL URL of the application database. Compose builds it from the `POSTGRES_*` values and `SPARKY_DB`. Without a PostgreSQL URL, memory is limited to the current process. |
-| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | `metamcp_db`, `metamcp_user`, `m3t4mcp` in Compose | Used by the `postgres` service and to build `SPARKY_DB_URL`. The names are historical. Always set your own password. |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | `metamcp_db`, `metamcp_user`, `m3t4mcp` in Compose | Used by the `postgres` service and to build `SPARKY_DB_URL`. The names are historical. The default password is public in the repository: set your own. |
 | `POSTGRES_HOST`, `POSTGRES_PORT` | `postgres`, `5432` | Where Compose-built `SPARKY_DB_URL` points. |
 | `SPARKY_DB` | `sparky_db` | Name of the application database. Created by `agent/scripts/init-sparky-db.sql` on the first start of the Postgres volume. |
 | `POSTGRES_EXTERNAL_PORT` | `9433` | Port on your machine that maps to PostgreSQL. |
@@ -117,7 +117,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_SELF_MIN_EVIDENCE` | `3` | Distinct chats a self-model item needs to become active. |
 | `SPARKY_SELF_MAX_ITEMS` | `12` | Most self-model items in each turn's context. |
 | `SPARKY_SELF_CACHE_TTL_SECONDS` | `300` | Lifetime of the cached self-model. |
-| `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbours with weaker connection strength are left out of the context. |
+| `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbors with weaker connection strength are left out of the context. |
 | `SPARKY_BRAIN_SIM_THRESHOLD` | `0.6` | Similarity two items need for a computed "similar" link in the Brain. |
 | `SPARKY_BRAIN_CACHE_TTL_SECONDS` | `60` | Lifetime of a cached Brain map. `0` turns the cache off. |
 

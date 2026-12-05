@@ -61,7 +61,7 @@ npm install
 REACT_APP_API_URL=http://localhost:8000 npm start
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The UI calls the API directly. The API allows the origin `http://localhost:3000` through `API_CORS_ORIGINS`. There is no development proxy.
+Open [http://localhost:3000](http://localhost:3000). The UI calls the API directly. The API allows the origin `http://localhost:3000` through `API_CORS_ORIGINS`. The development server adds only the cross-origin isolation headers (`web_ui/src/setupProxy.js`). It does not proxy API calls.
 
 ## Serve the built UI from the API
 

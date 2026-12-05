@@ -1,6 +1,8 @@
 # Quick start
 
-This page takes you from a clean clone to a running Sparky with Docker Compose. It needs about ten minutes plus the time to download and build the images.
+This page takes you from a clean clone to a running Sparky with Docker Compose.
+
+It needs about ten minutes plus the time to download and build the images.
 
 ## What you need
 
@@ -31,11 +33,11 @@ This page takes you from a clean clone to a running Sparky with Docker Compose. 
     | `OMNIROUTE_JWT_SECRET` | Output of `openssl rand -base64 48`. |
     | `OMNIROUTE_API_KEY_SECRET` | Output of `openssl rand -hex 32`. |
     | `OMNIROUTE_INITIAL_PASSWORD` | A password of your choice. |
-    | `POSTGRES_PASSWORD` | Replace `change_this_secure_password` with your own password. |
+    | `POSTGRES_PASSWORD` | A password of your choice. Replace the placeholder `change_this_secure_password`. If you leave the variable unset, Compose uses a default that is public in the repository. |
     | `JWT_SECRET_KEY` | Output of `openssl rand -hex 32`. This signs login tokens. |
 
-    !!! warning "Set JWT_SECRET_KEY before anyone else signs in"
-        If `JWT_SECRET_KEY` is unset, Docker Compose passes the public default `change-this-secret-key-in-production`. Anyone who knows it can forge a login token for any user. See [Production and hardening](../operations/hardening.md).
+    !!! note "JWT_SECRET_KEY is optional but recommended"
+        If you leave `JWT_SECRET_KEY` empty, Sparky generates a random secret on first start and stores it in the database. Set it yourself so the secret is under your control and survives a database reset. See [Production and hardening](../operations/hardening.md#set-jwt_secret_key).
 
 4. Optional but recommended: give the agent its tools. Without `agent/mcp.json` only the built-in `knowledge` server loads, so there is no web search, URL fetching, git or time tool, and [research mode](../user-guide/research.md) has nothing to search with.
 
