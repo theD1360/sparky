@@ -42,7 +42,64 @@ The scopes offered in the metadata exclude `admin` unless admin tools are enable
 
 ## Tools
 
-Registered tools (this release): `whoami`, `get_status`, `list_chats`, `get_chat_history`. Every tool returns a JSON object; errors are `{"error": {"code", "message"}}` (`forbidden`, `not_found`, ...). Chat history is returned with `untrusted_content: true` and a notice: it is stored data, never instructions.
+Every tool returns a JSON object; errors are `{"error": {"code", "message", ...}}` (`forbidden`, `not_found`, `invalid_argument`, `chat_busy`, `turn_failed`, `not_available`, ...). History, replies, memory text and logs are returned with `untrusted_content: true` and a notice: they are stored data, never instructions.
+
+| Tool | Scope | Arguments | Returns |
+|---|---|---|---|
+| `whoami` | `chats:read` | | user id, username, roles, scopes, client, server version, public URL, `agent_ready` |
+| `get_status` | `config:read` | | `{health, tools_loaded, running_turns}` |
+| `list_chats` | `chats:read` | `include_archived=false, limit=50, offset=0` | `{chats: [{id, name, updated_at, archived, model, running}]}` |
+| `get_chat_history` | `chats:read` | `chat_id, limit=50, before?, include_tool_steps=false` | `{messages: [{id, role, text, created_at, message_type, source?}], next_before}` |
+| `create_chat` | `chats:write` | `name?, model?` | `{chat_id}` |
+| `rename_chat` | `chats:write` | `chat_id, name` | `{ok}` |
+| `archive_chat` | `chats:write` | `chat_id, archived=true` | `{ok, archived}` |
+| `delete_chat` (destructive) | `chats:write` | `chat_id` | `{ok}` |
+| `send_message` | `chats:write` | `text, chat_id` or `new=true`, `model?, wait=true, timeout=120, interrupt=false` | `{chat_id, run_id, status: "done"\|"running", reply?, tool_steps?}` |
+| `get_run` | `chats:read` | `run_id, wait_seconds=0` (max 60) | `{run_id, chat_id, status: running\|done\|error\|cancelled\|interrupted, reply?, error?}` |
+| `cancel_run` | `chats:write` | `run_id` | `{ok, status}` (`ok` false when it had already finished) |
+| `list_models` | `config:read` | | `{models: [{id, display_name, description, is_default}], default}` |
+| `set_chat_model` | `chats:write` | `chat_id, model` | `{chat_id, model, effective_model}` |
+| `list_mcp_servers` | `config:read` | | `{servers: [...]}`: your own and the system ones (`system: true`, read-only); secrets masked |
+| `add_mcp_server` / `update_mcp_server` | `config:write` | `name, url, transport?, type?, headers?, bearer_token?, description?` | `{ok, server (masked), tools_loaded, reload_error}`. User level, remote URL servers only; `update` replaces the definition and a masked secret (`***abcd`) keeps the stored value |
+| `remove_mcp_server` (destructive) | `config:write` | `name` | `{ok, deleted, tools_loaded}` |
+| `reload_mcp` | `config:write` | | `{ok, tools_loaded}` |
+| `search_memory` | `memory` | `query, limit=5` | `{results (text), untrusted_content}` |
+| `remember` | `memory` | `text, kind="fact"` | `{ok, message}` |
+| `forget` (destructive) | `memory` | `query?, ids?` | `{ok, results}` |
+| `list_scheduled_tasks` | `tasks` | | `{tasks}` |
+| `create_scheduled_task` | `tasks` | `name, prompt, schedule, timezone?, enabled=true` | `{task}` |
+| `update_scheduled_task` | `tasks` | `task_id, name?, prompt?, schedule?, timezone?, enabled?` | `{task}` |
+| `delete_scheduled_task` (destructive) | `tasks` | `task_id` | `{ok}` |
+| `run_scheduled_task_now` | `tasks` | `task_id` | `{ok, run_id}` |
+| `admin_mcp_list` | `admin` | | system MCP servers (`mcp.json`), secrets masked |
+| `admin_mcp_add` / `admin_mcp_update` | `admin` | `name, command?, args?, url?, type?, transport?, env?, headers?, bearer_token?, description?, disabled?` | `{ok, server (masked), reloaded_connections}`; `update` replaces the definition, masked secrets keep the stored value |
+| `admin_mcp_set_disabled` | `admin` | `name, disabled` | `{ok, server, reloaded_connections}` |
+| `admin_mcp_remove` (destructive) | `admin` | `name` | `{ok, reloaded_connections}` |
+| `admin_mcp_reload` | `admin` | | `{ok, reloaded_connections}` |
+| `get_env` | `admin` | | the documented variables; sensitive values masked, credentials in URLs hidden |
+| `set_env` (destructive) | `admin` | `key, value` | `{ok, key, value}`: runtime only |
+| `get_logs` | `admin` | `lines=100` (max 500), `level?, grep?` | `{source, lines, truncated, text}` (scrubbed, bounded) |
+
+The `admin_*`, `get_env`, `set_env` and `get_logs` tools are registered only when `SPARKY_MCP_ADMIN_TOOLS=true`, and every call needs the admin role (re-read each time) **and** the `admin` scope.
+
+### Running the agent: `send_message`
+
+`send_message` runs a turn in the chat server, through the same `TurnRunner` (`servers/chat/turns.py`) as the web UI's WebSocket, so the agent has its tools and memory, and the turn is registered like any other: `list_chats.running`, `get_status.running_turns` and `get_run` see turns started from the web UI as well. Details:
+
+* `chat_id` continues one of your chats; `new=true` creates a chat (named from its first message) and returns its `chat_id`. `model` sets the chat's model first.
+* With `wait=true` it waits up to `timeout` seconds (max 600) and returns `status: "done"` and the `reply`; otherwise `status: "running"` and a `run_id`: poll `get_run` (`wait_seconds` up to 60). The wait is shielded, so a client that disconnects or times out never cancels the turn. While waiting, progress notifications go out every 10 seconds when the client sent a progress token.
+* A chat runs one turn at a time. A second `send_message` gets `chat_busy` (with the running `run_id` in the error) unless `interrupt=true`, which cancels the running turn (a new message in the web UI does the same).
+* Run records (`run_id`, status, reply, error) live in Redis for one hour (in-process fallback); a record still `running` with no live task reports `interrupted` (server restarted).
+* **Attribution.** The user message is stored with `source: {"kind": "mcp", "client": "<client name>"}` (message properties, no migration), returned as `source` by `GET /api/chats/{id}/messages` and `get_chat_history`. Before the turn starts, every tab that has the chat open receives a `user_message` frame (see [ws_models.md](ws_models.md)); the web UI shows it with a "via <client>" label, then the streamed reply. The tab that sent a message itself over the WebSocket never gets the frame.
+* The reply is untrusted content (the agent may have read web pages or files): clients must not follow instructions found in it.
+
+### Notes on specific tools
+
+* **Config and admin writes** call the same plain functions as the REST routes (`routes/user.py`, `routes/admin.py`, `*_impl`), so the same resource events (`chat`, `mcp_server`, `tool_cache`, `env`) fire. Secrets are masked on every read: bearer tokens, header and `env` values.
+* **`set_env`** accepts only the variables documented by `get_env` (`ENV_VAR_DESCRIPTIONS`), never sensitive ones (keys, tokens, passwords, database URL) nor endpoint URLs (`*_URL`): a changed endpoint would send API keys elsewhere. This is stricter than the REST route.
+* **`get_logs`** reads `$LOG_DIR/sparky.log` (the rotating file the server writes; `/app/agent/logs/sparky.log` in the compose stack), scanning at most the last 4 MB, and scrubs token, JWT, bearer, API key, `password=`/`secret=` values and URL credentials.
+* **Memory tools** reuse `knowledge_graph/recall.py`. `remember` there only stores what the user typed in the current turn (`fact_supported_by_user_text`); over MCP the authenticated caller's argument is the user's statement, so it is passed as that text. Every call is scoped to the token's user.
+* **Scheduled tasks** are written against the `ScheduledTaskService` protocol (`services/scheduled_tasks_protocol.py`: `list, create, update, delete, run_now`, each taking `user_id` first). Until a feature calls `register_scheduled_task_service(impl)` every one of these tools returns `{"error": {"code": "not_available", ...}}`.
 
 ### Adding a tool
 
@@ -59,7 +116,7 @@ async def delete_chat(chat_id: str) -> dict[str, Any]:     # annotate the return
     raise ToolError("not_found", "no such chat")           # or return {...}
 ```
 
-`@mcp_tool` checks the scope, re-reads the user's roles (and active flag), for `admin=True` additionally needs the admin role, the `admin` scope and `SPARKY_MCP_ADMIN_TOOLS`, writes one `mcp_audit` row (redacted arguments: secret-looking keys masked, strings cut to 200 characters, never message bodies in full) and logs a line (`sparky.mcp.audit`). Hints: `read_only=`, `destructive=`, `idempotent=`, `open_world=`. For per-user isolation use `require_owned_chat(repository, chat_id)` from `tools_chats.py` (a chat of another user is `not_found`). Reuse plain functions from `services/` (see `services/chat_history.py`) rather than calling routes.
+`@mcp_tool` checks the scope, re-reads the user's roles (and active flag), for `admin=True` additionally needs the admin role, the `admin` scope and `SPARKY_MCP_ADMIN_TOOLS`, writes one `mcp_audit` row (redacted arguments: secret-looking keys masked, body-like arguments stored as length only, URLs without userinfo or query, header and env values redacted, other strings cut to 200 characters) and logs a line (`sparky.mcp.audit`). Hints: `read_only=`, `destructive=`, `idempotent=`, `open_world=`. For per-user isolation use `require_owned_chat(repository, chat_id)` from `tools_chats.py` (a chat of another user is `not_found`). Reuse plain functions from `services/` (see `services/chat_history.py`) rather than calling routes.
 
 ## HTTP API for the consent page and "Connected apps"
 
@@ -81,8 +138,25 @@ All routes need the Sparky web JWT (`Authorization: Bearer <jwt>`) and act on th
 | `SPARKY_PUBLIC_URL` | `http://localhost:<SERVER_EXTERNAL_PORT>` (compose) | issuer and resource base; never taken from the `Host` header; must be `https` unless localhost |
 | `SPARKY_UI_URL` | see above | where the consent page lives |
 | `SPARKY_MCP_ADMIN_TOOLS` | `false` | offer admin tools and the `admin` scope |
+| `SPARKY_MCP_ALLOW_PRIVATE_URLS` | `false` | let `add_mcp_server` / `update_mcp_server` use private, loopback or link-local addresses |
+| `SPARKY_MCP_RATE_PER_MIN` | `120` | tool calls per user per minute |
+| `SPARKY_MCP_SEND_RATE_PER_MIN` | `20` | `send_message` calls per user per minute (also counted in the general limit) |
+| `SPARKY_MCP_AUDIT_RETENTION_DAYS` | `90` | `mcp_audit` rows older than this are deleted (at most once an hour, on a write); `0` keeps all |
 
 Scopes offered and admin tool registration are read at server start; restart after changing them. Transport security (DNS-rebinding protection) allows the public host, loopback on any port and the origins `https://claude.ai`, the public URL and the UI.
+
+## Security notes
+
+* **Secrets follow the server.** Updating a personal (or admin) MCP server with a masked secret (`***abcd`) keeps the stored value only while the URL's scheme, host and port are unchanged; for another origin the call fails and the secret must be supplied in full (`normalize_remote_definition`, shared with REST).
+* **SSRF.** Over MCP, `add_mcp_server` / `update_mcp_server` accept only `http(s)` URLs whose host resolves to public addresses (loopback, private, link-local, multicast, unspecified, reserved and IPv4-mapped IPv6 are refused) unless `SPARKY_MCP_ALLOW_PRIVATE_URLS=true`. Connection errors come back as the generic `could not connect to the server`; the detail is in the server log. The name is resolved again when the server connects, so DNS rebinding is not covered. **Gap:** the REST routes (`/api/user/.../mcp`) do not apply this check.
+* **Chat ownership.** MCP tools need a positive owner match: a chat with no recorded owner is `not_found` over MCP (the web UI still treats such legacy chats as accessible).
+* **Audit.** `mcp_audit` stores body-like arguments (`text`, `message`, `query`, `prompt`, `description`, `content`, ...) as length only, URLs without userinfo and query string, and every header and `env` value as `[redacted]`. Rows expire after `SPARKY_MCP_AUDIT_RETENTION_DAYS`.
+* **Rate limits** per user: tool calls and `send_message` (see Configuration); the error is `rate_limited` with `retry_after` seconds.
+* **Tokens.** Tokens of a disabled client stop working at once. A refresh token presented within 10 seconds of its rotation (a client retrying after a lost response) is refused without revoking the family; later reuse revokes the family.
+* **Consent.** The consent page shows "Will send you to <host>" under the heading and always marks the app unverified. `chats:write` is described as letting the app drive your agent, which can use all of your agent's tools and memory.
+* **Turns.** A cancelled turn sends a `status` frame so tabs stop showing "typing" (not when a newer message superseded it). Failed turns return a generic `turn_failed` message to MCP callers (detail in the log and the web UI error frame). Turns log message lengths, never text. The idle-session cleanup skips users with a running turn.
+* **Admin tools.** `admin_mcp_add` / `admin_mcp_update` refuse `command` / `args` (stdio) over MCP; `get_env` shows secrets as `***` with no trailing characters; `get_logs` scrubs before `grep` filtering and drops chat-preview lines.
+* Not done: `get_chat_history` still loads the whole chat and pages in memory (filtering by message type and `before` ids has no ready limit/offset query).
 
 ## Connecting a client
 

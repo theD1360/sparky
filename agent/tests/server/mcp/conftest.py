@@ -117,7 +117,28 @@ async def make_user(db):
     async with db.get_session() as s:
         for user_id in created:
             await s.execute(text("DELETE FROM users WHERE id = :i"), {"i": user_id})
-    await _delete_nodes(db, [f"user:{u}" for u in created])
+    # Chats the tools created for these users (and their messages): other suites count nodes.
+    chat_nodes: list[str] = []
+    async with db.get_session() as s:
+        for user_id in created:
+            rows = await s.execute(
+                text(
+                    "SELECT id FROM nodes WHERE node_type = 'Chat' "
+                    "AND properties->>'user_id' = :u"
+                ),
+                {"u": user_id},
+            )
+            chat_nodes.extend(r[0] for r in rows)
+        if chat_nodes:
+            rows = await s.execute(
+                text(
+                    "SELECT target_id FROM edges WHERE source_id = ANY(:c) "
+                    "AND edge_type = 'CONTAINS'"
+                ),
+                {"c": chat_nodes},
+            )
+            chat_nodes.extend(r[0] for r in rows)
+    await _delete_nodes(db, [f"user:{u}" for u in created] + chat_nodes)
 
 
 async def _delete_nodes(db, node_ids):
@@ -163,7 +184,22 @@ async def make_chat(db):
         return chat_id
 
     yield _make
-    await _delete_nodes(db, nodes)
+    # Messages a (fake) bot added to these chats during the test go too.
+    from sqlalchemy import text as sql_text
+
+    chats = [n for n in nodes if n.startswith("chat:")]
+    extra: list[str] = []
+    if chats:
+        async with db.get_session() as s:
+            rows = await s.execute(
+                sql_text(
+                    "SELECT target_id FROM edges WHERE source_id = ANY(:c) "
+                    "AND edge_type = 'CONTAINS'"
+                ),
+                {"c": chats},
+            )
+            extra = [r[0] for r in rows]
+    await _delete_nodes(db, nodes + extra)
 
 
 async def _serve(db):

@@ -119,6 +119,9 @@ class AgentOrchestrator:
         self._current_file_id = (
             None  # Temporary storage for file_id during message processing
         )
+        # Who sent the message being processed when it is not the web UI
+        # (e.g. {"kind": "mcp", "client": "Claude Code"}); stored on the user message.
+        self._current_source: Optional[Dict[str, Any]] = None
         self._last_add_task_time = None
         self._thread_id: Optional[str] = None  # LangGraph thread (chat id)
         self._user_id: Optional[str] = None
@@ -387,6 +390,7 @@ class AgentOrchestrator:
                 role="user",
                 message_type="message",
                 file_node_id=getattr(self, "_current_file_id", None),
+                source=getattr(self, "_current_source", None),
             )
             logger.info(
                 "Successfully saved and linked user message for chat %s",
@@ -638,6 +642,7 @@ class AgentOrchestrator:
         tool_name: Optional[str] = None,
         tool_args: Optional[dict] = None,
         file_node_id: Optional[str] = None,
+        source: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Save a message and link it to the current chat.
 
@@ -668,6 +673,7 @@ class AgentOrchestrator:
             tool_name=tool_name,
             tool_args=tool_args,
             file_node_id=file_node_id,
+            source=source,
         )
 
         # Step 2: Link message to chat if chat_id is available
@@ -957,6 +963,7 @@ class AgentOrchestrator:
         file_id: Optional[str] = None,
         *,
         extra_system_context: Optional[str] = None,
+        source: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Send a message and get a response.
 
@@ -967,6 +974,8 @@ class AgentOrchestrator:
             file_id: Optional file node ID if message has an attachment
             extra_system_context: Extra text added to this turn's system context
                 (not stored in the conversation)
+            source: Who sent the message when it is not the web UI, e.g.
+                ``{"kind": "mcp", "client": "Claude Code"}``; saved on the user message
 
         Note: This can be cancelled via asyncio.Task.cancel() from outside.
         Raises asyncio.CancelledError if cancelled.
@@ -980,6 +989,7 @@ class AgentOrchestrator:
 
         # Store file_id temporarily for use by event handlers
         self._current_file_id = file_id
+        self._current_source = source
 
         # Research mode is decided before middlewares so `/research` is not
         # mistaken for an MCP prompt command.
@@ -1067,6 +1077,7 @@ class AgentOrchestrator:
             logger.error("Message failed: %s", e, exc_info=True)
             await self._drain_writer()
             self._current_file_id = None
+            self._current_source = None
             raise
         finally:
             CURRENT_USER_ID.reset(user_token)
@@ -1100,6 +1111,7 @@ class AgentOrchestrator:
 
         # Clear file_id after processing
         self._current_file_id = None
+        self._current_source = None
 
         return text
 

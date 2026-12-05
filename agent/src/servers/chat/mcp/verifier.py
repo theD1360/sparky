@@ -26,6 +26,9 @@ async def verify_access_token(token: str) -> Optional[AccessToken]:
         return None
     if row.access_expires_at <= store.utcnow():
         return None
+    # A disabled (or removed) client's tokens stop working at once.
+    if await store.load_client(row.client_id) is None:
+        return None
     state = await load_user_state(row.user_id)
     if state is None or not state.is_active:
         return None

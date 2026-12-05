@@ -24,6 +24,7 @@ from models.websocket import (
     ToolLoadingProgressPayload,
     ToolResultPayload,
     ToolUsePayload,
+    UserMessagePayload,
     WSMessage,
 )
 
@@ -47,6 +48,7 @@ __all__ = [
     "SwitchChatPayload",
     "ThoughtPayload",
     "ResourceEventPayload",
+    "UserMessagePayload",
     "TokenUsagePayload",
     "ToolLoadingProgressPayload",
     "ToolResultPayload",

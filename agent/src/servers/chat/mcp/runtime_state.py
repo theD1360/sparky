@@ -33,7 +33,7 @@ def server_version() -> str:
 
 
 def running_turns(user_id: str) -> set[str]:
-    """Chat ids with an agent turn in flight for this user (empty until turns are tracked)."""
+    """Chat ids with an agent turn in flight for this user (WebSocket or MCP started)."""
     cm = connection_manager()
     turns = getattr(cm, "turns", None) or {}
     return {
@@ -41,3 +41,9 @@ def running_turns(user_id: str) -> set[str]:
         for (uid, chat_id), task in list(turns.items())
         if uid == user_id and not task.done()
     }
+
+
+def turn_info(user_id: str, chat_id: str) -> Optional[Any]:
+    """Live info (run id, tool steps so far) of the turn running in this chat, if any."""
+    cm = connection_manager()
+    return (getattr(cm, "turn_info", None) or {}).get((user_id, chat_id))

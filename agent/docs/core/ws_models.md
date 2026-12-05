@@ -33,6 +33,7 @@ These messages are how I communicate my internal state and responses to the clie
 -   **`message`**: My final, user-facing response after my reasoning and tool use are complete.
 -   **`status`**: A general-purpose message used to inform the client of my current status (e.g., "Thinking...", "Previous message cancelled").
 -   **`error`**: Sent if an error occurs during message processing.
+-   **`user_message`**: A user message that did **not** come from this tab, sent to every tab that has the chat open *before* the turn starts, so the tab can show the incoming message and then the streamed reply. Payload: `{"text": str, "source": {"kind": "mcp", "client": "<client name>"} | null}`; the frame carries `user_id` and `chat_id`. It is sent for messages submitted through the remote MCP server (see [mcp_server.md](mcp_server.md)) and never for a message the tab itself sent over the WebSocket. The same `source` is stored on the user message and returned as `source` by `GET /api/chats/{id}/messages`.
 
 ## Resource events
 

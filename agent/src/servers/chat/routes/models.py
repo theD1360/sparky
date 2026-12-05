@@ -30,6 +30,11 @@ class ModelsResponse(BaseModel):
 @router.get("/models", response_model=ModelsResponse)
 async def get_models(current_user=Depends(get_current_user)) -> Dict[str, Any]:
     """Return the models the user may assign to a chat."""
+    return await get_models_impl()
+
+
+async def get_models_impl() -> Dict[str, Any]:
+    """The selectable models and the default (REST route and MCP tool)."""
     # Provider listing calls block, so keep them off the event loop.
     models = await asyncio.to_thread(list_available_models)
     default = next((m["id"] for m in models if m.get("is_default")), models[0]["id"])

@@ -30,3 +30,4 @@ class MessageType(str, Enum):
     chat_ready = "chat_ready"
     token_usage = "token_usage"
     resource_event = "resource_event"
+    user_message = "user_message"

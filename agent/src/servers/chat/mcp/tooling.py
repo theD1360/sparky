@@ -18,16 +18,19 @@ from __future__ import annotations
 import contextvars
 import functools
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
 from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.fastmcp import Context
 from mcp.types import ToolAnnotations
 
 from . import config
 from .audit import write_audit
 from .identity import load_user_state
+from .ratelimit import RateLimiter
 
 logger = logging.getLogger("sparky.mcp.audit")
 
@@ -35,14 +38,70 @@ logger = logging.getLogger("sparky.mcp.audit")
 class ToolError(Exception):
     """Raise inside a tool to return ``{"error": {"code", "message"}}``."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, **extra: Any):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.extra = extra  # extra fields of the error object (e.g. run_id)
 
 
-def error_result(code: str, message: str) -> dict:
-    return {"error": {"code": code, "message": message}}
+_limiters: dict[tuple[str, int], RateLimiter] = {}
+
+
+def _limiter(kind: str, env: str, default: int) -> RateLimiter:
+    """Per-minute limiter for ``kind``; the limit is read from ``env`` on each use."""
+    try:
+        limit = max(1, int(os.getenv(env) or default))
+    except ValueError:
+        limit = default
+    key = (kind, limit)
+    if key not in _limiters:
+        _limiters[key] = RateLimiter(limit, 60, f"sparky:mcp:{kind}")
+    return _limiters[key]
+
+
+async def _check_rate(user_id: str, send: bool) -> None:
+    """Raise ``ToolError('rate_limited')`` when the user is over a per-minute limit."""
+    checks = [("calls", "SPARKY_MCP_RATE_PER_MIN", 120)]
+    if send:
+        checks.append(("send", "SPARKY_MCP_SEND_RATE_PER_MIN", 20))
+    for kind, env, default in checks:
+        limiter = _limiter(kind, env, default)
+        if not await limiter.hit(user_id):
+            wait = limiter.retry_after()
+            raise ToolError(
+                "rate_limited",
+                f"Too many {'messages sent' if kind == 'send' else 'tool calls'}; "
+                f"retry after {wait} seconds",
+                retry_after=wait,
+            )
+
+
+def error_result(code: str, message: str, **extra: Any) -> dict:
+    return {"error": {"code": code, "message": message, **extra}}
+
+
+_STATUS_CODES = {
+    400: "invalid_argument",
+    401: "unauthenticated",
+    403: "forbidden",
+    404: "not_found",
+    409: "conflict",
+    429: "rate_limited",
+    503: "unavailable",
+}
+
+
+async def call_route_logic(awaitable: Any) -> Any:
+    """Await shared route logic (plain ``*_impl`` functions) and turn its ``HTTPException``
+    into a ``ToolError``, so REST routes and MCP tools share one implementation."""
+    from fastapi import HTTPException
+
+    try:
+        return await awaitable
+    except HTTPException as exc:
+        code = _STATUS_CODES.get(exc.status_code, "error")
+        raise ToolError(code, str(exc.detail)) from exc
 
 
 @dataclass(frozen=True)
@@ -113,6 +172,7 @@ def mcp_tool(
     destructive: bool = False,
     idempotent: bool = False,
     open_world: bool = False,
+    send_rate: bool = False,
 ):
     """Register an audited MCP tool that needs ``scope`` (and the admin role if ``admin``)."""
     if scope not in config.SCOPES:
@@ -170,9 +230,10 @@ def mcp_tool(
             else:
                 ctx_token = _current.set(principal_obj)
                 try:
+                    await _check_rate(principal_obj.user_id, send_rate)
                     result = await fn(*args, **kwargs)
                 except ToolError as exc:
-                    result = error_result(exc.code, exc.message)
+                    result = error_result(exc.code, exc.message, **exc.extra)
                     error = f"{exc.code}: {exc.message}"
                 except Exception as exc:
                     logger.exception("mcp tool %s failed", tool_name)
@@ -197,7 +258,7 @@ def mcp_tool(
                 client_id=client_id,
                 tool=tool_name,
                 scope=scope,
-                args=kwargs,
+                args={k: v for k, v in kwargs.items() if not isinstance(v, Context)},
                 ok=error is None,
                 error=error,
                 chat_id=chat_id if isinstance(chat_id, str) else None,

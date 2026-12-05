@@ -53,17 +53,34 @@ describe('OAuthConsent', () => {
     api.fetchOAuthPending.mockResolvedValue(pendingRequest());
     renderPage();
     expect(screen.getByText(/loading connection request/i)).toBeInTheDocument();
-    expect(await screen.findByText('Claude wants to connect to Sparky')).toBeInTheDocument();
+    expect(await screen.findByText('Claude wants to connect')).toBeInTheDocument();
     expect(screen.getByText('claude.ai')).toBeInTheDocument();
     expect(screen.getByText('diego')).toBeInTheDocument();
     expect(screen.getByText(/unverified/i)).toBeInTheDocument();
+    expect(screen.queryByText(/\bverified by\b|\bis verified\b|\bofficial\b/i)).not.toBeInTheDocument();
     expect(api.fetchOAuthPending).toHaveBeenCalledWith('r1');
+  });
+
+  test('the redirect host is shown prominently next to the heading, even for a look-alike name', async () => {
+    api.fetchOAuthPending.mockResolvedValue(
+      pendingRequest({ client_name: 'Claude', redirect_host: 'evil.example.net' })
+    );
+    renderPage();
+    const heading = await screen.findByRole('heading', { name: 'Claude wants to connect' });
+    const destination = screen.getByTestId('redirect-destination');
+    expect(destination).toHaveTextContent('Will send you to evil.example.net');
+    // After the heading and before the warning and the permissions.
+    const FOLLOWING = Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(heading.compareDocumentPosition(destination) & FOLLOWING).toBeTruthy();
+    expect(destination.compareDocumentPosition(screen.getByText(/is unverified/i)) & FOLLOWING).toBeTruthy();
+    expect(destination.compareDocumentPosition(screen.getByRole('checkbox', { name: /^chat/ })) & FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/is unverified/i)).toBeInTheDocument();
   });
 
   test('scopes: defaults ticked, disallowed disabled with a reason, sensitive flagged', async () => {
     api.fetchOAuthPending.mockResolvedValue(pendingRequest());
     renderPage();
-    await screen.findByText('Claude wants to connect to Sparky');
+    await screen.findByText('Claude wants to connect');
     expect(screen.getByRole('checkbox', { name: /^chat/ })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: /^memory:read/ })).not.toBeChecked();
     expect(screen.getByRole('checkbox', { name: /^tools:run/ })).toBeChecked();
@@ -74,11 +91,36 @@ describe('OAuthConsent', () => {
     expect(screen.getAllByText('Sensitive').length).toBe(2);
   });
 
+  test('a required scope is ticked, cannot be unticked, is labelled Required and is always sent', async () => {
+    api.fetchOAuthPending.mockResolvedValue(
+      pendingRequest({
+        scopes: [
+          { name: 'chats:read', description: 'Read chats.', sensitive: false, default: false, required: true, allowed: true },
+          { name: 'memory', description: 'Memory.', sensitive: false, default: false, allowed: true },
+        ],
+      })
+    );
+    api.approveOAuthPending.mockResolvedValue({ redirect_url: 'https://claude.ai/cb?code=1' });
+    renderPage();
+    await screen.findByText('Claude wants to connect');
+    const required = screen.getByRole('checkbox', { name: /^chats:read/ });
+    expect(required).toBeChecked();
+    expect(required).toBeDisabled();
+    expect(screen.getByText('Required')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /^memory/ })).not.toBeDisabled();
+    await userEvent.click(required);
+    expect(required).toBeChecked();
+    await userEvent.click(screen.getByRole('checkbox', { name: /^memory/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(redirectTo).toHaveBeenCalled());
+    expect(api.approveOAuthPending).toHaveBeenCalledWith('r1', ['chats:read', 'memory']);
+  });
+
   test('Allow posts the ticked scopes and navigates to the redirect url', async () => {
     api.fetchOAuthPending.mockResolvedValue(pendingRequest());
     api.approveOAuthPending.mockResolvedValue({ redirect_url: 'https://claude.ai/cb?code=1' });
     renderPage();
-    await screen.findByText('Claude wants to connect to Sparky');
+    await screen.findByText('Claude wants to connect');
     await userEvent.click(screen.getByRole('checkbox', { name: /^memory:read/ }));
     await userEvent.click(screen.getByRole('checkbox', { name: /^tools:run/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
@@ -89,7 +131,7 @@ describe('OAuthConsent', () => {
   test('Allow is disabled when nothing is ticked', async () => {
     api.fetchOAuthPending.mockResolvedValue(pendingRequest());
     renderPage();
-    await screen.findByText('Claude wants to connect to Sparky');
+    await screen.findByText('Claude wants to connect');
     await userEvent.click(screen.getByRole('checkbox', { name: /^chat/ }));
     await userEvent.click(screen.getByRole('checkbox', { name: /^tools:run/ }));
     expect(screen.getByRole('button', { name: 'Allow' })).toBeDisabled();
@@ -100,7 +142,7 @@ describe('OAuthConsent', () => {
     let resolve;
     api.approveOAuthPending.mockReturnValue(new Promise((r) => { resolve = r; }));
     renderPage();
-    await screen.findByText('Claude wants to connect to Sparky');
+    await screen.findByText('Claude wants to connect');
     await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
     expect(screen.getByRole('button', { name: /allowing/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled();
@@ -113,7 +155,7 @@ describe('OAuthConsent', () => {
     api.fetchOAuthPending.mockResolvedValue(pendingRequest());
     api.denyOAuthPending.mockResolvedValue({ redirect_url: 'https://claude.ai/cb?error=access_denied' });
     renderPage();
-    await screen.findByText('Claude wants to connect to Sparky');
+    await screen.findByText('Claude wants to connect');
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }));
     await waitFor(() => expect(redirectTo).toHaveBeenCalledWith('https://claude.ai/cb?error=access_denied'));
     expect(api.approveOAuthPending).not.toHaveBeenCalled();
@@ -123,7 +165,7 @@ describe('OAuthConsent', () => {
     api.fetchOAuthPending.mockResolvedValue(pendingRequest());
     api.approveOAuthPending.mockRejectedValueOnce(new Error('Server broke'));
     renderPage();
-    await screen.findByText('Claude wants to connect to Sparky');
+    await screen.findByText('Claude wants to connect');
     await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
     expect(await screen.findByText('Server broke')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
@@ -149,6 +191,6 @@ describe('OAuthConsent', () => {
     renderPage();
     expect(await screen.findByText('Boom')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Claude wants to connect to Sparky')).toBeInTheDocument();
+    expect(await screen.findByText('Claude wants to connect')).toBeInTheDocument();
   });
 });

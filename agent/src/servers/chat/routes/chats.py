@@ -32,6 +32,7 @@ class ChatMessage(BaseModel):
     tool_name: str | None = None
     tool_args: dict | None = None
     attachments: List[FileAttachment] | None = None
+    source: dict | None = None
 
 
 class ChatMessagesResponse(BaseModel):
@@ -91,6 +92,7 @@ async def get_chat_messages(
                     if m["attachments"]
                     else None
                 ),
+                source=m.get("source"),
             )
             for m in visible
         ]

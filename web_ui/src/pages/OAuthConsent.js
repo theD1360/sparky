@@ -48,10 +48,14 @@ function Frame({ children }) {
   );
 }
 
-/** One permission: a checkbox row. Sensitive scopes carry a warning chip; disallowed ones explain why. */
+/**
+ * One permission: a checkbox row. Sensitive scopes carry a warning chip; disallowed ones explain why;
+ * required ones are always ticked, cannot be unticked and are labelled "Required".
+ */
 function ScopeRow({ scope, checked, disabled, onToggle }) {
   const id = `scope-${scope.name}`;
   const notAllowed = scope.allowed === false;
+  const required = scope.required === true && !notAllowed;
   return (
     <Box
       component="li"
@@ -70,8 +74,8 @@ function ScopeRow({ scope, checked, disabled, onToggle }) {
     >
       <Checkbox
         id={id}
-        checked={checked}
-        disabled={disabled || notAllowed}
+        checked={checked || required}
+        disabled={disabled || notAllowed || required}
         onChange={() => onToggle(scope.name)}
         inputProps={{ 'aria-describedby': `${id}-desc` }}
         sx={{ mt: -0.25 }}
@@ -84,6 +88,7 @@ function ScopeRow({ scope, checked, disabled, onToggle }) {
           >
             {scope.name}
           </Typography>
+          {required ? <Chip size="small" label="Required" variant="outlined" /> : null}
           {scope.sensitive ? (
             <Chip
               size="small"
@@ -136,12 +141,20 @@ function OAuthConsent() {
 
   const request = pending.data || null;
   const scopes = useMemo(() => (request && Array.isArray(request.scopes) ? request.scopes : []), [request]);
+  const requiredNames = useMemo(
+    () => scopes.filter((s) => s.required === true && s.allowed !== false).map((s) => s.name),
+    [scopes]
+  );
   const defaults = useMemo(
-    () => scopes.filter((s) => s.default && s.allowed !== false).map((s) => s.name),
+    () => scopes.filter((s) => (s.default || s.required === true) && s.allowed !== false).map((s) => s.name),
     [scopes]
   );
   const [picked, setPicked] = useState(null); // null until the user changes something
-  const ticked = picked || defaults;
+  // Required scopes are always granted, whatever else the user unticks.
+  const ticked = useMemo(
+    () => [...new Set([...requiredNames, ...(picked || defaults)])],
+    [picked, defaults, requiredNames]
+  );
   const [submitting, setSubmitting] = useState(null); // 'approve' | 'deny' | null
   const [submitError, setSubmitError] = useState(null);
   const [gone, setGone] = useState(false);
@@ -152,6 +165,7 @@ function OAuthConsent() {
   }, [requestId]);
 
   const toggle = (name) =>
+    !requiredNames.includes(name) &&
     setPicked((prev) => {
       const current = prev || defaults;
       return current.includes(name) ? current.filter((n) => n !== name) : [...current, name];
@@ -227,14 +241,29 @@ function OAuthConsent() {
   return (
     <Frame>
       <Typography component="h1" sx={{ m: 0, mb: 1, fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>
-        {request.client_name} wants to connect to Sparky
+        {request.client_name} wants to connect
       </Typography>
-      <Typography sx={{ fontSize: 14, color: 'text.muted', mb: 2.5, overflowWrap: 'anywhere' }}>
-        Signed in as <strong>{account}</strong>. After you decide, your browser goes to{' '}
-        <Box component="span" sx={{ fontFamily: 'fontFamilyMono', color: 'text.secondary' }}>
+      <Box
+        data-testid="redirect-destination"
+        sx={{
+          mb: 1.5,
+          px: 1.5,
+          py: 1,
+          border: 1,
+          borderColor: 'warning.main',
+          borderRadius: '10px',
+          fontSize: 15,
+          overflowWrap: 'anywhere',
+        }}
+      >
+        Will send you to{' '}
+        <Box component="strong" sx={{ fontFamily: 'fontFamilyMono', fontSize: 16 }}>
           {request.redirect_host}
         </Box>
-        .
+      </Box>
+      <Typography sx={{ fontSize: 14, color: 'text.muted', mb: 2.5, overflowWrap: 'anywhere' }}>
+        Signed in as <strong>{account}</strong>. The name above is chosen by the app itself, so check the
+        address it sends you to.
       </Typography>
 
       <Alert severity="warning" sx={{ mb: 2.5 }}>

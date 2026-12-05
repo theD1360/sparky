@@ -23,7 +23,9 @@ DCR_RATE_WINDOW_SECONDS = 60 * 60  # per IP per hour
 DCR_MAX_CLIENTS = 500
 DCR_UNUSED_CLIENT_TTL_SECONDS = 7 * 24 * 60 * 60
 
-CLAUDE_AI_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+# Presenting a just-rotated refresh token within this window is an error, not a replay.
+REFRESH_GRACE_SECONDS = 10
+
 
 ACCESS_TOKEN_PREFIX = "spk_at_"
 REFRESH_TOKEN_PREFIX = "spk_rt_"
@@ -49,8 +51,9 @@ SCOPES: dict[str, ScopeInfo] = {
         ),
         ScopeInfo(
             "chats:write",
-            "Create, rename, archive and delete chats, and send messages as you "
-            "(the agent then works with its tools on your behalf)",
+            "Create, rename, archive and delete chats, and send messages as you. "
+            "Sending messages lets the app drive your agent, which can use all of your "
+            "agent's tools and memory",
             default=True,
         ),
         ScopeInfo("config:read", "See which models, tools and MCP servers are configured"),

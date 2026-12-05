@@ -149,7 +149,14 @@ async def _refresh(client, client_id, refresh_token):
     )
 
 
-async def test_refresh_rotation_and_reuse_revokes_the_family(mcp_app, make_user):
+async def _age_rotations(db):
+    from sqlalchemy import text
+
+    async with db.get_session() as s:
+        await s.execute(text("UPDATE oauth_tokens SET rotated_at = rotated_at - interval '1 minute'"))
+
+
+async def test_refresh_rotation_and_reuse_revokes_the_family(mcp_app, make_user, db):
     user_id = await make_user()
     client_id, first, _, _ = await full_grant(mcp_app, user_id)
     t1 = first.json()
@@ -166,11 +173,31 @@ async def test_refresh_rotation_and_reuse_revokes_the_family(mcp_app, make_user)
     assert (await mcp_app.post("/mcp", json=rpc, headers={**headers, **bearer(t2["access_token"])})).status_code == 200
     assert (await mcp_app.post("/mcp", json=rpc, headers={**headers, **bearer(t1["access_token"])})).status_code == 401
 
-    # Replaying the spent refresh token is refused and kills the whole family.
+    # Replaying the spent refresh token (after the grace window) is refused and kills
+    # the whole family.
+    await _age_rotations(db)
     reuse = await _refresh(mcp_app, client_id, t1["refresh_token"])
     assert reuse.status_code == 400 and reuse.json()["error"] == "invalid_grant"
     assert (await mcp_app.post("/mcp", json=rpc, headers={**headers, **bearer(t2["access_token"])})).status_code == 401
     assert (await _refresh(mcp_app, client_id, t2["refresh_token"])).status_code == 400
+
+
+async def test_just_rotated_refresh_token_is_refused_without_revoking_the_family(mcp_app, make_user, db):
+    user_id = await make_user()
+    client_id, first, _, _ = await full_grant(mcp_app, user_id)
+    t1 = first.json()
+    t2 = (await _refresh(mcp_app, client_id, t1["refresh_token"])).json()
+
+    # A client retrying within the grace window gets an error, but nothing is revoked.
+    retry = await _refresh(mcp_app, client_id, t1["refresh_token"])
+    assert retry.status_code == 400 and retry.json()["error"] == "invalid_grant"
+    t3 = await _refresh(mcp_app, client_id, t2["refresh_token"])
+    assert t3.status_code == 200, t3.text
+
+    # Later the same replay is treated as theft.
+    await _age_rotations(db)
+    assert (await _refresh(mcp_app, client_id, t1["refresh_token"])).status_code == 400
+    assert (await _refresh(mcp_app, client_id, t3.json()["refresh_token"])).status_code == 400
 
 
 async def test_authorize_with_wrong_resource_is_refused(mcp_app):

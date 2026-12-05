@@ -79,8 +79,12 @@ class ChatService:
             logger.error(f"Failed to get chat {chat_id}: {e}", exc_info=True)
             return None
 
-    async def _node_owned_by(self, chat_node: Node, chat_id: str, user_id: str) -> bool:
+    async def _node_owned_by(
+        self, chat_node: Node, chat_id: str, user_id: str, *, strict: bool = False
+    ) -> bool:
         """True unless the chat is recorded as owned by someone else.
+
+        With ``strict`` a chat with no recorded owner is NOT accessible (MCP callers).
 
         The owner is the chat node's ``properties["user_id"]``; when that is
         missing, the targets of its ``BELONGS_TO`` edges. A chat with no
@@ -97,6 +101,8 @@ class ChatService:
                 )
             )
             targets = {t for (t,) in result.all() if t and t.startswith("user:")}
+        if strict:
+            return f"user:{user_id}" in targets
         return not targets or f"user:{user_id}" in targets
 
     async def _assert_chat_owner(
@@ -106,16 +112,19 @@ class ChatService:
         if not await self._node_owned_by(chat_node, chat_id, user_id):
             raise PermissionError(f"Chat {chat_id} belongs to another user")
 
-    async def user_owns_chat(self, chat_id: str, user_id: str) -> Optional[bool]:
+    async def user_owns_chat(
+        self, chat_id: str, user_id: str, *, strict: bool = False
+    ) -> Optional[bool]:
         """Whether ``user_id`` may access ``chat_id``.
 
         Returns None when the chat does not exist; chats with no recorded
-        owner count as accessible.
+        owner count as accessible unless ``strict`` (then a positive owner
+        match is required).
         """
         chat_node = await self.get_chat(chat_id)
         if not chat_node:
             return None
-        return await self._node_owned_by(chat_node, chat_id, user_id)
+        return await self._node_owned_by(chat_node, chat_id, user_id, strict=strict)
 
     async def get_or_create_chat(
         self, chat_id: str, chat_name: str, user_id: str

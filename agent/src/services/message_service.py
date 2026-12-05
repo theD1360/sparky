@@ -60,6 +60,7 @@ class MessageService:
         tool_name: Optional[str] = None,
         tool_args: Optional[dict] = None,
         file_node_id: Optional[str] = None,
+        source: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         """Save a message to the knowledge graph.
 
@@ -74,6 +75,8 @@ class MessageService:
             tool_name: Optional tool name for tool_use and tool_result messages
             tool_args: Optional tool arguments for tool_use messages
             file_node_id: Optional file node ID for attachments
+            source: Who sent the message when it is not the web UI
+                (``{"kind": "mcp", "client": ...}``), kept in the message properties
 
         Returns:
             The node ID of the created message, or None if failed
@@ -128,6 +131,8 @@ class MessageService:
                 properties["tool_name"] = tool_name
             if tool_args:
                 properties["tool_args"] = tool_args
+            if source:
+                properties["source"] = source
 
             # Use short UUID for label
             label = f"Chat Message {message_uuid[:8]}"

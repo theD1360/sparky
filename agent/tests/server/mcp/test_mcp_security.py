@@ -375,7 +375,7 @@ async def test_every_call_is_audited_with_redacted_arguments(mcp_app, make_user,
     assert rows[2][3].startswith("forbidden")
 
 
-def test_redaction_masks_secrets_and_truncates_text():
+def test_redaction_masks_secrets_and_stores_text_as_length():
     from servers.chat.mcp.audit import redact_args
 
     out = redact_args(
@@ -387,7 +387,7 @@ def test_redaction_masks_secrets_and_truncates_text():
             "ids": list(range(30)),
         }
     )
-    assert out["text"].startswith("x" * 200) and "(+300 chars)" in out["text"]
+    assert out["text"] == "[500 chars]"  # body-like arguments: length only
     assert out["api_key"] == "[redacted]"
-    assert out["headers"] == {"Authorization": "[redacted]", "ok": "fine"}
+    assert out["headers"] == {"Authorization": "[redacted]", "ok": "[redacted]"}
     assert out["n"] == 3 and len(out["ids"]) == 21

@@ -203,6 +203,10 @@ class OAuthProvider:
         if row.revoked_at is not None:
             return None
         if row.rotated_at is not None:
+            if (store.utcnow() - row.rotated_at).total_seconds() < config.REFRESH_GRACE_SECONDS:
+                # Just rotated: a client retrying after a lost response, not a replay.
+                # Refuse without revoking the family.
+                return None
             # A spent refresh token came back: the family is compromised.
             await store.revoke_family(row.family_id)
             logger.warning(

@@ -116,3 +116,32 @@ async def sdk_call(app_client, access_token, tool, args=None):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 return await session.call_tool(tool, args or {})
+
+
+async def issue_token(app_client, user_id, scopes=("chats:read",), *, name="Test App"):
+    """An access token for the user with the given scopes (bypasses the consent flow)."""
+    from servers.chat.mcp import store
+
+    # One registered client per app (registration is rate limited per IP).
+    cache = app_client.__dict__.setdefault("_test_client_ids", {})
+    if name not in cache:
+        cache[name] = (await register(app_client, name=name)).json()["client_id"]
+    client_id = cache[name]
+    issued = await store.issue_tokens(
+        client_id=client_id,
+        user_id=user_id,
+        scopes=list(scopes),
+        resource=f"{BASE}/mcp",
+    )
+    return issued.access_token
+
+
+async def sdk_tool_names(app_client, access_token) -> set[str]:
+    http = httpx.AsyncClient(
+        transport=app_client._transport, base_url=BASE, headers=bearer(access_token)
+    )
+    async with http:
+        async with streamable_http_client(f"{BASE}/mcp", http_client=http) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                return {t.name for t in (await session.list_tools()).tools}
