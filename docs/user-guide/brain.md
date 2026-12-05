@@ -69,7 +69,7 @@ The list follows the **Minimum connection strength** slider. Notes below it are 
 
 A thing appears when a note mentions it by name and the name occurs word for word in the conversation. Sparky matches names carefully. A bare first name ("Priya") joins a person only when exactly one person has that first name. "Python 2" and "Python 3" stay separate things.
 
-To ask about a thing in chat, see [Worked example 5](../examples/index.md#5-ask-what-sparky-knows-about-a-person-or-project).
+To ask about a thing in chat, see [Worked example 11](../examples/index.md#11-ask-what-sparky-knows-about-a-person-or-project).
 
 ## The details panel
 

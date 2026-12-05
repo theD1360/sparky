@@ -12,10 +12,11 @@ Each term has one meaning and one name.
 | **Chat** | One conversation. Each chat has its own saved state (a checkpoint). |
 | **Checkpoint** | The saved state of one chat in PostgreSQL. The agent reads it on every turn. |
 | **Compile** | The background job that reads a chat and writes what it learned into the knowledge graph. See [How Sparky remembers](concepts/memory.md). |
-| **Connection strength** | How strong a link between two items is. It combines how often the link was seen, how recently, and how close in meaning the two items are. Shown as Strong, Moderate or Weak. |
+| **Connection strength** | How strong a link between two items is. It combines how often the link was seen, how recently, and how close in meaning the two items are. Shown as Strong, Moderate or Weak. The Minimum connection strength slider in the Brain hides weaker links. |
 | **Context block** | The text Sparky adds in front of every turn: its directives, what it knows about itself and you, and relevant knowledge. You never see it, and it is not saved in the chat. |
 | **Conversation-derived note** | A private fact or decision about your own projects that Sparky learned from your chats. Only you can see it. |
 | **Domain knowledge** | Shared knowledge with a source URL. Every user of the server sees it. Called **Knowledge** in the Brain. |
+| **Entity** or **thing** | A person, project, organization, product, system, place or file that notes are about, such as "Priya Raman". Shown as a diamond in the Brain. Notes link to it, so everything known about it is in one place. See [The knowledge graph](concepts/knowledge-graph.md#entities-the-things-notes-are-about). |
 | **Episode** | A short rolling summary of one chat. Hidden in the Brain unless you turn on Show episodes. |
 | **Evidence** | The number of separate times Sparky saw the same thing. Inferred items become active at 3. |
 | **Knowledge graph** | The tables `kg_nodes` and `kg_edges`: everything Sparky learned, as items (nodes) and links (edges). See [The knowledge graph](concepts/knowledge-graph.md). |

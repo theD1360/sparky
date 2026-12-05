@@ -31,7 +31,7 @@ Rules that decide what `remember` accepts:
 
 ## Things and duplicates
 
-When a note names a person, project, product or other named thing, Sparky links the note to that **thing** (shown as a diamond in the [Brain](brain.md#things-your-notes-are-about)). Later, when your message names it, Sparky looks up its strongest notes, so "What do I know about Priya?" finds every note about her. See [Worked example 5](../examples/index.md#5-ask-what-sparky-knows-about-a-person-or-project).
+When a note names a person, project, product or other named thing, Sparky links the note to that **thing** (shown as a diamond in the [Brain](brain.md#things-your-notes-are-about)). Later, when your message names it, Sparky looks up its strongest notes, so "What do I know about Priya?" finds every note about her. See [Worked example 11](../examples/index.md#11-ask-what-sparky-knows-about-a-person-or-project).
 
 Say the same thing twice and Sparky does not keep two copies. When two notes about the same thing are close in meaning, the compiler model is asked whether they state the same claim. If yes, they merge into one note. If the answer is no, unclear or the model fails, they stay separate. Claims that differ in value, such as "use tabs" and "use spaces", always stay separate.
 

@@ -26,10 +26,28 @@ Configured in `agent/mcp.json` (template: `agent/mcp.example.json`) and per user
 | `git` | Official git MCP: status, diff, log, show, branch, remote, add, commit, reset, checkout, create branch, merge and more. | Read-only tools never ask. **Every other git tool asks.** |
 | `fetch` | Official fetch MCP: read a URL as markdown. | No. |
 | `time` | Official time MCP: current time and time zone conversion. | No. |
-| `duckduckgo` | DuckDuckGo web search. | No. |
+| `duckduckgo` | DuckDuckGo web search (the tool is named `web_search`). | No. |
 | `knowledge` | Workflows (`save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow`), the slash-command prompts and the `knowledge://` resources. | No. |
 
 Only the `knowledge` server is always present, even without `mcp.json`.
+
+## Tool names
+
+Each MCP tool is exposed to the model under its bare name: `fetch`, `git_status`, `web_search`. A server prefix is added only when the bare name is already taken. Sparky decides names in one place (`agent/src/sparky/tool_names.py`) and records, for every exposed name, which server and original tool it came from. The approval gates and the researcher's tool set use that record, not the string.
+
+**Collisions.** The order of precedence is: the stock Deep Agents tools and Sparky's in-process tools (`remember`, `search_knowledge`, the schedule tools), then built-in servers, then servers a user added (each in server-name order). The loser is exposed as `<server>_<tool>`, never doubled (`git_status` stays `git_status`). If that name is taken too, the tool is skipped with a warning. A user-added server can never take one of the git read-only names, so a user tool called `git_status` is exposed as `<server>_git_status` and is gated.
+
+`SPARKY_MCP_TOOL_ALLOWLIST` matches the exposed names. `SPARKY_MCP_TOOL_NAME_PREFIX` no longer exists; remove it from your `.env`.
+
+| Server | Tool as the server names it | Old exposed name | New exposed name |
+|--------|-----------------------------|------------------|------------------|
+| `git` | `git_status`, `git_diff`, `git_add`, `git_commit`, ... | `git_git_status`, ... | `git_status`, ... |
+| `fetch` | `fetch` | `fetch_fetch` | `fetch` |
+| `time` | `get_current_time`, `convert_time`, `get_time_ago` | `time_get_current_time`, ... | unchanged by the server: `get_current_time`, ... |
+| `duckduckgo` | `search` | `duckduckgo_search` | `web_search` |
+| `knowledge` | `save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow` | `knowledge_save_workflow`, ... | `save_workflow`, ... |
+
+Old chats keep the old names in their history, and the web UI maps them to readable labels. An approval that was pending under an old name is rejected when the chat resumes, never approved against a different tool. The remote MCP server that Sparky offers to other clients keeps its own tool names.
 
 ## In-process tools
 

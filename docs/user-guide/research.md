@@ -16,7 +16,7 @@ The steps, in order:
 The report always has three sections: **Summary**, **Findings** and **Open questions**.
 
 !!! note "Needs web tools"
-    The `researcher` exists only if the agent has a tool whose name contains `fetch`, `search` or `duckduckgo`. The example tool configuration provides them. Create it once with `cp agent/mcp.example.json agent/mcp.json`. Without them there is no `researcher`, and the agent has no tool to search the web.
+    The `researcher` exists only if the agent has the built-in `fetch` or `web_search` tool. The example tool configuration provides them. Create it once with `cp agent/mcp.example.json agent/mcp.json`. Without them there is no `researcher`, and the agent has no tool to search the web.
 
 ## How to start it
 

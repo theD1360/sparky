@@ -36,7 +36,7 @@ Each user can add remote servers of their own in **Settings, Tools**. Personal s
 - **Per user.** Each user has their own toolchain and MCP sessions. It is cleaned up when the user disconnects.
 - **With limits.** Discovery of one server times out after `SPARKY_MCP_SERVER_LOAD_TIMEOUT_SECONDS` (120), and at most `SPARKY_MCP_SERVER_LOAD_CONCURRENCY` (2) servers start at once. A server that fails is retried after `SPARKY_MCP_LOAD_RETRY_TTL_SECONDS` (300). One failing server does not stop the rest.
 - **Prompts and resources** (slash commands and `@` references) are listed in the background with their own timeout and concurrency (`SPARKY_MCP_CATALOG_TIMEOUT_SECONDS`, 5, and `SPARKY_MCP_CATALOG_CONCURRENCY`, 2).
-- **Names.** With `SPARKY_MCP_TOOL_NAME_PREFIX=true` (the Compose default), tool names get their server name as a prefix, so `git_status` of the `git` server becomes `git_git_status`. This avoids clashes with the built-in `read_file`, `execute` and others. The code default when the variable is unset is off.
+- **Names.** Tools keep their bare names (`fetch`, `git_status`, `web_search`). A server prefix is added only on a collision, and the stock tools such as `read_file` and `execute` always win. See [Tool names](../reference/capabilities.md#tool-names), which also lists the old to new names.
 - **Allowlist.** `SPARKY_MCP_TOOL_ALLOWLIST` limits the agent to the tool names you list. Empty means all tools.
 
 ## Reload

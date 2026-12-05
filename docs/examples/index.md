@@ -1,6 +1,6 @@
 # Worked examples
 
-This page walks through ten tasks step by step: what to do, what to type, and what you should see.
+This page walks through eleven tasks step by step: what to do, what to type, and what you should see.
 
 Each example assumes Sparky is running as in the [quick start](../getting-started/quick-start.md), you are signed in, and the `worker` service is up (`docker compose ps`). Learning happens in the background: allow about a minute after your last message. Replies depend on the model, so the examples describe what appears in the interface, not exact wording. A step marked **Model-dependent** may behave differently on your setup.
 
@@ -71,7 +71,7 @@ Before you start, you need web tools: `agent/mcp.json` created from `agent/mcp.e
     /research How do HNSW indexes work in pgvector?
     ```
 
-2. Watch the tool card. **Model-dependent:** you should see a plan, then one or more `task` calls to the `researcher`, each followed by search and fetch calls. This can take several minutes.
+2. Watch the tool card. **Model-dependent:** you should see a plan, then one or more `task` calls to the `researcher`, each followed by `web_search` and `fetch` calls. This can take several minutes.
 3. The reply ends with three sections: **Summary**, **Findings** (each with a source URL) and **Open questions**.
 4. Wait a minute and open the Brain, **Knowledge**. New items about HNSW appear. Click one: the **Sources** list shows the pages they came from.
 5. Because that knowledge is shared, another account on the same server can find these items too.
@@ -194,3 +194,22 @@ Embeddings still use Google, so keep `GOOGLE_API_KEY` set. See [Choosing a model
 4. Send "Continue." **Model-dependent:** Sparky normally knows the earlier turn was cancelled and carries on.
 
 **What it proves:** a turn belongs to the chat, not to the browser tab. Closing the tab does not cancel it. See [WebSocket protocol](../reference/websocket.md#turn-lifecycle).
+
+## 11. Ask what Sparky knows about a person or project
+
+You will teach Sparky a few facts about a person and a project, see the person appear as a thing on the Brain, and ask what Sparky knows.
+
+1. In a new chat send:
+
+    ```text
+    Priya Raman leads the Atlas migration. She prefers small pull requests, and she reviews every schema change herself.
+    ```
+
+2. In the same chat send `Remember that the Atlas migration is due on 15 March.` The `remember` card reads "Remembered: ...". Because the fact is about a project, not about you, it is saved as a private note about Atlas, not as an "About you" fact.
+3. Wait about a minute. Open **Brain** and search for `Priya`. **Model-dependent:** the extractor decides what to keep, so the exact notes vary. A **diamond** called "Priya Raman" appears, with the type chip **Entity: person**. A second diamond, "Atlas migration", may appear too.
+4. Click the diamond. The panel shows **Everything known about Priya Raman**, with her notes grouped by type and ordered by connection strength. Click a note to jump to it. Move the **Minimum connection strength** slider up to hide the weaker ones.
+5. In a new chat ask `What do you know about Priya?` Sparky finds Priya by name (no model call is needed for that), and the notes about her are added to the turn. **Model-dependent:** whether the reply uses them. Notes about another person pass the same evidence gate as other persona items, so one saved with `remember` is used at once, while one the extractor only inferred needs several sightings first.
+6. Say the same thing in other words in a later chat: `Priya likes pull requests to stay small.` After the next compile the Brain still holds one note about it, not two: the compiler asked the model whether the new note restates the old one, and merged them.
+7. In the Brain choose **Forget** on the diamond. The confirmation says the notes themselves stay. The diamond and its links disappear. Forget the notes too if you want them gone.
+
+**Name matching:** "Priya" alone joins "Priya Raman" only while she is the only Priya you have mentioned. See [Things your notes are about](../user-guide/brain.md#things-your-notes-are-about) and [the knowledge graph](../concepts/knowledge-graph.md#entities-the-things-notes-are-about).

@@ -36,10 +36,12 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
-| `GET /api/user/{user_id}/chats?limit=100&offset=0&include_archived=false` | token | Your chats: `{user_id, chats: [{chat_id, chat_name, created_at, updated_at, archived, model, scheduled_task, learning_enabled}]}`. |
+| `GET /api/user/{user_id}/chats?limit=100&offset=0&include_archived=false` | token | Your chats: `{user_id, chats: [{chat_id, chat_name, created_at, updated_at, archived, model, scheduled_task, learning_enabled, unread_count, unread}]}`. `unread_count` is the number of assistant text messages saved after the chat's `last_read_at`; `unread` is `unread_count > 0`. A chat with no `last_read_at` (every chat created before the feature) counts as read. |
 | `PUT /api/user/{user_id}/chats/{chat_id}` | token | Rename. Body `{chat_name}`. |
 | `PUT /api/user/{user_id}/chats/{chat_id}/model` | token | Set the chat's model. Body `{model}`. `400` if the model is not allowed. |
-| `PATCH /api/user/{user_id}/chats/{chat_id}/learning` | token | Set "Don't learn from this chat". Body `{"enabled": false}` stops learning. |
+| `PATCH /api/user/{user_id}/chats/{chat_id}/learning` | token | Set "Don't learn from this chat". Body `{"enabled": false}` stops learning; `true` turns it back on. The chat list returns `learning_enabled`. |
+| `POST /api/user/{user_id}/chats/{chat_id}/read` | token | Mark the chat read: `last_read_at` becomes now. Idempotent. Returns `{chat_id, read: true}`. A chat you do not own is a `404`. Leaves `updated_at` alone. |
+| `DELETE /api/user/{user_id}/chats/{chat_id}/read` | token | "Mark as unread": moves `last_read_at` to just before the newest assistant message. Returns `{chat_id, read: false}`. |
 | `POST /api/user/{user_id}/chats/{chat_id}/archive` and `/unarchive` | token | Archive or unarchive. |
 | `DELETE /api/user/{user_id}/chats/{chat_id}` | token | Delete the chat, its saved state, uploads and the private notes learned only from it. |
 | `GET /api/chats/{chat_id}/messages?limit=&offset=` | token | `{chat_id, messages: [{role, text, created_at, message_type, tool_name, tool_args, attachments, source}]}`. All messages unless `limit` is given. `source` is set for messages sent through MCP. |
@@ -79,7 +81,7 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 | `GET /api/self-model` | token | The active self-model items. Admins also get pending ones with ids and evidence counts. |
 | `DELETE /api/self-model/{id}` | admin | Remove one self-model item. |
 
-The shapes and rules are in [The knowledge graph](../concepts/knowledge-graph.md#brain-map-api).
+Entities come back as nodes with `type: "entity"` and a `kind`; the node detail adds `aliases` and lists the notes about the entity as neighbors. `DELETE` on an entity removes it and its `ABOUT` links, not the notes. The shapes and rules are in [The knowledge graph](../concepts/knowledge-graph.md#brain-map-api).
 
 ## Scheduled tasks
 

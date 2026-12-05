@@ -99,7 +99,7 @@ A `resource_event` frame tells every open tab that a stored resource changed, so
 | `resource` | Actions | `id` | Scope |
 |---|---|---|---|
 | `chat` | `created`, `updated` (rename, model, auto-title), `archived`, `unarchived`, `deleted` | chat id | `user` |
-| `chat_list` | `updated` (a reply was stored, a task finished) | null | `user` |
+| `chat_list` | `updated` (a reply was stored, a task finished, a chat was marked read or unread) | null | `user` |
 | `mcp_server` | `created`, `updated`, `deleted`, `reloaded` | server name or null | `user` for personal servers, `admin` for the system catalog |
 | `tool_cache` | `reloaded` | null | same as the MCP change that caused it |
 | `env` | `updated` | key name only | `admin` |
@@ -114,6 +114,8 @@ A `resource_event` frame tells every open tab that a stored resource changed, so
 **No content.** Events never carry resource content: no chat names, message text, emails, env values or tokens. The client must refetch and let the HTTP API enforce authorization.
 
 **Delivery.** At-most-once. Events are published to Redis (`REDIS_RESOURCE_EVENTS_CHANNEL`, default `sparky:resource-events`) by whichever process made the change (chat server or worker) and fanned out by the chat server. Nothing is queued or replayed: a dropped event (Redis outage, closed socket) is lost, so clients must refetch every resource they show after a WebSocket reconnect. Emitting never delays the caller: publishing is fire-and-forget on one dedicated thread with a small bounded backlog (overflow is dropped and counted), and after a publish failure publishing pauses for about 10 seconds. Each socket send has a 2 second timeout (a timeout drops the socket) and sockets are written concurrently.
+
+**Unread indicator.** Replies, scheduled-run output and approval pauses each emit one `chat_list/updated` per turn. That is what makes the sidebar refetch `unread_count`; see [HTTP API](http-api.md#chats).
 
 **Resync.** Because events can be lost while the chat server's subscriber is disconnected from Redis, after every successful re-subscribe (not the first subscribe) the server sends reload frames, all with `id` null: each connected authenticated user gets `chat_list/reloaded`, `mcp_server/reloaded` and `knowledge/reloaded` (`user` scope), and each connected admin additionally gets `mcp_server/reloaded`, `user/reloaded` and `env/reloaded` (`admin` scope). Clients treat `reloaded` as "refetch this resource".
 

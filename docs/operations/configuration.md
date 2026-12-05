@@ -118,6 +118,10 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_SELF_MAX_ITEMS` | `12` | Most self-model items in each turn's context. |
 | `SPARKY_SELF_CACHE_TTL_SECONDS` | `300` | Lifetime of the cached self-model. |
 | `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbors with weaker connection strength are left out of the context. |
+| `SPARKY_KG_SAME_CLAIM_THRESHOLD` | `0.72` | Cosine from which two notes of one scope that share an entity (or, for persona, the subject) are put to the model's "same claim?" question. |
+| `SPARKY_KG_PRIVATE_NOTE_MERGE_THRESHOLD` | `0.80` | Lower merge bar (instead of 0.88) for a private note whose label shares most of its words with an existing one. Still needs the model's yes. |
+| `SPARKY_KG_LABEL_OVERLAP` | `0.5` | Share of label words that counts as "most of its words" for the rule above (0 to 1). |
+| `SPARKY_KG_ENTITY_MATCH_THRESHOLD` | `0.92` | Cosine over entity names at which a mention resolves to an existing entity, after the exact key, alias and first-name checks. |
 | `SPARKY_BRAIN_SIM_THRESHOLD` | `0.6` | Similarity two items need for a computed "similar" link in the Brain. |
 | `SPARKY_BRAIN_CACHE_TTL_SECONDS` | `60` | Lifetime of a cached Brain map. `0` turns the cache off. |
 
@@ -138,8 +142,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `SPARKY_MCP_TOOL_NAME_PREFIX` | off in code (Compose and `.env.example`: `true`) | Prefix MCP tool names with the server name to avoid clashes. |
-| `SPARKY_MCP_TOOL_ALLOWLIST` | none | Comma-separated tool names to expose. Empty exposes all. |
+| `SPARKY_MCP_TOOL_ALLOWLIST` | none | Comma-separated tool names to expose, matched against the exposed names (`fetch`, `git_status`). Empty exposes all. The old `SPARKY_MCP_TOOL_NAME_PREFIX` was removed. |
 | `SPARKY_MCP_PRELOAD_AT_STARTUP` | `false` | Load tools when the server starts instead of at the first chat. |
 | `SPARKY_MCP_LOAD_RETRY_TTL_SECONDS` | `300` | Seconds before retrying a failed server load. |
 | `SPARKY_MCP_SERVER_LOAD_TIMEOUT_SECONDS` | `120` | Seconds to wait for one MCP server to list its tools. |
