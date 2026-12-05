@@ -224,6 +224,19 @@ class ChatService:
             logger.error(f"Failed to set learning for chat {chat_id}: {e}", exc_info=True)
             return None
 
+    async def mark_chat_read(self, chat_id: str, unread: bool = False) -> Optional[Node]:
+        """Mark the chat read (``last_read_at`` = now) or, with ``unread``, unread again.
+
+        None if the chat is not found.
+        """
+        try:
+            if unread:
+                return await self.repository.mark_chat_unread(chat_id)
+            return await self.repository.set_chat_last_read(chat_id)
+        except Exception as e:
+            logger.error(f"Failed to update read state of chat {chat_id}: {e}", exc_info=True)
+            return None
+
     async def archive_chat(self, chat_id: str) -> Optional[Node]:
         """Archive a chat (soft delete - hides from main list but preserves data).
 

@@ -14,6 +14,8 @@ import { SplashScreen, ConfirmDialog } from './components/common';
 import Home from './pages/Home';
 import Tasks from './pages/Tasks';
 import RunToast from './components/tasks/RunToast';
+import ChatUnreadManager, { suppressToastFor } from './components/chat/ChatUnreadManager';
+import { unreadChatCount } from './utils/chatUnread';
 import { useTasksIndicator, useUnseenRunIds } from './query/hooks/useTasksIndicator';
 import { useSettings } from './hooks';
 import { useAuth } from './components/auth/AuthProvider';
@@ -32,6 +34,7 @@ import {
   useDeleteChat,
   useSetChatModel,
   useSetChatLearning,
+  useMarkChatUnread,
 } from './query/hooks/useChatMutations';
 import { DEFAULT_CHAT_NAME, provisionalTitle } from './components/chat/chatTitle';
 import { createChatReadiness } from './utils/chatReadiness';
@@ -82,6 +85,7 @@ function App({ onAppearanceChange }) {
   const deleteChatMutation = useDeleteChat();
   const setChatModelMutation = useSetChatModel();
   const setChatLearningMutation = useSetChatLearning();
+  const markChatUnreadMutation = useMarkChatUnread();
 
   // Responsive design
   const theme = useTheme();
@@ -1950,6 +1954,7 @@ function App({ onAppearanceChange }) {
             <ChatHeader
               title={isOnTasksRoute ? 'Scheduled tasks' : isOnBrainRoute ? 'Brain' : headerTitle}
               showSidebarToggle={isMobile || !leftSidebarOpen}
+              hasUnread={unreadChatCount(userChats, isOnChatRoute ? currentChatId : null) > 0}
               onToggleSidebar={openSidebar}
               onOpenTitleMenu={
                 !isOnTasksRoute && !isOnBrainRoute && titleChat && !isDraftChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
@@ -2082,6 +2087,13 @@ function App({ onAppearanceChange }) {
           {/* One toast per finished scheduled run, on any route */}
           <RunToast onOpenChat={openChat} />
 
+          {/* Marks the open chat read, toasts new messages in other chats, unread count in the tab title */}
+          <ChatUnreadManager
+            openChatId={isOnChatRoute ? currentChatId : null}
+            onOpenChat={openChat}
+            getChatTitle={displayChatName}
+          />
+
           {/* Chat actions menu (sidebar rows and header title) */}
           <ChatActionsMenu
             anchorEl={chatMenu.anchor}
@@ -2089,6 +2101,11 @@ function App({ onAppearanceChange }) {
             learningEnabled={isLearningEnabled(menuChat)}
             onToggleLearning={() => {
               setChatLearningMutation.mutate({ chatId: chatMenu.chatId, enabled: !isLearningEnabled(menuChat) });
+              closeChatMenu();
+            }}
+            onMarkUnread={() => {
+              suppressToastFor(chatMenu.chatId);
+              markChatUnreadMutation.mutate({ chatId: chatMenu.chatId });
               closeChatMenu();
             }}
             onClose={closeChatMenu}
