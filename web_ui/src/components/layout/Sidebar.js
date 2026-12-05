@@ -28,6 +28,7 @@ import {
   ViewSidebarOutlined as SidebarIcon,
 } from '@mui/icons-material';
 import { SparkMark } from '../common';
+import { UNREAD_LABEL, badgeText, isChatUnread, unreadCountOf } from '../../utils/chatUnread';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GROUP_ORDER = ['Today', 'Yesterday', 'Earlier this week', 'Older'];
@@ -55,11 +56,21 @@ export function groupChatsByRecency(chats, now = new Date()) {
   return GROUP_ORDER.filter((g) => buckets[g].length > 0).map((g) => ({ label: g, chats: buckets[g] }));
 }
 
+const visuallyHidden = {
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  overflow: 'hidden',
+  clip: 'rect(0 0 0 0)',
+  whiteSpace: 'nowrap',
+};
+
 function ChatRow({
   chat,
   selected,
   disabled,
   muted,
+  unreadCount = 0,
   renaming,
   renameValue,
   renameFocusToken,
@@ -71,6 +82,8 @@ function ChatRow({
   onOpenMenu,
 }) {
   const title = getChatTitle ? getChatTitle(chat) : chat.chat_name;
+  const unread = unreadCount > 0;
+  const badge = badgeText(unreadCount);
   const nameInputRef = useRef(null);
   // The actions menu returns focus to its trigger while it closes; the parent bumps renameFocusToken
   // after that, and the field then takes focus with its text selected.
@@ -142,9 +155,28 @@ function ChatRow({
           '&.Mui-focusVisible': { outlineOffset: '-2px' },
         }}
       >
-        <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <Box
+          component="span"
+          sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: unread ? 600 : 'inherit', color: unread && !muted ? 'text.primary' : 'inherit' }}
+        >
           {title}
         </Box>
+        {unread && (
+          <>
+            <Box
+              component="span"
+              aria-hidden="true"
+              data-testid="unread-dot"
+              sx={{ ml: 1, flexShrink: 0, width: 8, height: 8, borderRadius: '50%', bgcolor: 'primary.main' }}
+            />
+            {badge && (
+              <Box component="span" aria-hidden="true" data-testid="unread-badge" sx={{ ml: 0.75, flexShrink: 0, fontSize: 12, color: 'text.muted' }}>
+                {badge}
+              </Box>
+            )}
+            <Box component="span" sx={visuallyHidden}>{UNREAD_LABEL}</Box>
+          </>
+        )}
       </ButtonBase>
       <IconButton
         className="row-more"
@@ -163,15 +195,6 @@ function ChatRow({
 
 /** Chats made by scheduled task runs (kept out of the recency groups so they do not flood the list). */
 export const isScheduledChat = (chat) => Boolean(chat && chat.scheduled_task);
-
-const visuallyHidden = {
-  position: 'absolute',
-  width: 1,
-  height: 1,
-  overflow: 'hidden',
-  clip: 'rect(0 0 0 0)',
-  whiteSpace: 'nowrap',
-};
 
 const groupLabelSx = { px: 1.25, pt: 2.25, pb: 0.75, fontSize: 12, color: 'text.muted' };
 
@@ -229,6 +252,7 @@ function Sidebar({
   const scheduledUnseen = scheduled.some(
     (c) => unseenRunIds && c.scheduled_task && unseenRunIds.has(c.scheduled_task.run_id)
   );
+  const scheduledHasUnread = scheduled.some((c) => isChatUnread(c, currentChatId));
   const scheduledShown = scheduledOpen || scheduled.some((c) => c.chat_id === currentChatId);
 
   const closeAccount = () => setAccountAnchor(null);
@@ -242,6 +266,7 @@ function Sidebar({
       key={chat.chat_id}
       chat={chat}
       muted={muted}
+      unreadCount={isChatUnread(chat, currentChatId) ? unreadCountOf(chat) : 0}
       selected={currentChatId === chat.chat_id}
       disabled={busy}
       getChatTitle={getChatTitle}
@@ -348,6 +373,17 @@ function Sidebar({
             >
               <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
                 {`Scheduled (${scheduled.length})`}
+                {scheduledHasUnread && !scheduledUnseen && (
+                  <>
+                    <Box
+                      component="span"
+                      aria-hidden="true"
+                      data-testid="scheduled-unread-dot"
+                      sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'primary.main' }}
+                    />
+                    <Box component="span" sx={visuallyHidden}>{UNREAD_LABEL}</Box>
+                  </>
+                )}
                 {scheduledUnseen && (
                   <>
                     <Box

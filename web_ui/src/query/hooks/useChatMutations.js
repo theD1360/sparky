@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { updateChatName, archiveChat, unarchiveChat, deleteChat, updateChatModel, setChatLearning } from '../../services/api';
+import { updateChatName, archiveChat, unarchiveChat, deleteChat, updateChatModel, setChatLearning, setChatRead } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
 import { findRow, insertRow, patchRow, removeFromList } from '../chatCache';
@@ -119,4 +119,18 @@ export const useSetChatLearning = () =>
   useOptimisticChatMutation({
     request: (userId, { chatId, enabled }) => setChatLearning(userId, chatId, enabled),
     patch: ({ enabled }) => ({ learning_enabled: enabled }),
+  });
+
+/** mutate({ chatId }): the user viewed the chat. The indicator clears at once and comes back if the server refuses. */
+export const useMarkChatRead = () =>
+  useOptimisticChatMutation({
+    request: (userId, { chatId }) => setChatRead(userId, chatId, false),
+    patch: () => ({ unread_count: 0, unread: false }),
+  });
+
+/** mutate({ chatId }): "Mark as unread". */
+export const useMarkChatUnread = () =>
+  useOptimisticChatMutation({
+    request: (userId, { chatId }) => setChatRead(userId, chatId, true),
+    patch: () => ({ unread_count: 1, unread: true }),
   });
