@@ -34,11 +34,16 @@ Environment variables (all optional):
     commands without asking.
 ``SPARKY_APPROVAL_TTL_SECONDS``
     How long a pending approval waits before it is rejected as expired (default 600).
+
+Besides ``execute``, git-server tools (except a read-only allow-set) and writes to
+``SENSITIVE_WRITE_PATHS`` need approval too; see ``build_approval_gates``.
 """
 
+import json
 import logging
 import os
-from typing import Any, List, Optional
+import re
+from typing import Any, Callable, Iterable, List, Optional
 
 from deepagents.backends import (
     CompositeBackend,
@@ -46,7 +51,12 @@ from deepagents.backends import (
     LocalShellBackend,
     StateBackend,
 )
-from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
+from deepagents.middleware.filesystem import (
+    FilesystemMiddleware,
+    FilesystemPermission,
+    _check_fs_permission,
+    _resolve_real_path,
+)
 from langchain.agents.middleware import (
     InterruptOnConfig,
     ModelCallLimitMiddleware,
@@ -65,8 +75,71 @@ APPROVE_SHELL_ENV = "SPARKY_APPROVE_SHELL"
 APPROVAL_TTL_ENV = "SPARKY_APPROVAL_TTL_SECONDS"
 DEFAULT_APPROVAL_TTL_SECONDS = 600
 EXECUTE_TOOL = "execute"
-NO_APPROVER_MESSAGE = "No approver available: approve shell commands from the web UI"
+NO_APPROVER_MESSAGE = (
+    "No approver available: shell commands, git changes and edits to sensitive files "
+    "need approval in the web UI"
+)
 MAX_AUTO_REJECTS = 25
+
+# Paths whose modification by the file tools needs the user's approval (the approval,
+# permission and runtime code, prompts, build / deploy definitions, dependency manifests,
+# schema migrations). Virtual paths: ``/`` is the workspace root. This is the ONE place
+# the set is defined; ``build_permissions`` turns it into an ``interrupt`` rule. Paths
+# that a ``deny`` rule already covers stay denied (deny is matched first).
+SENSITIVE_WRITE_PATHS = (
+    "/**/sparky/agent_runtime.py",
+    "/**/sparky/providers/langchain_provider.py",
+    "/**/sparky/agent_orchestrator.py",
+    "/**/servers/chat/turns.py",
+    "/**/servers/chat/mcp/**",
+    "/**/services/url_guard.py",
+    "/**/knowledge_graph/self_model.py",
+    "/**/prompts/**",
+    "/**/docker-compose*.yml",
+    "/**/Dockerfile*",
+    "/**/.github/**",
+    "/**/mcp*.json",
+    "/**/pyproject.toml",
+    "/**/package.json",
+    "/**/package-lock.json",
+    "/**/yarn.lock",
+    "/**/poetry.lock",
+    "/**/uv.lock",
+    "/**/requirements*.txt",
+    "/**/migrations/**",
+    # The approval UI, the tool loading, the chat server and the CLI, tests of the
+    # approval gates, tool/editor hooks and build / lint entry points.
+    "/**/web_ui/src/components/chat/ApprovalCard.js",
+    "/**/web_ui/src/components/chat/approval.js",
+    "/**/tests/**/test_approval*.py",
+    "/**/sparky/langchain_toolchain.py",
+    "/**/sparky/mcp_toolkit.py",
+    "/**/servers/chat/chat_server.py",
+    "/**/.claude/**",
+    "/**/Makefile",
+    "/**/.pre-commit-config.yaml",
+    "/**/agent/src/cli/**",
+)
+
+# Git MCP server: default deny. Every tool whose name starts with ``git_`` (the server's
+# own tool names; with SPARKY_MCP_TOOL_NAME_PREFIX they are ``git_git_*``) needs approval
+# unless it is in this allow-set of read-only tools (status, diffs, log, show, branch
+# and remote listing). A tool added later is gated automatically.
+GIT_TOOL_PREFIX = "git_"
+GIT_READ_ONLY_TOOLS = frozenset(
+    {
+        "git_status",
+        "git_diff_unstaged",
+        "git_diff_staged",
+        "git_diff",
+        "git_log",
+        "git_show",
+        "git_branch",  # lists branches only
+        "git_remote",  # lists remotes only
+    }
+)
+FILE_GATED_TOOLS = ("write_file", "edit_file", "delete")
+DESCRIPTION_FIELD_LIMIT = 4000
 
 DEFAULT_WORKSPACE = "/app"
 DEFAULT_EXECUTE_TIMEOUT = 120
@@ -172,6 +245,32 @@ def build_backend(mode: Optional[str] = None) -> Optional[Any]:
     return CompositeBackend(default=default, routes=routes)
 
 
+def _ci(pattern: str) -> str:
+    """Case-insensitive form of a glob: every ASCII letter becomes ``[xX]``.
+
+    ``FilesystemPermission`` matches with a fixed, case-sensitive ``wcmatch`` call and
+    has no case option, but the workspace may sit on a case-insensitive mount (a Docker
+    bind mount from macOS / Windows), where ``/.ENV`` and ``/agent/PROMPTS/x`` are the
+    real files. Folding the patterns (always on, no filesystem detection) keeps every
+    lower-case match as it was and also covers all other casings. Wildcards and
+    separators are untouched; patterns with their own classes / braces are refused so
+    that nothing is folded wrongly.
+    """
+    if any(c in pattern for c in "[]{}\\"):
+        raise ValueError(f"cannot fold a pattern with classes, braces or escapes: {pattern!r}")
+    return "".join(
+        f"[{c.lower()}{c.upper()}]" if c.isascii() and c.isalpha() else c for c in pattern
+    )
+
+
+def _rule(operations: List[str], paths: Iterable[str], mode: str) -> FilesystemPermission:
+    return FilesystemPermission(
+        operations=operations,  # type: ignore[arg-type]
+        paths=[_ci(p) for p in paths],
+        mode=mode,  # type: ignore[arg-type]
+    )
+
+
 def build_permissions(mode: Optional[str] = None) -> Optional[List[FilesystemPermission]]:
     """Rules protecting secrets and state from the file tools (first match wins).
 
@@ -185,26 +284,14 @@ def build_permissions(mode: Optional[str] = None) -> Optional[List[FilesystemPer
         return None  # virtual files only: nothing real to protect
     return [
         # Secrets: not readable, not writable (the example file stays readable).
-        FilesystemPermission(
-            operations=["read"], paths=["/**/.env.example"], mode="allow"
-        ),
-        FilesystemPermission(
-            operations=["read", "write"],
-            paths=["/**/.env", "/**/.env.*", "/**/mcp.json"],
-            mode="deny",
-        ),
-        FilesystemPermission(
-            operations=["write"], paths=["/**/.env*"], mode="deny"
-        ),
+        _rule(["read"], ["/**/.env.example"], "allow"),
+        _rule(["read", "write"], ["/**/.env", "/**/.env.*", "/**/mcp.json"], "deny"),
+        _rule(["write"], ["/**/.env*"], "deny"),
         # Version control internals.
-        FilesystemPermission(
-            operations=["write"], paths=["/**/.git", "/**/.git/**"], mode="deny"
-        ),
+        _rule(["write"], ["/**/.git", "/**/.git/**"], "deny"),
         # The agent's own safety code and the build / deploy definitions: a file tool
         # must not be able to turn the approval gate off or change what gets built.
-        FilesystemPermission(
-            operations=["write"],
-            paths=[
+        _rule(["write"], [
                 "/**/sparky/agent_runtime.py",
                 "/**/servers/chat/turns.py",
                 "/**/servers/chat/mcp/**",
@@ -217,22 +304,20 @@ def build_permissions(mode: Optional[str] = None) -> Optional[List[FilesystemPer
                 "/**/yarn.lock",
                 "/**/poetry.lock",
                 "/**/uv.lock",
-            ],
-            mode="deny",
-        ),
+            ], "deny"),
         # Database schema and state.
-        FilesystemPermission(
-            operations=["write"],
-            paths=[
+        _rule(["write"], [
                 "/**/migrations/**",
                 "/**/alembic.ini",
                 "/**/*.sql",
                 "/**/*.db",
                 "/**/*.sqlite",
                 "/**/*.sqlite3",
-            ],
-            mode="deny",
-        ),
+            ], "deny"),
+        # Everything else in the sensitive set: allowed only with the user's approval
+        # (Deep Agents turns an ``interrupt`` rule into a human-in-the-loop pause; it
+        # must stay after the deny rules, the first match wins).
+        _rule(["write"], list(SENSITIVE_WRITE_PATHS), "interrupt"),
     ]
 
 
@@ -318,3 +403,212 @@ def build_interrupt_on(
             description=_execute_description,
         )
     }
+
+
+# -- approval gates for git and sensitive file writes ---------------------------------
+
+
+_GIT_NAME_RE = re.compile(r"(^|_)git_")
+
+
+def _origin_of(name: str, origins: Optional[dict]) -> Optional[tuple]:
+    entry = (origins or {}).get(name)
+    return entry if entry else None
+
+
+def _is_git_tool(name: str, origins: Optional[dict] = None) -> bool:
+    """A tool of the git server.
+
+    Known from the toolchain (``origins``: tool name -> (server, raw tool name, is
+    git server)), whatever the server is called in ``mcp.json`` and whether or not the
+    tool names carry a server prefix. As a fallback that fails closed, any tool whose
+    name has a ``git_`` word at its start or after an underscore also counts. A
+    non-git tool such as ``digit_sum`` (``git_`` in the middle of a word) is not
+    caught; ``my_git_helper`` is (gated, unless read-only), which is acceptable.
+    """
+    origin = _origin_of(name, origins)
+    if origin and origin[2]:
+        return True
+    return bool(_GIT_NAME_RE.search(name))
+
+
+def _is_git_read_only(name: str, origins: Optional[dict] = None) -> bool:
+    origin = _origin_of(name, origins)
+    if origin and origin[2]:
+        # the un-prefixed tool name as the git server itself names it
+        return origin[1] in GIT_READ_ONLY_TOOLS
+    # No origin known: only the exact server-less name or the default-server prefix
+    # (``git_git_status``) is trusted as read-only; anything else is gated.
+    return name in GIT_READ_ONLY_TOOLS or (
+        name.startswith(GIT_TOOL_PREFIX)
+        and name[len(GIT_TOOL_PREFIX) :] in GIT_READ_ONLY_TOOLS
+    )
+
+
+def git_gated_tool_names(
+    tool_names: Iterable[str], origins: Optional[dict] = None
+) -> List[str]:
+    """Every git-server tool of the live tool list that is not read-only (sorted)."""
+    return sorted(
+        {
+            n
+            for n in tool_names
+            if _is_git_tool(n, origins) and not _is_git_read_only(n, origins)
+        }
+    )
+
+
+def _clip(value: Any, limit: int = DESCRIPTION_FIELD_LIMIT) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}\n[... truncated: {len(text) - limit} more characters not shown]"
+
+
+def _git_description(tool_call: Any, state: Any, runtime: Any) -> str:
+    """Approval text for a git tool: its name and every argument, in full."""
+    args = tool_call.get("args") or {}
+    return (
+        f"Git change: {tool_call.get('name')}\n"
+        f"Arguments:\n{json.dumps(args, indent=2, default=str, ensure_ascii=False)}"
+    )
+
+
+def _file_description_factory(backend: Any) -> Callable[[Any, Any, Any], str]:
+    def describe(tool_call: Any, state: Any, runtime: Any) -> str:
+        name = tool_call.get("name")
+        args = tool_call.get("args") or {}
+        path = args.get("file_path")
+        lines = [f"{name} on a sensitive path: {path}"]
+        try:
+            from deepagents.backends.utils import validate_path
+
+            real = _resolve_real_path(backend, validate_path(str(path)))
+            if real != validate_path(str(path)):
+                lines.append(f"Resolves to: {real}")
+        except Exception:
+            pass
+        if name == "write_file":
+            lines.append(f"Content to write:\n{_clip(args.get('content', ''))}")
+        elif name == "edit_file":
+            lines.append(f"Replace:\n{_clip(args.get('old_string', ''))}")
+            lines.append(f"With:\n{_clip(args.get('new_string', ''))}")
+            if args.get("replace_all"):
+                lines.append("replace_all: true")
+        else:
+            extra = {k: v for k, v in args.items() if k != "file_path"}
+            if extra:
+                lines.append(f"Arguments: {_clip(extra)}")
+        return "\n".join(lines)
+
+    return describe
+
+
+class ApprovalGateError(RuntimeError):
+    """The approval gates cannot be built; the agent must not run ungated."""
+
+
+def _file_gates(mode: str) -> dict:
+    """Interrupt configs for the file tools, from the ``interrupt`` permission rule.
+
+    The ``when`` predicates are Deep Agents' own (``..``, absolute paths and symlinks
+    are normalised and resolved against the workspace; a ``deny`` match wins and never
+    prompts). Only the decisions and the description are replaced: approve / reject,
+    and a card that shows the path and the change.
+    """
+    rules = build_permissions(mode)
+    if not rules or not any(r.mode == "interrupt" for r in rules):
+        return {}
+    from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
+
+    backend = build_backend(mode)
+    stock = _build_interrupt_on_from_permissions(rules, backend)
+    gates: dict = {}
+    missing = [n for n in FILE_GATED_TOOLS if n not in stock]
+    if missing:
+        raise ApprovalGateError(
+            "Approval gates for file tools cannot be built: Deep Agents' interrupt "
+            f"mapping has no entry for {missing}; refusing to run those tools ungated "
+            "(check the deepagents version)"
+        )
+    for name in FILE_GATED_TOOLS:
+        base = stock[name]
+        when = base["when"]
+        if name == "delete":
+            # ``delete`` is a bulk-scope tool: Deep Agents asks for any delete under a
+            # wildcard rule. A delete of a path that a deny rule covers is not asked
+            # (the tool refuses it), so a deny never becomes an approvable action.
+            inner = when
+
+            def when(req: Any, _inner: Callable = inner) -> bool:  # noqa: F811
+                path = (req.tool_call.get("args") or {}).get("file_path")
+                if isinstance(path, str):
+                    from deepagents.backends.utils import validate_path
+
+                    try:
+                        if _check_fs_permission(rules, "write", validate_path(path)) == "deny":
+                            return False
+                    except ValueError:
+                        return False
+                return _inner(req)
+
+        gates[name] = InterruptOnConfig(
+            allowed_decisions=["approve", "reject"],
+            description=_file_description_factory(backend),
+            when=when,
+        )
+    uncovered = [n for n in FILE_GATED_TOOLS if n not in gates]
+    if uncovered:  # defensive: the loop above covers all of them
+        raise ApprovalGateError(f"file tools left ungated: {uncovered}")
+    return gates
+
+
+def verify_approval_gates(mode: Optional[str] = None) -> None:
+    """Startup check: building the file gates must succeed for every backend mode.
+
+    Raises ``ApprovalGateError`` when the installed Deep Agents cannot produce a gate
+    for each of ``FILE_GATED_TOOLS``. Called when the server / worker toolchain is
+    created, so a bad upgrade shows up at once instead of at the first turn.
+    """
+    for m in [mode] if mode else (BACKEND_SHELL, BACKEND_FILESYSTEM):
+        _file_gates(m)
+
+
+def build_approval_gates(
+    mode: Optional[str] = None,
+    tool_names: Iterable[str] = (),
+    origins: Optional[dict] = None,
+) -> dict:
+    """``interrupt_on`` entries that gate git changes and sensitive file writes.
+
+    * every git-server tool except the read-only allow-set (computed from
+      ``tool_names``, the live tool list);
+    * ``write_file`` / ``edit_file`` / ``delete`` only when the target is in
+      ``SENSITIVE_WRITE_PATHS``.
+    Both apply to unattended and MCP-origin turns as well; with no approver the
+    orchestrator auto-rejects them (see ``NO_APPROVER_MESSAGE``).
+    """
+    gates = _file_gates(mode or agent_backend_mode())
+    names = list(tool_names)
+    if origins is None:
+        from sparky.langchain_toolchain import mcp_tool_origins
+
+        origins = mcp_tool_origins()
+    for name in git_gated_tool_names(names, origins):
+        gates[name] = InterruptOnConfig(
+            allowed_decisions=["approve", "reject"], description=_git_description
+        )
+    return gates
+
+
+def build_all_interrupt_on(
+    mode: Optional[str] = None,
+    unattended: bool = False,
+    tool_names: Iterable[str] = (),
+) -> Optional[dict]:
+    """The complete ``interrupt_on``: shell ``execute`` plus the git / file gates."""
+    merged = {
+        **(build_interrupt_on(mode, unattended) or {}),
+        **build_approval_gates(mode, tool_names),
+    }
+    return merged or None

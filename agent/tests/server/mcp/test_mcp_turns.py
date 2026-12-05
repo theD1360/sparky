@@ -15,6 +15,7 @@ from mcp_helpers import bearer, issue_token, sdk_call
 from servers.chat import chat_server
 from servers.chat.chat_server import ConnectionManager
 from servers.chat.turns import RunStore
+from sparky.agent_runtime import NO_APPROVER_MESSAGE
 
 pytestmark = pytest.mark.integration
 
@@ -447,11 +448,11 @@ async def test_shell_approval_is_auto_rejected_for_mcp_turns_and_get_run_shows_i
 
     assert got["status"] == "done" and got["reply"] == "I could not run it"
     assert bot.resumed == [
-        [{"type": "reject", "message": "No approver available: approve shell commands from the web UI"}]
+        [{"type": "reject", "message": NO_APPROVER_MESSAGE}]
     ]
     assert got["approvals"][0]["decision"] == "rejected"
     assert got["approvals"][0]["command"] == "rm -rf /tmp/x"
     assert "approval_request" not in tab.types()  # the web UI is not asked either
     run = await call(mcp_app, alice, "get_run", {"run_id": got["run_id"]})
     assert run["approvals"] == got["approvals"]
-    assert "approve shell commands from the web UI" in run["approvals"][0]["reason"]
+    assert "need approval in the web UI" in run["approvals"][0]["reason"]

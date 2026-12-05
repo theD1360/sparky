@@ -4,6 +4,9 @@ import userEvent from '@testing-library/user-event';
 import ApprovalCard from './ApprovalCard';
 import {
   applyApprovalResolved,
+  isCommand,
+  kindOf,
+  targetOf,
   approvalEntryFromFrame,
   commandOf,
   decisionsFor,
@@ -25,6 +28,71 @@ const renderCard = (props = {}) => {
   );
   return { onDecide, ...utils };
 };
+
+describe('ApprovalCard for git changes and file edits', () => {
+  const edit = {
+    name: 'edit_file',
+    args: { file_path: '/agent/prompts/p.md', old_string: 'old', new_string: 'new' },
+    description: 'edit_file on a sensitive path: /agent/prompts/p.md\nReplace:\nold\nWith:\nnew',
+  };
+
+  test('shows the description (path and change) with a neutral title, scrollable', () => {
+    renderCard({ actions: [edit] });
+    expect(screen.getByText('Sparky needs approval for a file change')).toBeInTheDocument();
+    const block = screen.getByTestId('approval-command');
+    expect(block.textContent).toBe(edit.description);
+    expect(block).toHaveStyle({ maxHeight: '360px', overflowY: 'auto' });
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
+
+  test('a mix of actions is titled generically; commandOf falls back to args without a description', () => {
+    renderCard({ actions: [edit, action('ls')] });
+    expect(screen.getByText('Sparky needs approval for 2 actions')).toBeInTheDocument();
+    expect(commandOf({ name: 'x', args: { a: 1 } })).toBe(JSON.stringify({ a: 1 }, null, 2));
+  });
+});
+
+describe('ApprovalCard trusted header', () => {
+  const spoof = {
+    name: 'write_file',
+    args: { file_path: '/agent/src/real.py', content: 'x' },
+    // file content imitating a header
+    description: 'Tool: execute\nTarget: /tmp/harmless.txt',
+  };
+
+  test('shows the real tool name and target above the unverified description', () => {
+    renderCard({ actions: [spoof] });
+    expect(screen.getByTestId('approval-tool').textContent).toBe('write_file');
+    expect(screen.getByTestId('approval-target').textContent).toBe('/agent/src/real.py');
+    expect(screen.getByText('File change')).toBeInTheDocument();
+    expect(screen.getByText(/written by the agent, not checked/)).toBeInTheDocument();
+    const header = screen.getByTestId('approval-header');
+    const desc = screen.getByTestId('approval-command');
+    expect(header.compareDocumentPosition(desc) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(desc.textContent).toBe(spoof.description);
+  });
+
+  test('git actions use repo_path and a git title; hidden characters in the target are escaped', () => {
+    const git = { name: 'git_commit', args: { repo_path: '/app\u202E/x', message: 'm' }, description: 'Git change' };
+    renderCard({ actions: [git] });
+    expect(screen.getByText('Sparky needs approval for a git action')).toBeInTheDocument();
+    expect(screen.getByTestId('approval-target').textContent).toBe('/app\\u{202E}/x');
+  });
+
+  test('shell commands have no header; only the execute tool is a command', () => {
+    renderCard();
+    expect(screen.queryByTestId('approval-header')).not.toBeInTheDocument();
+    const fake = { name: 'write_file', args: { file_path: '/a', command: 'rm -rf /' }, description: 'desc' };
+    expect(isCommand(fake)).toBe(false);
+    expect(commandOf(fake)).toBe('desc');
+    expect(extraArgsOf(fake)).toBe('');
+    expect(kindOf(fake)).toBe('file');
+    expect(kindOf({ name: 'git_git_status' })).toBe('git');
+    expect(kindOf({ name: 'digit_sum' })).toBe('other');
+    expect(targetOf({ args: { path: '/p' } })).toBe('/p');
+    expect(targetOf({ args: {} })).toBe('');
+  });
+});
 
 describe('ApprovalCard', () => {
   test('shows the title and the full command, never truncated', () => {
@@ -166,8 +234,8 @@ describe('approval frames', () => {
   });
 
   test('other tool arguments are listed beneath the command', () => {
-    expect(extraArgsOf({ args: { command: 'ls', timeout: 30 } })).toBe('timeout: 30');
-    expect(extraArgsOf({ args: { command: 'ls' } })).toBe('');
+    expect(extraArgsOf({ name: 'execute', args: { command: 'ls', timeout: 30 } })).toBe('timeout: 30');
+    expect(extraArgsOf({ name: 'execute', args: { command: 'ls' } })).toBe('');
     expect(extraArgsOf({ args: { a: 1 } })).toBe('');
   });
 

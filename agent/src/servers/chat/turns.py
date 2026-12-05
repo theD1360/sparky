@@ -316,10 +316,27 @@ class ApprovalStore:
         return list(records.values())
 
 
+_TARGET_ARG_KEYS = ("file_path", "path", "repo_path")
+
+
 def _command_of(action: Dict[str, Any]) -> str:
+    """The audit string of one action.
+
+    Shell ``execute``: the command itself. Anything else: ``"<tool> <target>"`` (the
+    file / repository path comes first so it survives the callers' 200-character cut)
+    followed by the remaining arguments, truncated.
+    """
     args = action.get("args") or {}
+    name = action.get("name")
     cmd = args.get("command")
-    return cmd if isinstance(cmd, str) else json.dumps(args, sort_keys=True, default=str)
+    if isinstance(cmd, str) and name in (None, "execute"):
+        return cmd
+    target_key = next((k for k in _TARGET_ARG_KEYS if isinstance(args.get(k), str)), None)
+    rest = {k: v for k, v in args.items() if k != target_key}
+    head = f"{name or 'action'}"
+    if target_key:
+        head += f" {args[target_key]}"
+    return f"{head} {json.dumps(rest, sort_keys=True, default=str)[:200]}"
 
 
 def _audit(event: str, record: Dict[str, Any], decision: Optional[str] = None, by: Optional[str] = None) -> None:

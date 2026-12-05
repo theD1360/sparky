@@ -67,6 +67,29 @@ def _import_mcp_client():
         raise
 
 
+# Which MCP server each loaded tool came from: tool name (as the model sees it, with or
+# without the server prefix) -> (server name, tool name as the server defines it,
+# whether the server is the git server). The approval gates use it to find the git
+# tools however the server is named in mcp.json.
+_TOOL_ORIGINS: Dict[str, tuple] = {}
+
+
+def mcp_tool_origins() -> Dict[str, tuple]:
+    """Snapshot of ``tool name -> (server, raw tool name, is_git_server)``."""
+    return dict(_TOOL_ORIGINS)
+
+
+def _is_git_server(name: str, connection: Any) -> bool:
+    if (name or "").strip().lower() == "git":
+        return True
+    parts: List[str] = []
+    if isinstance(connection, dict):
+        parts.append(str(connection.get("command") or ""))
+        parts.extend(str(a) for a in (connection.get("args") or []))
+    text = " ".join(parts).lower().replace("_", "-")
+    return "mcp-server-git" in text
+
+
 class LangChainToolchain:
     """Wrapper around MultiServerMCPClient for LangChain integration.
 
@@ -225,7 +248,24 @@ class LangChainToolchain:
                 "loaded",
                 f"Loaded {len(server_tools)} tool(s) from {name}",
             )
+        self._record_origins(name, server_tools)
         return list(server_tools)
+
+    def _record_origins(self, server: str, tools: List[BaseTool]) -> None:
+        connections = getattr(self.client, "connections", None) or {}
+        is_git = _is_git_server(server, connections.get(server))
+        prefixed = f"{server}_"
+        prefix_on = os.getenv("SPARKY_MCP_TOOL_NAME_PREFIX", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        for tool in tools:
+            raw = tool.name
+            if prefix_on and raw.startswith(prefixed):
+                raw = raw[len(prefixed) :]
+            _TOOL_ORIGINS[tool.name] = (server, raw, is_git)
 
     async def get_langchain_tools(
         self,

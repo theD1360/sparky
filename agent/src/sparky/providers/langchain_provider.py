@@ -63,9 +63,9 @@ from ..turn_notes import (
     unprocessed_note,
 )
 from ..agent_runtime import (
+    build_all_interrupt_on,
     build_backend,
     build_call_limits,
-    build_interrupt_on,
     build_permissions,
     effective_backend_mode,
     read_only_subagent_middleware,
@@ -477,7 +477,11 @@ class LangChainProvider(LLMProvider):
                 subagents=self._resolve_subagents(subagents, wrapped_tools),
                 backend=build_backend(backend_mode),
                 permissions=build_permissions(backend_mode),
-                interrupt_on=build_interrupt_on(backend_mode, self.config.unattended),
+                interrupt_on=build_all_interrupt_on(
+                    backend_mode,
+                    self.config.unattended,
+                    [t.name for t in wrapped_tools],
+                ),
                 checkpointer=checkpointer,
             )
 
