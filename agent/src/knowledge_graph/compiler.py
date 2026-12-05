@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from pydantic import BaseModel, ValidationError
 
 from events.resource_events import emit_resource_event
+from knowledge_graph import kg_types as _kg_types
 from knowledge_graph.brain import invalidate_brain_cache
 from knowledge_graph.schema import (
     PERSONA_DEFAULT_RELATION,
@@ -43,6 +44,9 @@ from knowledge_graph.store import KGStore, persona_min_evidence
 from sparky.turn_notes import is_turn_note
 
 logger = logging.getLogger(__name__)
+
+# Generated-only relation (not emittable by the extractor; see kg_types).
+_GAP_RELATION = _kg_types.relation_spec("domain", "BRIDGES_GAP").name
 
 COMPILED_KEY_PREFIX = "sparky:compiled:"
 COMPILE_CURSOR_KEY_PREFIX = "sparky:compile:cursor:"
@@ -165,14 +169,14 @@ def _delta_from_result(result: Any) -> GraphDelta:
 # Default LLM-backed collaborators
 # ---------------------------------------------------------------------------
 
-EXTRACTOR_SYSTEM_PROMPT = """\
+EXTRACTOR_SYSTEM_PROMPT = f"""\
 You maintain a three-namespace knowledge graph from conversations with a user.
 
 DOMAIN namespace (objective knowledge):
-- Add 'concept' or 'fact' nodes ONLY when backed by a cited finding: provide the
+- Add {_kg_types.format_node_types('domain')} nodes ONLY when backed by a cited finding: provide the
   source URLs and/or a short verbatim snippet. No citation means no node.
-- Connect domain nodes with RELATES_TO, SUPPORTS, CONTRADICTS, PART_OF or
-  DEPENDS_ON edges, referencing nodes by key.
+- Connect domain nodes with {_kg_types.format_relations('domain')} edges,
+  referencing nodes by key.
 - Never add speculation, and never put the user's opinions in the domain.
 
 Domain knowledge must be general, reusable facts and concepts that would be
@@ -197,8 +201,7 @@ PERSONA namespace (facts about the user, and private notes about other people):
   about themself. "Walken says he prefers X" or "my sister likes jazz" is about
   Walken / the sister, never about the user, even though the user typed it.
   Never turn a statement about someone else into a fact about the user.
-- Node types: 'preference', 'trait', 'goal', 'style' and 'fact' (a personal fact
-  the user stated: their name, pets, family, location, job, tools, units...).
+- Node types: {_kg_types.format_node_types('persona', conjunction='and', descriptions=True)}.
 - Persona preferences/style govern tone and presentation; persona facts are things
   the user told you about themselves and may be used when relevant.
 - Set explicit=true ONLY when the USER directly stated it about themselves in
@@ -217,16 +220,13 @@ PERSONA namespace (facts about the user, and private notes about other people):
   personal memory).
 - Do not store one-off remarks, secrets, credentials or government/financial ids.
 - Persona edges go FROM the reserved key "user" TO a persona node key, using
-  PREFERS, ADOPTS_STYLE, WORKS_ON, HAS_TRAIT or HAS_FACT.
+  {_kg_types.format_relations('persona')}.
 - Give each node a self-contained label and summary (e.g. label "Dog's name",
   summary "The user's dog is named Biscuit.").
 
 SELF namespace (what the conversation shows about the ASSISTANT itself; shared by
 every user, so general and impersonal):
-- Node types: 'lesson' (a behavioural lesson, phrased as a general rule such as
-  "Match reply length to the message; a one-word message gets a short reply"),
-  'self_trait' (a stable characteristic), 'self_fact' (a fact about its own
-  system, architecture or capabilities) and 'value'.
+- Node types: {_kg_types.format_node_types('self', conjunction='and', descriptions=True)}.
 - Capture ONLY: (a) direct feedback from the user about the assistant's
   behaviour or style ("you're too wordy", "don't end every reply with a
   question"); (b) the user correcting something the assistant claimed about
@@ -1080,7 +1080,7 @@ class GraphCompiler:
             "kg compile thread=%s checkpoint=%s mode=%s user=%s "
             "nodes=+%d/~%d edges=+%d/~%d proposals=%d persona_changed=%s "
             "episode=%s persona_dropped=%d explicit_downgraded=%d chunks=%d "
-            "partial=%s (%.1fs)",
+            "partial=%s drops=%s (%.1fs)",
             thread_id,
             checkpoint_id,
             mode,
@@ -1096,6 +1096,7 @@ class GraphCompiler:
             result.get("explicit_downgraded", 0),
             result.get("chunks", 1),
             result.get("partial", False),
+            _format_drops(result.get("drops")),
             elapsed,
         )
 
@@ -1274,6 +1275,7 @@ class GraphCompiler:
 
         delta = await self._extract(text, mode)
         stats = _stats()
+        stats["drops"] = delta.drops
         # key -> {"subject", "speaker"} for persona nodes NOT about the owner.
         third_party: Dict[str, Dict[str, Any]] = {}
         if mode == "research":
@@ -1943,7 +1945,7 @@ class GraphCompiler:
                             pid,
                             target,
                             "domain",
-                            "BRIDGES_GAP",
+                            _GAP_RELATION,
                             edge_prov,
                             session=session,
                         )
@@ -1953,6 +1955,13 @@ class GraphCompiler:
                 "Gap discovery failed; continuing without proposals", exc_info=True
             )
             return 0
+
+
+def _format_drops(drops: Optional[Dict[str, int]]) -> str:
+    """``reason=count`` pairs of cleaner drops (no candidate text), or ``-``."""
+    if not drops:
+        return "-"
+    return ",".join(f"{k}={v}" for k, v in sorted(drops.items()) if v) or "-"
 
 
 def _stats() -> Dict[str, Any]:
@@ -1969,6 +1978,7 @@ def _stats() -> Dict[str, Any]:
         "explicit_downgraded": 0,
         "self_changed": False,
         "self_dropped": 0,
+        "drops": {},
         "episode": None,
     }
 
@@ -1992,6 +2002,10 @@ _SUM_KEYS = (
 def _merge_stats(total: Dict[str, Any], part: Dict[str, Any]) -> None:
     for k in _SUM_KEYS:
         total[k] = total.get(k, 0) + part.get(k, 0)
+    drops = dict(total.get("drops") or {})
+    for reason, n in (part.get("drops") or {}).items():
+        drops[reason] = drops.get(reason, 0) + n
+    total["drops"] = drops
     total["persona_changed"] = bool(total.get("persona_changed") or part.get("persona_changed"))
     total["self_changed"] = bool(total.get("self_changed") or part.get("self_changed"))
     total["domain_changed"] = bool(total.get("domain_changed") or part.get("domain_changed"))
