@@ -348,6 +348,7 @@ class TurnRunner:
         *,
         deliver: Optional[Deliver] = None,
         supersede: bool = False,
+        origin: Optional[Any] = None,
     ) -> TurnResult:
         """Start a turn and wait for it. Cancelling the caller cancels the turn."""
         handle = await self.start_turn(
@@ -358,6 +359,7 @@ class TurnRunner:
             source,
             deliver=deliver,
             supersede=supersede,
+            origin=origin,
         )
         return await handle.task
 
@@ -371,6 +373,7 @@ class TurnRunner:
         *,
         deliver: Optional[Deliver] = None,
         supersede: bool = False,
+        origin: Optional[Any] = None,
     ) -> TurnHandle:
         """Register and start a turn without waiting for it.
 
@@ -414,7 +417,7 @@ class TurnRunner:
             "source": source,
         }
         task = asyncio.create_task(
-            self._run(info, record, text, file_id, source, deliver),
+            self._run(info, record, text, file_id, source, deliver, origin=origin),
             name=f"turn-{run_id}",
         )
         manager.turns[key] = task
@@ -468,6 +471,7 @@ class TurnRunner:
         *,
         claimed: Optional[Dict[str, Any]] = None,
         announce: Optional[str] = None,
+        origin: Optional[Any] = None,
     ) -> TurnResult:
         """Run a turn, or (``resume``) continue the one paused on ``claimed``.
 
@@ -504,19 +508,26 @@ class TurnRunner:
                     if resume is None
                     else f"[{user_id}:{chat_id}] Resuming after approval (run {info.run_id})"
                 )
-                if source and resume is None:
+                if resume is None and (source or origin is not None):
                     # Tabs that did not send this message learn about it before the turn
-                    # starts, then see the streamed reply.
-                    await manager.send_to_chat(
+                    # starts, then see the streamed reply. ``origin`` is the sending
+                    # socket (a web tab): it already shows the message, so it is skipped.
+                    announce_user = _frame(
+                        MessageType.user_message,
+                        UserMessagePayload(text=text, source=source),
                         user_id,
                         chat_id,
-                        _frame(
-                            MessageType.user_message,
-                            UserMessagePayload(text=text, source=source),
-                            user_id,
-                            chat_id,
-                        ),
                     )
+                    if origin is None:
+                        await manager.send_to_chat(user_id, chat_id, announce_user)
+                    else:
+                        others = [
+                            ws
+                            for ws in manager.sockets_for_chat(user_id, chat_id)
+                            if ws is not origin
+                        ]
+                        if others:
+                            await manager.send_to_sockets(user_id, others, announce_user)
                 if resume is None:
                     await self._maybe_autoname(user_id, chat_id, bot, text)
                 try:

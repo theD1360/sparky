@@ -1894,6 +1894,7 @@ async def websocket_endpoint(
                 file_id,
                 deliver=_deliver,
                 supersede=True,
+                origin=websocket,
             )
 
         # Main message loop
