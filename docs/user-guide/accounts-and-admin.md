@@ -6,7 +6,7 @@ This page covers how accounts work (registration, the first user, login, roles, 
 
 ### Registration is open
 
-Anyone who can reach the server can register at `/register` with a username, an email address and a password of at least 8 characters. There is no invitation, approval step or domain check. New accounts have the `user` role.
+Anyone who can reach the server can register at `/register` with a username, an email address and a password. The form requires at least 8 characters; the server does not check the length itself. There is no invitation, approval step or domain check. New accounts have the `user` role.
 
 !!! important "The first account is the administrator"
     When no user exists yet, the account that registers gets the `admin` role. Create your own account before you give anyone else the address.

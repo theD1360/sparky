@@ -8,7 +8,7 @@ This page covers creating your account, what the first account can do, and your 
 
 1. Open [http://localhost:3000](http://localhost:3000). You are sent to the **Log in** page.
 2. Choose **Create an account**.
-3. Enter a username, an email address, a password of at least 8 characters, and the password again. Choose **Create account**.
+3. Enter a username, an email address, a password of at least 8 characters (the form checks the length), and the password again. Choose **Create account**.
 4. Log in with your username or email and the password.
 
 Registration is open: anyone who can reach the server can create an account. Sparky does not send a verification email, and an unverified account can log in. If the server is reachable by people you do not trust, see [Production and hardening](../operations/hardening.md).

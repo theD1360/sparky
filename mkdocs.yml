@@ -1,0 +1,129 @@
+site_name: Sparky
+site_description: Documentation for Sparky, a self-hosted AI assistant that learns from your conversations.
+site_url: https://thed1360.github.io/sparky/
+site_author: theD1360
+repo_url: https://github.com/theD1360/sparky
+repo_name: theD1360/sparky
+edit_uri: edit/main/docs/
+copyright: Sparky is released under the MIT licence.
+
+docs_dir: docs
+use_directory_urls: true
+strict: true
+
+theme:
+  name: material
+  language: en
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - content.tabs.link
+    - search.suggest
+    - search.highlight
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: amber
+      accent: amber
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: amber
+      accent: amber
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: false
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    absolute_links: warn
+    unrecognized_links: warn
+    anchors: warn
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Quick start: getting-started/quick-start.md
+      - First conversation and first account: getting-started/first-conversation.md
+      - Choosing a model: getting-started/choosing-a-model.md
+      - Local development without Docker: getting-started/local-development.md
+  - User guide:
+      - Chatting with Sparky: user-guide/chat.md
+      - "Approvals: shell, git and sensitive files": user-guide/approvals.md
+      - Research mode: user-guide/research.md
+      - The Brain map: user-guide/brain.md
+      - Teaching and forgetting: user-guide/teaching-and-forgetting.md
+      - Scheduled tasks: user-guide/scheduled-tasks.md
+      - Voice input and output: user-guide/voice.md
+      - Settings, themes and accent: user-guide/settings.md
+      - Connect Claude through MCP: user-guide/connect-claude.md
+      - Accounts, roles and the admin page: user-guide/accounts-and-admin.md
+  - Worked examples: examples/index.md
+  - Concepts:
+      - Architecture overview: concepts/architecture.md
+      - How Sparky remembers: concepts/memory.md
+      - The knowledge graph: concepts/knowledge-graph.md
+      - "Safety: approvals, permissions, call limits": concepts/safety.md
+      - "Deep Agents: stock and custom": concepts/deep-agents.md
+      - Message middleware and slash commands: concepts/message-middleware.md
+      - Background worker and command bus: concepts/background-worker.md
+      - Token budget and summaries: concepts/token-budget.md
+  - Operations:
+      - Configuration reference: operations/configuration.md
+      - Docker Compose services and ports: operations/docker.md
+      - Database, migrations and backups: operations/database.md
+      - Production and hardening: operations/hardening.md
+      - Logging and monitoring: operations/logging.md
+      - MCP servers and tool loading: operations/mcp-servers.md
+      - Troubleshooting: operations/troubleshooting.md
+  - Reference:
+      - CLI: reference/cli.md
+      - HTTP API: reference/http-api.md
+      - WebSocket protocol: reference/websocket.md
+      - Remote MCP server: reference/mcp-server.md
+      - Agent capabilities and tools: reference/capabilities.md
+      - Scheduled tasks API: reference/scheduled-tasks-api.md
+      - Internal event types: reference/events.md
+      - Text client: reference/text-client.md
+      - Markdown stripping for speech: reference/speech-markdown-stripping.md
+  - Development:
+      - Contributing: development/contributing.md
+      - Code map: development/code-map.md
+      - Testing: development/testing.md
+      - Web UI architecture: development/web-ui-architecture.md
+      - Web UI server state: development/web-ui-server-state.md
+      - Design system: development/design-system.md
+      - Brain page internals: development/brain-internals.md
+  - Glossary: glossary.md
