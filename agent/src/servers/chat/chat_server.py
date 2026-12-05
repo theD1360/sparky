@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -55,11 +56,13 @@ from servers.chat.routes import (
     chats_router,
     health_router,
     models_router,
+    oauth_apps_router,
     prompts_router,
     resources_router,
     user_management_router,
     user_router,
 )
+from servers.chat.turns import MAX_TOOL_STEPS, TurnRunner
 from sparky import AgentOrchestrator
 from sparky.constants import SPARKY_CHAT_PID_FILE
 from sparky.langchain_toolchain import LangChainToolchain
@@ -130,6 +133,12 @@ class ConnectionManager:
         self.tools_initialized: Dict[str, bool] = {}
         # (user_id, chat_id) -> lock so start_chat and switch_chat cannot race
         self._chat_init_locks: Dict[Tuple[str, str], asyncio.Lock] = {}
+        # Running chat turns, whoever started them (WebSocket or MCP):
+        # (user_id, chat_id) -> task, plus live info and run_id -> task.
+        self.turns: Dict[Tuple[str, str], asyncio.Task] = {}
+        self.turn_info: Dict[Tuple[str, str], Any] = {}
+        self.run_tasks: Dict[str, asyncio.Task] = {}
+        self.turn_runner = TurnRunner(self)
         self.session_timeout = timedelta(minutes=session_timeout_minutes)
 
     def _chat_init_lock(self, user_id: str, chat_id: str) -> asyncio.Lock:
@@ -486,6 +495,9 @@ class ConnectionManager:
             await self.send_to_chat(user_id, chat_id, text)
 
         async def send_tool_use_notification(tool_name, tool_args):
+            turn = self.turn_info.get((user_id, chat_id))
+            if turn is not None and len(turn.tool_steps) < MAX_TOOL_STEPS:
+                turn.tool_steps.append(str(tool_name))
             if self.sockets_for_chat(user_id, chat_id):
                 try:
                     # Ensure args are JSON-serializable (best effort)
@@ -971,10 +983,12 @@ class ConnectionManager:
         ``acleanup_expired_sessions``).
         """
         now = datetime.utcnow()
+        # A user with a running turn is never expired, however long the turn takes.
+        busy = {uid for (uid, _chat), task in self.turns.items() if not task.done()}
         expired = [
             sid
             for sid, last_active in self.last_activity.items()
-            if now - last_active > self.session_timeout
+            if now - last_active > self.session_timeout and sid not in busy
         ]
         dropped_bots: List[AgentOrchestrator] = []
         for sid in expired:
@@ -1134,9 +1148,18 @@ async def cleanup_server(app: FastAPI):
         # Start periodic cleanup task
         cleanup_task = asyncio.create_task(_periodic_cleanup())
         logger.info("Periodic session cleanup task started")
-        logger.info("Server ready")
 
-        yield
+        # Remote MCP server (streamable-HTTP session manager). Mounted apps do not
+        # run their own lifespans, so it is entered here.
+        async with contextlib.AsyncExitStack() as mcp_stack:
+            if _mcp_runtime is not None:
+                try:
+                    await mcp_stack.enter_async_context(_mcp_runtime.running())
+                except Exception as e:
+                    logger.error("MCP server failed to start: %s", e, exc_info=True)
+            logger.info("Server ready")
+
+            yield
 
         # Cleanup on shutdown
         try:
@@ -1230,6 +1253,14 @@ app.include_router(user_router)
 app.include_router(chats_router)
 app.include_router(admin_router)
 app.include_router(user_management_router)
+app.include_router(oauth_apps_router)
+
+# Remote MCP server: OAuth routes + /mcp. Registered here (before the SPA catch-all at
+# the bottom of this module) so root-level paths like /authorize and
+# /.well-known/oauth-* are matched before it.
+from servers.chat.mcp import install_mcp  # noqa: E402
+
+_mcp_runtime = install_mcp(app)
 
 
 # File analysis function
@@ -1803,9 +1834,6 @@ async def websocket_endpoint(
 
         # ==================== PHASE 2: Chat Operations ====================
 
-        # Track first message per chat for auto-naming
-        first_message_processed = {}  # chat_id -> bool
-
         async def _deliver(text: str, chat_id: Optional[str]) -> None:
             """Send a frame for ``chat_id``: to this handler's own socket while it is still
             connected, plus any other socket that has the same chat open (a shared bot serves
@@ -1819,7 +1847,7 @@ async def websocket_endpoint(
             await _connection_manager.send_to_sockets(user_id, targets, text)
 
         async def process_bot_message(user_message: str, file_id: Optional[str] = None):
-            """Process a bot message and send the response."""
+            """Run one turn through the shared TurnRunner (same path as MCP send_message)."""
             # The socket may switch chats while this turn runs; route by the chat it began in.
             turn_bot = current_bot
             turn_chat_id = current_chat_id
@@ -1837,175 +1865,15 @@ async def websocket_endpoint(
                 )
                 return
 
-            try:
-                file_info = f" (with file: {file_id})" if file_id else ""
-                logger.info(
-                    f"[{user_id}:{turn_chat_id}] Processing: {user_message[:50]}...{file_info}"
-                )
-
-                # Auto-generate chat name from first message if chat hasn't been named
-                if not first_message_processed.get(turn_chat_id, False):
-                    first_message_processed[turn_chat_id] = True
-
-                    # Check if chat already has a custom name
-                    should_generate_name = False
-                    try:
-                        from database.database import get_database_manager
-                        from database.repository import KnowledgeRepository
-
-                        db_manager = get_database_manager()
-                        if not db_manager.engine:
-                            await db_manager.connect()
-                        repository = KnowledgeRepository(db_manager)
-
-                        chat_node = await repository.get_chat(turn_chat_id)
-                        if chat_node:
-                            # Check if chat has a name
-                            current_name = (
-                                chat_node.properties.get("chat_name")
-                                if chat_node.properties
-                                else chat_node.label
-                            )
-
-                            # Only generate name if chat doesn't have one or has default name
-                            if (
-                                not current_name
-                                or current_name.startswith("Chat ")
-                                or current_name.startswith("New Chat")
-                            ):
-                                should_generate_name = True
-                                logger.info(
-                                    f"[{user_id}:{turn_chat_id}] Chat has no custom name, will auto-generate"
-                                )
-                            else:
-                                logger.info(
-                                    f"[{user_id}:{turn_chat_id}] Chat already has name '{current_name}', skipping auto-generation"
-                                )
-                        else:
-                            # Chat doesn't exist yet, will be created with auto-name
-                            should_generate_name = True
-                    except Exception as e:
-                        logger.warning(
-                            f"[{user_id}:{turn_chat_id}] Error checking existing chat name: {e}"
-                        )
-                        # Default to generating name on error
-                        should_generate_name = True
-
-                    if should_generate_name:
-                        # Generate chat name using LLM summarization
-                        auto_name = None
-                        try:
-                            # Use LLM to generate a concise title
-                            summarization_prompt = f"""Generate a brief, descriptive 3-5 word title for a chat conversation that starts with this message. 
-
-Message: {user_message[:200]}
-
-Respond with ONLY the title, no quotes or extra text. Keep it under 50 characters."""
-
-                            logger.info(
-                                f"[{user_id}:{turn_chat_id}] Requesting LLM chat name summary..."
-                            )
-                            summary_response = (
-                                await turn_bot.provider.generate_content(
-                                    summarization_prompt
-                                )
-                            )
-                            auto_name = summary_response.strip()[
-                                :50
-                            ]  # Limit to 50 chars
-                            logger.info(
-                                f"[{user_id}:{turn_chat_id}] LLM-generated chat name: '{auto_name}'"
-                            )
-                        except Exception as e:
-                            # Fallback to first 50 chars if LLM fails
-                            logger.warning(
-                                f"[{user_id}:{turn_chat_id}] LLM summarization failed: {e}, using fallback"
-                            )
-                            auto_name = user_message[:50].strip()
-                            if len(user_message) > 50:
-                                auto_name += "..."
-
-                        # Update chat name in background
-                        if auto_name:
-                            try:
-                                from database.database import get_database_manager
-                                from database.repository import KnowledgeRepository
-
-                                db_manager = get_database_manager()
-                                if not db_manager.engine:
-                                    await db_manager.connect()
-                                repository = KnowledgeRepository(db_manager)
-
-                                # Check if chat exists first
-                                chat_node = await repository.get_chat(turn_chat_id)
-                                if chat_node:
-                                    await repository.update_chat_name(
-                                        turn_chat_id, auto_name
-                                    )
-                                    await emit_resource_event(
-                                        "chat",
-                                        "updated",
-                                        id=turn_chat_id,
-                                        user_id=user_id,
-                                    )
-                                    logger.info(
-                                        f"[{user_id}:{turn_chat_id}] Updated chat name to: '{auto_name}'"
-                                    )
-                                else:
-                                    logger.warning(
-                                        f"[{user_id}:{turn_chat_id}] Chat not found, skipping auto-name"
-                                    )
-                            except Exception as e:
-                                logger.warning(
-                                    f"[{user_id}:{turn_chat_id}] Failed to update chat name: {e}"
-                                )
-
-                try:
-                    response = await turn_bot.send_message(
-                        user_message, file_id=file_id
-                    )
-                finally:
-                    # The user message is stored (and the reply too on success): the
-                    # chat moved in the list, even when the turn itself failed.
-                    await emit_resource_event("chat_list", "updated", user_id=user_id)
-                if not (response or "").strip():
-                    logger.warning(
-                        f"[{user_id}:{turn_chat_id}] Model returned empty text; "
-                        "sending fallback notice to client"
-                    )
-                    response = (
-                        "I didn't produce a text reply for that turn. "
-                        "This can happen with large tool sets — try asking again, "
-                        "or ask for a specific tool category."
-                    )
-                logger.info(
-                    f"[{user_id}:{turn_chat_id}] Sending response: {response[:50]}..."
-                )
-                await _deliver(
-                    WSMessage(
-                        type=MessageType.message,
-                        data=ChatMessagePayload(text=response),
-                        user_id=user_id,
-                        chat_id=turn_chat_id,
-                    ).to_text(),
-                    turn_chat_id,
-                )
-            except Exception as e:
-                error_msg = str(e)
-                logger.error(
-                    f"[{user_id}:{turn_chat_id}] Error processing message: {e}"
-                )
-                await _deliver(
-                    WSMessage(
-                        type=MessageType.error,
-                        data=ErrorPayload(
-                            message=f"Error processing message: {error_msg}"
-                        ),
-                        user_id=user_id,
-                        chat_id=turn_chat_id,
-                    ).to_text(),
-                    turn_chat_id,
-                )
+            # A new message supersedes a running turn (also one started over MCP).
+            await _connection_manager.turn_runner.run_turn(
+                user_id,
+                turn_chat_id,
+                user_message,
+                file_id,
+                deliver=_deliver,
+                supersede=True,
+            )
 
         # Main message loop
         while True:

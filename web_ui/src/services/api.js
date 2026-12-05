@@ -334,6 +334,41 @@ export const reloadUserMcp = async (userId) =>
   });
 
 
+/**
+ * Pending OAuth authorization (the consent screen).
+ * @returns {Promise<{id, client_name, client_id, redirect_host, scopes: Array, expires_at}>} (404 when unknown or expired)
+ */
+export const fetchOAuthPending = async (requestId) =>
+  apiRequest(`/api/oauth/pending/${encodeURIComponent(requestId)}`, {
+    fallback: 'Failed to load the authorization request',
+  });
+
+/** Approve with the ticked scope names. Resolves with `{ redirect_url }`. */
+export const approveOAuthPending = async (requestId, scopes) =>
+  apiRequest(`/api/oauth/pending/${encodeURIComponent(requestId)}/approve`, {
+    method: 'POST',
+    body: { scopes },
+    fallback: 'Could not approve the request',
+  });
+
+/** Deny. Resolves with `{ redirect_url }`. */
+export const denyOAuthPending = async (requestId) =>
+  apiRequest(`/api/oauth/pending/${encodeURIComponent(requestId)}/deny`, {
+    method: 'POST',
+    fallback: 'Could not deny the request',
+  });
+
+/** Connected apps: `{ apps: [{ client_id, client_name, scopes, created_at, last_used_at }] }`. */
+export const fetchOAuthApps = async () =>
+  apiRequest('/api/oauth/apps', { fallback: 'Failed to load connected apps' });
+
+/** Disconnect an app: revokes its access. */
+export const deleteOAuthApp = async (clientId) =>
+  apiRequest(`/api/oauth/apps/${encodeURIComponent(clientId)}`, {
+    method: 'DELETE',
+    fallback: 'Failed to disconnect the app',
+  });
+
 /** The signed-in account (same payload AuthProvider keeps as `user`). */
 export const fetchMe = async () => apiRequest('/api/auth/me', { fallback: 'Failed to load account' });
 

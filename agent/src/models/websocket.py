@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Optional, Union
+from typing import Any, Dict, Optional, Union
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -100,6 +100,15 @@ class ResourceEventPayload(BaseModel):
     scope: str = Field("user", description="'user' (owner's tabs) or 'admin' (admins' tabs)")
 
 
+class UserMessagePayload(BaseModel):
+    """A user message that did not come from this tab (e.g. sent by a connected MCP client)."""
+
+    text: str = Field(description="The message text")
+    source: Optional[Dict[str, Any]] = Field(
+        None, description='Who sent it, e.g. {"kind": "mcp", "client": "Claude Code"}'
+    )
+
+
 Payload = Union[
     PersonalityPayload,
     ChatMessagePayload,
@@ -116,6 +125,7 @@ Payload = Union[
     ChatReadyPayload,
     TokenUsagePayload,
     ResourceEventPayload,
+    UserMessagePayload,
 ]
 
 
@@ -208,6 +218,8 @@ class WSMessage(BaseModel):
                 payload = TokenUsagePayload(input_tokens=0, output_tokens=0, total_tokens=0)
         elif mt == MessageType.resource_event:
             payload = ResourceEventPayload.model_validate(data if isinstance(data, dict) else {})
+        elif mt == MessageType.user_message:
+            payload = UserMessagePayload.model_validate(data if isinstance(data, dict) else {"text": str(data)})
         else:
             # Fallback shouldn't happen due to Enum, but keep for safety
             payload = StatusPayload(message=str(data))
@@ -294,6 +306,8 @@ class WSMessage(BaseModel):
                 "id": self.data.id,
                 "scope": self.data.scope,
             }
+        elif isinstance(self.data, UserMessagePayload):
+            data = {"text": self.data.text, "source": self.data.source}
         else:
             # As last resort
             data = (

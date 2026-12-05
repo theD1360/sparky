@@ -27,7 +27,16 @@ from pydantic import field_validator, model_validator
 logger = logging.getLogger(__name__)
 
 RESOURCES = frozenset(
-    {"chat", "chat_list", "mcp_server", "user", "env", "tool_cache", "knowledge"}
+    {
+        "chat",
+        "chat_list",
+        "mcp_server",
+        "user",
+        "env",
+        "tool_cache",
+        "knowledge",
+        "oauth_app",
+    }
 )
 ACTIONS = frozenset(
     {"created", "updated", "deleted", "archived", "unarchived", "reloaded"}

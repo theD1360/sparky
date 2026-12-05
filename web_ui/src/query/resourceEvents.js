@@ -9,7 +9,7 @@ import { qk } from './keys';
  * invalidates everything after each WebSocket reconnect (see App.js).
  */
 
-export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge'];
+export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app'];
 export const ACTIONS = ['created', 'updated', 'deleted', 'archived', 'unarchived', 'reloaded'];
 
 /** Pull the payload out of a frame (or a bare payload); null when it is not a usable event. */
@@ -51,6 +51,9 @@ export function invalidationsFor(event, { userId } = {}) {
     case 'tool_cache':
       keys.push(qk.admin.toolCache());
       if (userId) keys.push(qk.userMcpServers(userId));
+      break;
+    case 'oauth_app':
+      if (userId) keys.push(qk.oauthApps(userId));
       break;
     case 'knowledge':
       // Reserved: no knowledge queries exist yet. Add their keys here when they do.

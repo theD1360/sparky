@@ -54,6 +54,14 @@ services:
       - SPARKY_SUMMARY_TOKEN_THRESHOLD=${SPARKY_SUMMARY_TOKEN_THRESHOLD:-0.85}
       # Comma-separated UI origins allowed to call the API (empty = localhost:3000 defaults)
       - API_CORS_ORIGINS=${API_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      # Remote MCP server + OAuth (agent/docs/core/mcp_server.md)
+      # Public base URL clients use to reach this server: the OAuth issuer and the
+      # resource is <this>/mcp. Must be https for anything but localhost.
+      - SPARKY_PUBLIC_URL=${SPARKY_PUBLIC_URL:-http://localhost:${SERVER_EXTERNAL_PORT:-8000}}
+      # Origin of the web UI (the OAuth consent page lives at <this>/oauth/consent)
+      - SPARKY_UI_URL=${SPARKY_UI_URL:-http://localhost:3000}
+      - SPARKY_MCP_ENABLED=${SPARKY_MCP_ENABLED:-true}
+      - SPARKY_MCP_ADMIN_TOOLS=${SPARKY_MCP_ADMIN_TOOLS:-false}
       - SPARKY_REFLECT_EVERY=${SPARKY_REFLECT_EVERY:-10}
       - SPARKY_TOKEN_BUDGET_PERCENT=${SPARKY_TOKEN_BUDGET_PERCENT:-0.8}
       - LOG_DIR=/app/agent/logs

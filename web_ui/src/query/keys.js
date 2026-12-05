@@ -19,6 +19,10 @@ export const qk = {
   models: () => ['models'],
   me: () => ['me'],
   userMcpServers: (userId) => ['mcp-servers', userId],
+  /** Apps (OAuth clients such as Claude) the user has connected to Sparky's MCP server. */
+  oauthApps: (userId) => ['oauth-apps', userId],
+  /** One pending OAuth authorization request shown on the consent screen. */
+  oauthPending: (userId, requestId) => ['oauth-pending', userId, requestId],
   admin: {
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],

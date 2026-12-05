@@ -43,6 +43,11 @@ describe('invalidationsFor', () => {
     ]);
   });
 
+  test.each(ACTIONS)('oauth_app/%s refetches the connected apps', (action) => {
+    expect(invalidationsFor(frame('oauth_app', action), ctx)).toEqual([qk.oauthApps('u1')]);
+    expect(invalidationsFor(frame('oauth_app', action), {})).toEqual([]);
+  });
+
   test.each(ACTIONS)('knowledge/%s invalidates nothing yet', (action) => {
     expect(invalidationsFor(frame('knowledge', action), ctx)).toEqual([]);
   });

@@ -13,7 +13,8 @@ import {
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import { useAuth } from './AuthProvider';
-import { useNavigate, Link as RouterLink } from 'react-router-dom';
+import { useNavigate, useLocation, Link as RouterLink } from 'react-router-dom';
+import { returnPathFrom } from '../../utils/returnTo';
 import { SparkMark } from '../common';
 
 const Login = () => {
@@ -24,6 +25,7 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -35,7 +37,8 @@ const Login = () => {
     setLoading(false);
 
     if (result.success) {
-      navigate('/');
+      // Back to the page the visitor came for (query string included), the home page otherwise.
+      navigate(returnPathFrom(location.state), { replace: true });
     } else {
       setError(result.error || 'Login failed');
     }
@@ -127,7 +130,7 @@ const Login = () => {
         <Box sx={{ mt: 3, display: 'flex', flexDirection: 'column', gap: 1 }}>
           <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>
             New to Sparky?{' '}
-            <Link component={RouterLink} to="/register">
+            <Link component={RouterLink} to="/register" state={location.state}>
               Create an account
             </Link>
           </Typography>

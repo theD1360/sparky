@@ -66,6 +66,7 @@ function MessageList({ messages, isTyping, scrollRef, loading = false }) {
               role={item.message.role}
               text={item.message.text}
               attachments={item.message.attachments}
+              source={item.message.source}
             />
           )
         )}

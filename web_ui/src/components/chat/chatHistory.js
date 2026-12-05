@@ -64,7 +64,8 @@ export function buildMessagesFromHistory(messages) {
       tempMessages.push({
         role,
         text: msg.text,
-        attachments: msg.attachments || null
+        attachments: msg.attachments || null,
+        ...(msg.source ? { source: msg.source } : {}),
       });
     }
   });
@@ -135,4 +136,14 @@ export function buildMessagesFromHistory(messages) {
     }
   });
   return pairedMessages;
+}
+
+/**
+ * The transcript entry for a `user_message` frame (a message sent into the open chat from outside this
+ * tab), or null when the frame is not for the open chat or carries no text.
+ */
+export function userMessageFromFrame(frame, activeChatId) {
+  const payload = (frame && frame.data) || {};
+  if (!frame || !frame.chat_id || frame.chat_id !== activeChatId || typeof payload.text !== 'string') return null;
+  return { role: 'user', text: payload.text, ...(payload.source ? { source: payload.source } : {}) };
 }

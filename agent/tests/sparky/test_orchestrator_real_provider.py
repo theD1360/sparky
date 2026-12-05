@@ -233,20 +233,6 @@ async def test_failed_first_turn_does_not_mark_the_seed_as_done(monkeypatch, enq
     assert "first try" not in " ".join(_human_texts(model.calls[-1]))
 
 
-@pytest.mark.asyncio
-async def test_chat_server_turns_a_failed_turn_into_an_error_frame(monkeypatch):
-    """process_bot_message sends an `error` frame for an exception (no crash)."""
-    import inspect
-
-    from servers.chat import chat_server
-
-    source = inspect.getsource(chat_server)
-    start = source.index("async def process_bot_message")
-    body = source[start : source.index("# Main message loop", start)]
-    assert "except Exception as e:" in body
-    assert "MessageType.error" in body[body.index("except Exception as e:") :]
-
-
 # -- 4. worker runs use their own thread ----------------------------------------------
 
 

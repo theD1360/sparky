@@ -182,13 +182,8 @@ async def _reload_all_toolchains(reason: str = "mcp-config-change") -> int:
     return reloaded
 
 
-@router.get("/mcp/servers")
-@require_admin
-async def list_mcp_servers(
-    current_user: User = Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-) -> Dict[str, Any]:
-    """List MCP servers from mcp.json (Claude Desktop format)."""
+async def list_mcp_servers_impl() -> Dict[str, Any]:
+    """MCP servers from mcp.json (REST route and MCP tool)."""
     from badmcp.config import MCPConfig
 
     config = MCPConfig()
@@ -201,17 +196,21 @@ async def list_mcp_servers(
     }
 
 
-@router.post("/mcp/servers", status_code=201)
+@router.get("/mcp/servers")
 @require_admin
-async def create_mcp_server(
-    body: MCPServerDefinition,
+async def list_mcp_servers(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Add a new MCP server to mcp.json and reload active toolchains."""
+    """List MCP servers from mcp.json (Claude Desktop format)."""
+    return await list_mcp_servers_impl()
+
+
+async def create_mcp_server_impl(definition_in: Dict[str, Any]) -> Dict[str, Any]:
+    """Add a system MCP server to mcp.json (``definition_in`` includes ``name``)."""
     from badmcp.config import MCPConfig
 
-    name = (body.name or "").strip()
+    name = (definition_in.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="Server name is required")
 
@@ -222,7 +221,7 @@ async def create_mcp_server(
     if name in existing:
         raise HTTPException(status_code=409, detail=f"Server '{name}' already exists")
 
-    definition = body.model_dump(exclude_none=True, exclude={"name"})
+    definition = {k: v for k, v in definition_in.items() if k != "name" and v is not None}
     if not definition.get("command") and not definition.get("url"):
         raise HTTPException(
             status_code=400, detail="Server requires either command (stdio) or url"
@@ -237,15 +236,21 @@ async def create_mcp_server(
     }
 
 
-@router.put("/mcp/servers/{server_name}")
+@router.post("/mcp/servers", status_code=201)
 @require_admin
-async def update_mcp_server(
-    server_name: str,
+async def create_mcp_server(
     body: MCPServerDefinition,
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Update an existing MCP server definition."""
+    """Add a new MCP server to mcp.json and reload active toolchains."""
+    return await create_mcp_server_impl(body.model_dump(exclude_none=True))
+
+
+async def update_mcp_server_impl(
+    server_name: str, definition: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Replace a system MCP server's definition."""
     from badmcp.config import MCPConfig
 
     config = MCPConfig()
@@ -255,7 +260,6 @@ async def update_mcp_server(
     if server_name not in existing:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
-    definition = body.model_dump(exclude_none=True, exclude={"name"})
     saved = config.upsert_server(server_name, definition)
     reloaded = await _reload_and_announce("mcp-update", "updated", server_name)
     return {
@@ -264,6 +268,37 @@ async def update_mcp_server(
             "name": server_name,
             **{k: v for k, v in saved.items() if k != "name"},
         },
+        "reloaded_connections": reloaded,
+    }
+
+
+@router.put("/mcp/servers/{server_name}")
+@require_admin
+async def update_mcp_server(
+    server_name: str,
+    body: MCPServerDefinition,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Update an existing MCP server definition."""
+    return await update_mcp_server_impl(
+        server_name, body.model_dump(exclude_none=True, exclude={"name"})
+    )
+
+
+async def set_mcp_server_disabled_impl(server_name: str, disabled: bool) -> Dict[str, Any]:
+    """Enable or disable a system MCP server."""
+    from badmcp.config import MCPConfig
+
+    config = MCPConfig()
+    try:
+        saved = config.set_server_disabled(server_name, disabled)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
+    reloaded = await _reload_and_announce("mcp-disable", "updated", server_name)
+    return {
+        "success": True,
+        "server": saved,
         "reloaded_connections": reloaded,
     }
 
@@ -277,29 +312,11 @@ async def set_mcp_server_disabled(
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Enable or disable an MCP server."""
-    from badmcp.config import MCPConfig
-
-    config = MCPConfig()
-    try:
-        saved = config.set_server_disabled(server_name, body.disabled)
-    except KeyError:
-        raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
-    reloaded = await _reload_and_announce("mcp-disable", "updated", server_name)
-    return {
-        "success": True,
-        "server": saved,
-        "reloaded_connections": reloaded,
-    }
+    return await set_mcp_server_disabled_impl(server_name, body.disabled)
 
 
-@router.delete("/mcp/servers/{server_name}")
-@require_admin
-async def delete_mcp_server(
-    server_name: str,
-    current_user: User = Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-) -> Dict[str, Any]:
-    """Remove an MCP server from mcp.json."""
+async def delete_mcp_server_impl(server_name: str) -> Dict[str, Any]:
+    """Remove a system MCP server from mcp.json."""
     from badmcp.config import MCPConfig
 
     config = MCPConfig()
@@ -314,13 +331,19 @@ async def delete_mcp_server(
     }
 
 
-@router.post("/mcp/reload")
+@router.delete("/mcp/servers/{server_name}")
 @require_admin
-async def reload_mcp_toolchains(
+async def delete_mcp_server(
+    server_name: str,
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Reload all active toolchains from the current mcp.json."""
+    """Remove an MCP server from mcp.json."""
+    return await delete_mcp_server_impl(server_name)
+
+
+async def reload_mcp_toolchains_impl() -> Dict[str, Any]:
+    """Reload every active toolchain from mcp.json."""
     reloaded = await _reload_all_toolchains("mcp-reload")
     await _emit_admin_mcp_event("reloaded", None)
     return {
@@ -328,6 +351,16 @@ async def reload_mcp_toolchains(
         "message": f"Reloaded {reloaded} active toolchain(s)",
         "reloaded_connections": reloaded,
     }
+
+
+@router.post("/mcp/reload")
+@require_admin
+async def reload_mcp_toolchains(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Reload all active toolchains from the current mcp.json."""
+    return await reload_mcp_toolchains_impl()
 
 
 @router.get("/tool_cache_status", response_model=CacheStatusResponse)
@@ -398,6 +431,34 @@ async def reload_server(
         raise HTTPException(status_code=500, detail=f"Error reloading server: {str(e)}")
 
 
+def is_sensitive_env_key(key: str) -> bool:
+    return any(sensitive in key.upper() for sensitive in SENSITIVE_KEYS)
+
+
+def list_env_vars_impl() -> List[EnvVarInfo]:
+    """The documented environment variables; sensitive values masked."""
+    logger.info("Fetching environment variables...")
+    env_vars = []
+
+    for key, description in ENV_VAR_DESCRIPTIONS.items():
+        value = os.getenv(key, "")
+
+        if is_sensitive_env_key(key):
+            if value:
+                value = "***" + value[-4:] if len(value) > 4 else "****"
+
+        env_vars.append(
+            EnvVarInfo(
+                key=key,
+                value=value if value else "(not set)",
+                description=description,
+            )
+        )
+
+    logger.info(f"Fetched {len(env_vars)} environment variables")
+    return env_vars
+
+
 @router.get("/env", response_model=List[EnvVarInfo])
 @require_admin
 async def list_env_vars(
@@ -406,31 +467,32 @@ async def list_env_vars(
 ):
     """List environment variables (filtered for relevant ones)."""
     try:
-        logger.info("Fetching environment variables...")
-        env_vars = []
-
-        for key, description in ENV_VAR_DESCRIPTIONS.items():
-            value = os.getenv(key, "")
-
-            if any(sensitive in key.upper() for sensitive in SENSITIVE_KEYS):
-                if value:
-                    value = "***" + value[-4:] if len(value) > 4 else "****"
-
-            env_vars.append(
-                EnvVarInfo(
-                    key=key,
-                    value=value if value else "(not set)",
-                    description=description,
-                )
-            )
-
-        logger.info(f"Fetched {len(env_vars)} environment variables")
-        return env_vars
+        return list_env_vars_impl()
     except Exception as e:
         logger.error(f"Error fetching env vars: {e}", exc_info=True)
         raise HTTPException(
             status_code=500, detail=f"Error fetching env vars: {str(e)}"
         )
+
+
+async def update_env_var_impl(key: str, value: str) -> Dict[str, Any]:
+    """Set an environment variable for this process (runtime only; sensitive keys refused)."""
+    if is_sensitive_env_key(key):
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot update sensitive environment variables through API",
+        )
+
+    os.environ[key] = value
+    # Only the key name is announced, never the value.
+    await emit_resource_event("env", "updated", id=key, scope="admin")
+
+    return {
+        "success": True,
+        "message": f"Environment variable '{key}' updated to '{value}' (runtime only)",
+        "key": key,
+        "value": value,
+    }
 
 
 @router.put("/env/{key}")
@@ -443,22 +505,7 @@ async def update_env_var(
 ):
     """Update an environment variable (runtime only, not persistent)."""
     try:
-        if any(sensitive in key.upper() for sensitive in SENSITIVE_KEYS):
-            raise HTTPException(
-                status_code=403,
-                detail="Cannot update sensitive environment variables through API",
-            )
-
-        os.environ[key] = update.value
-        # Only the key name is announced, never the value.
-        await emit_resource_event("env", "updated", id=key, scope="admin")
-
-        return {
-            "success": True,
-            "message": f"Environment variable '{key}' updated to '{update.value}' (runtime only)",
-            "key": key,
-            "value": update.value,
-        }
+        return await update_env_var_impl(key, update.value)
     except HTTPException:
         raise
     except Exception as e:

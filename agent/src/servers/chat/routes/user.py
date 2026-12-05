@@ -10,6 +10,7 @@ from events.resource_events import emit_resource_event
 from fastapi import APIRouter, Depends, HTTPException, status
 from middleware.auth_middleware import get_current_user
 from pydantic import BaseModel, Field
+from services.chat_history import list_user_chats
 from services.chat_service import ChatService
 from services.model_catalog import is_allowed_model, resolve_chat_model
 from services.user_mcp import (
@@ -107,7 +108,8 @@ async def get_user_chats(
 
     try:
         repository = await _ensure_db()
-        chats = await repository.get_user_chats(
+        chats = await list_user_chats(
+            repository,
             user_id=user_id,
             limit=limit,
             offset=offset,
@@ -141,6 +143,42 @@ async def get_user_chats(
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
 
 
+async def set_chat_model_impl(user_id: str, chat_id: str, model: str) -> Dict[str, Any]:
+    """Set a chat's LLM model and live-swap the active session (REST and MCP tool)."""
+    model_name = model.strip()
+    if not is_allowed_model(model_name):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Model '{model_name}' is not allowed",
+        )
+    repository = await _ensure_db()
+    chat_service = ChatService(repository)
+    chat = await chat_service.get_chat(chat_id)
+    if not chat:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+
+    props = chat.properties or {}
+    if props.get("user_id") and props.get("user_id") != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chat does not belong to this user",
+        )
+
+    updated = await chat_service.set_chat_model(chat_id, model_name)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+
+    cm = await _get_connection_manager()
+    await cm.set_chat_model(user_id, chat_id, model_name)
+    await emit_resource_event("chat", "updated", id=chat_id, user_id=user_id)
+
+    return {
+        "chat_id": chat_id,
+        "model": model_name,
+        "effective_model": resolve_chat_model(model_name),
+    }
+
+
 @router.put("/{user_id}/chats/{chat_id}/model")
 async def update_chat_model(
     user_id: str,
@@ -155,44 +193,32 @@ async def update_chat_model(
             detail="You can only update your own chats",
         )
 
-    model_name = request.model.strip()
-    if not is_allowed_model(model_name):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Model '{model_name}' is not allowed",
-        )
-
     try:
-        repository = await _ensure_db()
-        chat_service = ChatService(repository)
-        chat = await chat_service.get_chat(chat_id)
-        if not chat:
-            raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
-
-        props = chat.properties or {}
-        if props.get("user_id") and props.get("user_id") != user_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Chat does not belong to this user",
-            )
-
-        updated = await chat_service.set_chat_model(chat_id, model_name)
-        if not updated:
-            raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
-
-        cm = await _get_connection_manager()
-        await cm.set_chat_model(user_id, chat_id, model_name)
-        await emit_resource_event("chat", "updated", id=chat_id, user_id=user_id)
-
-        return {
-            "chat_id": chat_id,
-            "model": model_name,
-            "effective_model": resolve_chat_model(model_name),
-        }
+        return await set_chat_model_impl(user_id, chat_id, request.model)
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+
+
+async def rename_chat_impl(user_id: str, chat_id: str, chat_name: str) -> Dict[str, Any]:
+    """Rename a chat of ``user_id`` (REST and MCP tool)."""
+    repository = await _ensure_db()
+    chat_service = ChatService(repository)
+    await _require_chat_owner(chat_service, chat_id, user_id)
+    updated_chat = await chat_service.rename_chat(chat_id, chat_name)
+
+    if not updated_chat:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+
+    await emit_resource_event("chat", "updated", id=chat_id, user_id=user_id)
+    return {
+        "chat_id": chat_id,
+        "chat_name": chat_name,
+        "updated_at": (
+            updated_chat.updated_at.isoformat() if updated_chat.updated_at else None
+        ),
+    }
 
 
 @router.put("/{user_id}/chats/{chat_id}")
@@ -210,22 +236,7 @@ async def update_chat_name(
         )
 
     try:
-        repository = await _ensure_db()
-        chat_service = ChatService(repository)
-        await _require_chat_owner(chat_service, chat_id, user_id)
-        updated_chat = await chat_service.rename_chat(chat_id, request.chat_name)
-
-        if not updated_chat:
-            raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
-
-        await emit_resource_event("chat", "updated", id=chat_id, user_id=user_id)
-        return {
-            "chat_id": chat_id,
-            "chat_name": request.chat_name,
-            "updated_at": (
-                updated_chat.updated_at.isoformat() if updated_chat.updated_at else None
-            ),
-        }
+        return await rename_chat_impl(user_id, chat_id, request.chat_name)
 
     except HTTPException:
         raise
@@ -285,6 +296,24 @@ async def _evict_deleted_chat(user_id: str, chat_id: str) -> None:
         logger.warning("Post-delete eviction failed for chat %s", chat_id, exc_info=True)
 
 
+async def delete_chat_impl(user_id: str, chat_id: str) -> Dict[str, Any]:
+    """Permanently delete a chat of ``user_id`` (REST and MCP tool)."""
+    repository = await _ensure_db()
+    chat_service = ChatService(repository)
+    await _require_chat_owner(chat_service, chat_id, user_id)
+    # None means "no such chat"; a database error propagates and becomes a 500.
+    deleted_files = await chat_service.delete_chat(chat_id)
+
+    if deleted_files is None:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+
+    _remove_uploaded_files(deleted_files)
+    await _purge_deleted_chat(chat_id)
+    await _evict_deleted_chat(user_id, chat_id)
+    await emit_resource_event("chat", "deleted", id=chat_id, user_id=user_id)
+    return {"message": "Chat deleted successfully", "chat_id": chat_id}
+
+
 @router.delete("/{user_id}/chats/{chat_id}")
 async def delete_chat(
     user_id: str, chat_id: str, current_user=Depends(get_current_user)
@@ -297,25 +326,34 @@ async def delete_chat(
         )
 
     try:
-        repository = await _ensure_db()
-        chat_service = ChatService(repository)
-        await _require_chat_owner(chat_service, chat_id, user_id)
-        # None means "no such chat"; a database error propagates and becomes a 500.
-        deleted_files = await chat_service.delete_chat(chat_id)
-
-        if deleted_files is None:
-            raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
-
-        _remove_uploaded_files(deleted_files)
-        await _purge_deleted_chat(chat_id)
-        await _evict_deleted_chat(user_id, chat_id)
-        await emit_resource_event("chat", "deleted", id=chat_id, user_id=user_id)
-        return {"message": "Chat deleted successfully", "chat_id": chat_id}
+        return await delete_chat_impl(user_id, chat_id)
 
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+
+
+async def archive_chat_impl(user_id: str, chat_id: str) -> Dict[str, Any]:
+    """Archive a chat of ``user_id`` (REST and MCP tool)."""
+    repository = await _ensure_db()
+    chat_service = ChatService(repository)
+    await _require_chat_owner(chat_service, chat_id, user_id)
+    archived_chat = await chat_service.archive_chat(chat_id)
+
+    if not archived_chat:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+
+    await emit_resource_event("chat", "archived", id=chat_id, user_id=user_id)
+    return {
+        "message": "Chat archived successfully",
+        "chat_id": chat_id,
+        "archived_at": (
+            archived_chat.properties.get("archived_at")
+            if archived_chat.properties
+            else None
+        ),
+    }
 
 
 @router.post("/{user_id}/chats/{chat_id}/archive")
@@ -330,29 +368,34 @@ async def archive_chat(
         )
 
     try:
-        repository = await _ensure_db()
-        chat_service = ChatService(repository)
-        await _require_chat_owner(chat_service, chat_id, user_id)
-        archived_chat = await chat_service.archive_chat(chat_id)
-
-        if not archived_chat:
-            raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
-
-        await emit_resource_event("chat", "archived", id=chat_id, user_id=user_id)
-        return {
-            "message": "Chat archived successfully",
-            "chat_id": chat_id,
-            "archived_at": (
-                archived_chat.properties.get("archived_at")
-                if archived_chat.properties
-                else None
-            ),
-        }
+        return await archive_chat_impl(user_id, chat_id)
 
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+
+
+async def unarchive_chat_impl(user_id: str, chat_id: str) -> Dict[str, Any]:
+    """Unarchive a chat of ``user_id`` (REST and MCP tool)."""
+    repository = await _ensure_db()
+    chat_service = ChatService(repository)
+    await _require_chat_owner(chat_service, chat_id, user_id)
+    unarchived_chat = await chat_service.unarchive_chat(chat_id)
+
+    if not unarchived_chat:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+
+    await emit_resource_event("chat", "unarchived", id=chat_id, user_id=user_id)
+    return {
+        "message": "Chat unarchived successfully",
+        "chat_id": chat_id,
+        "updated_at": (
+            unarchived_chat.updated_at.isoformat()
+            if unarchived_chat.updated_at
+            else None
+        ),
+    }
 
 
 @router.post("/{user_id}/chats/{chat_id}/unarchive")
@@ -367,24 +410,7 @@ async def unarchive_chat(
         )
 
     try:
-        repository = await _ensure_db()
-        chat_service = ChatService(repository)
-        await _require_chat_owner(chat_service, chat_id, user_id)
-        unarchived_chat = await chat_service.unarchive_chat(chat_id)
-
-        if not unarchived_chat:
-            raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
-
-        await emit_resource_event("chat", "unarchived", id=chat_id, user_id=user_id)
-        return {
-            "message": "Chat unarchived successfully",
-            "chat_id": chat_id,
-            "updated_at": (
-                unarchived_chat.updated_at.isoformat()
-                if unarchived_chat.updated_at
-                else None
-            ),
-        }
+        return await unarchive_chat_impl(user_id, chat_id)
 
     except HTTPException:
         raise
@@ -397,21 +423,15 @@ async def unarchive_chat(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{user_id}/mcp/servers")
-async def list_user_mcp_servers(
-    user_id: str, current_user=Depends(get_current_user)
-) -> Dict[str, Any]:
-    """List system (read-only) and personal remote MCP servers."""
-    if current_user.id != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only view your own MCP servers",
-        )
-    repository = await _ensure_db()
-    user_service = UserService(repository)
+async def _load_extras(user_service: UserService, user_id: str) -> List[Dict[str, Any]]:
     extras = await user_service.get_user_preference(user_id, "mcp.extra", [])
-    if not isinstance(extras, list):
-        extras = []
+    return extras if isinstance(extras, list) else []
+
+
+async def list_user_mcp_servers_impl(user_id: str) -> Dict[str, Any]:
+    """System (read-only) and personal remote MCP servers, secrets masked."""
+    repository = await _ensure_db()
+    extras = await _load_extras(UserService(repository), user_id)
     return {
         "success": True,
         "system": list_system_servers_readonly(),
@@ -419,19 +439,11 @@ async def list_user_mcp_servers(
     }
 
 
-@router.post("/{user_id}/mcp/servers", status_code=201)
-async def create_user_mcp_server(
-    user_id: str,
-    body: UserMCPServerDefinition,
-    current_user=Depends(get_current_user),
+async def create_user_mcp_server_impl(
+    user_id: str, definition_in: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Add a personal remote MCP server."""
-    if current_user.id != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only manage your own MCP servers",
-        )
-    name = (body.name or "").strip()
+    """Add a personal remote MCP server (``definition_in`` includes ``name``)."""
+    name = (definition_in.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="Server name is required")
     if name in system_server_names():
@@ -442,16 +454,13 @@ async def create_user_mcp_server(
 
     repository = await _ensure_db()
     user_service = UserService(repository)
-    extras = await user_service.get_user_preference(user_id, "mcp.extra", [])
-    if not isinstance(extras, list):
-        extras = []
-    servers = extras_list_to_map(extras)
+    servers = extras_list_to_map(await _load_extras(user_service, user_id))
     if name in servers:
         raise HTTPException(status_code=409, detail=f"Server '{name}' already exists")
 
     try:
         definition = normalize_remote_definition(
-            body.model_dump(exclude_none=True, exclude={"name"})
+            {k: v for k, v in definition_in.items() if k != "name" and v is not None}
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -473,19 +482,10 @@ async def create_user_mcp_server(
     }
 
 
-@router.put("/{user_id}/mcp/servers/{server_name}")
-async def update_user_mcp_server(
-    user_id: str,
-    server_name: str,
-    body: UserMCPServerDefinition,
-    current_user=Depends(get_current_user),
+async def update_user_mcp_server_impl(
+    user_id: str, server_name: str, definition_in: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Update a personal remote MCP server."""
-    if current_user.id != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only manage your own MCP servers",
-        )
     if server_name in system_server_names():
         raise HTTPException(
             status_code=403,
@@ -494,16 +494,13 @@ async def update_user_mcp_server(
 
     repository = await _ensure_db()
     user_service = UserService(repository)
-    extras = await user_service.get_user_preference(user_id, "mcp.extra", [])
-    if not isinstance(extras, list):
-        extras = []
-    servers = extras_list_to_map(extras)
+    servers = extras_list_to_map(await _load_extras(user_service, user_id))
     if server_name not in servers:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
     try:
         definition = normalize_remote_definition(
-            body.model_dump(exclude_none=True, exclude={"name"}),
+            {k: v for k, v in definition_in.items() if k != "name" and v is not None},
             existing=servers[server_name],
         )
     except ValueError as e:
@@ -526,18 +523,8 @@ async def update_user_mcp_server(
     }
 
 
-@router.delete("/{user_id}/mcp/servers/{server_name}")
-async def delete_user_mcp_server(
-    user_id: str,
-    server_name: str,
-    current_user=Depends(get_current_user),
-) -> Dict[str, Any]:
+async def delete_user_mcp_server_impl(user_id: str, server_name: str) -> Dict[str, Any]:
     """Remove a personal remote MCP server."""
-    if current_user.id != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only manage your own MCP servers",
-        )
     if server_name in system_server_names():
         raise HTTPException(
             status_code=403,
@@ -546,10 +533,7 @@ async def delete_user_mcp_server(
 
     repository = await _ensure_db()
     user_service = UserService(repository)
-    extras = await user_service.get_user_preference(user_id, "mcp.extra", [])
-    if not isinstance(extras, list):
-        extras = []
-    servers = extras_list_to_map(extras)
+    servers = extras_list_to_map(await _load_extras(user_service, user_id))
     if server_name not in servers:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
@@ -570,6 +554,78 @@ async def delete_user_mcp_server(
     }
 
 
+async def reload_user_mcp_impl(user_id: str) -> Dict[str, Any]:
+    """Reload this user's toolchain only (system + personal extras)."""
+    cm = await _get_connection_manager()
+    tool_count, reload_error = await cm.reload_tools_for_user(user_id)
+    if reload_error:
+        raise HTTPException(status_code=500, detail=reload_error)
+    await emit_resource_event("mcp_server", "reloaded", user_id=user_id)
+    await emit_resource_event("tool_cache", "reloaded", user_id=user_id)
+    return {"success": True, "tools_loaded": tool_count}
+
+
+@router.get("/{user_id}/mcp/servers")
+async def list_user_mcp_servers(
+    user_id: str, current_user=Depends(get_current_user)
+) -> Dict[str, Any]:
+    """List system (read-only) and personal remote MCP servers."""
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only view your own MCP servers",
+        )
+    return await list_user_mcp_servers_impl(user_id)
+
+
+@router.post("/{user_id}/mcp/servers", status_code=201)
+async def create_user_mcp_server(
+    user_id: str,
+    body: UserMCPServerDefinition,
+    current_user=Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Add a personal remote MCP server."""
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only manage your own MCP servers",
+        )
+    return await create_user_mcp_server_impl(user_id, body.model_dump(exclude_none=True))
+
+
+@router.put("/{user_id}/mcp/servers/{server_name}")
+async def update_user_mcp_server(
+    user_id: str,
+    server_name: str,
+    body: UserMCPServerDefinition,
+    current_user=Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Update a personal remote MCP server."""
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only manage your own MCP servers",
+        )
+    return await update_user_mcp_server_impl(
+        user_id, server_name, body.model_dump(exclude_none=True)
+    )
+
+
+@router.delete("/{user_id}/mcp/servers/{server_name}")
+async def delete_user_mcp_server(
+    user_id: str,
+    server_name: str,
+    current_user=Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Remove a personal remote MCP server."""
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only manage your own MCP servers",
+        )
+    return await delete_user_mcp_server_impl(user_id, server_name)
+
+
 @router.post("/{user_id}/mcp/reload")
 async def reload_user_mcp(
     user_id: str, current_user=Depends(get_current_user)
@@ -580,10 +636,4 @@ async def reload_user_mcp(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only reload your own tools",
         )
-    cm = await _get_connection_manager()
-    tool_count, reload_error = await cm.reload_tools_for_user(user_id)
-    if reload_error:
-        raise HTTPException(status_code=500, detail=reload_error)
-    await emit_resource_event("mcp_server", "reloaded", user_id=user_id)
-    await emit_resource_event("tool_cache", "reloaded", user_id=user_id)
-    return {"success": True, "tools_loaded": tool_count}
+    return await reload_user_mcp_impl(user_id)

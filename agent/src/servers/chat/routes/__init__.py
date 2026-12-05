@@ -5,6 +5,7 @@ from .auth import router as auth_router
 from .chats import router as chats_router
 from .health import router as health_router
 from .models import router as models_router
+from .oauth_apps import router as oauth_apps_router
 from .prompts import router as prompts_router
 from .resources import router as resources_router
 from .user import router as user_router
@@ -20,5 +21,6 @@ __all__ = [
     "auth_router",
     "user_management_router",
     "models_router",
+    "oauth_apps_router",
 ]
 

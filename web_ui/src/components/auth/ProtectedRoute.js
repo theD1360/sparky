@@ -1,10 +1,12 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
+import { pathOf } from '../../utils/returnTo';
 import { useAuth } from './AuthProvider';
 import { CircularProgress, Box } from '@mui/material';
 
 const ProtectedRoute = ({ children, requireAdmin = false }) => {
   const { isAuthenticated, loading, user } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -22,7 +24,7 @@ const ProtectedRoute = ({ children, requireAdmin = false }) => {
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: pathOf(location) }} />;
   }
 
   if (requireAdmin && (!user || !user.roles || !user.roles.includes('admin'))) {
