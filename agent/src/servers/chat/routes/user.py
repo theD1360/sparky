@@ -267,7 +267,9 @@ async def set_chat_read_impl(user_id: str, chat_id: str, unread: bool) -> Dict[s
     """Mark a chat read (or unread again). Owner only (anyone else gets a 404)."""
     repository = await _ensure_db()
     chat_service = ChatService(repository)
-    await _require_chat_owner(chat_service, chat_id, user_id)
+    # Strict: a chat with no recorded owner is not anyone's to change.
+    if not await chat_service.user_owns_chat(chat_id, user_id, strict=True):
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
     updated = await chat_service.mark_chat_read(chat_id, unread=unread)
     if not updated:
         raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")

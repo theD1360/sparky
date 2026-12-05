@@ -31,11 +31,11 @@ const renderSidebar = (props = {}) =>
 
 test('an unread chat shows a dot, an accessible label and a bold title; a read one does not', () => {
   renderSidebar();
-  const loud = screen.getByRole('button', { name: /loud/ });
+  const loud = screen.getByRole('button', { name: /^loud/ });
   expect(loud).toHaveTextContent('Unread messages');
   expect(screen.getAllByTestId('unread-dot')).toHaveLength(1);
   expect(screen.getByText('loud')).toHaveStyle('font-weight: 600');
-  expect(screen.getByRole('button', { name: 'quiet' })).not.toHaveTextContent('Unread messages');
+  expect(screen.getByRole('button', { name: /^quiet/ })).not.toHaveTextContent('Unread messages');
   expect(screen.queryByTestId('unread-badge')).toBeNull();
 });
 

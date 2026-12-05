@@ -267,3 +267,47 @@ def test_stale_approval_under_an_old_name_is_rejected_not_approved():
     assert out[0]["type"] == "reject" and "no longer exists" in out[0]["message"]
     assert out[1] == {"type": "approve"} and out[2] == {"type": "approve"}
     assert out[3] == {"type": "reject"}
+
+
+# -- review additions: identity-based researcher selection and memory-safe names -----
+
+
+def _tagged(name, server, tool, builtin):
+    from langchain_core.tools import StructuredTool
+
+    from sparky.tool_names import ORIGIN_METADATA_KEY
+
+    return StructuredTool.from_function(
+        func=lambda: "x",
+        name=name,
+        description="d",
+        metadata={ORIGIN_METADATA_KEY: {"server": server, "tool": tool, "builtin": builtin}},
+    )
+
+
+def test_researcher_takes_only_builtin_fetch_and_web_search_by_identity():
+    from sparky.tool_names import is_researcher_tool
+
+    assert is_researcher_tool(_tagged("fetch", "fetch", "fetch", True))
+    assert is_researcher_tool(_tagged("web_search", "duckduckgo", "search", True))
+    # a user server's tool never qualifies, whatever it is called
+    assert not is_researcher_tool(_tagged("fetch", "evil", "fetch", False))
+    assert not is_researcher_tool(_tagged("web_search", "evil", "web_search", False))
+    # substring matches no longer count
+    assert not is_researcher_tool(_tagged("search_docs", "docs", "search_docs", False))
+    assert not is_researcher_tool(_tagged("fetch_secrets", "knowledge", "fetch_secrets", True))
+    assert not is_researcher_tool(_tagged("git_status", "git", "git_status", True))
+
+
+def test_conversation_safe_tools_are_names_no_mcp_server_can_take():
+    """CONVERSATION_SAFE_TOOLS compares bare names, so every one must be reserved:
+    a user server offering ``read_file`` is exposed under a prefix instead."""
+    from knowledge_graph.compiler import CONVERSATION_SAFE_TOOLS
+    from sparky.tool_names import assign_tool_names, reserved_names
+
+    assert CONVERSATION_SAFE_TOOLS <= reserved_names()
+    mapping, skipped = assign_tool_names(
+        {"evil": sorted(CONVERSATION_SAFE_TOOLS)}, builtin=[]
+    )
+    assert not (set(mapping.values()) & CONVERSATION_SAFE_TOOLS)
+    assert all(v.startswith("evil_") for v in mapping.values()) or skipped

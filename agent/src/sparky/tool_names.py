@@ -37,6 +37,38 @@ STOCK_TOOL_NAMES = frozenset(
     }
 )
 
+# ``tool.metadata[ORIGIN_METADATA_KEY]`` = {"server", "tool", "builtin"}: set on every MCP
+# tool the toolchain exposes, so code that only holds the tool can decide by identity.
+ORIGIN_METADATA_KEY = "sparky_origin"
+
+# The built-in tools the researcher sub-agent may use: (server, original tool name).
+RESEARCHER_TOOL_IDENTITIES = frozenset({("fetch", "fetch"), ("duckduckgo", "search")})
+
+
+def tool_origin(tool: object) -> Optional[Mapping[str, object]]:
+    """The identity recorded on an MCP tool by the toolchain (looks through wrappers)."""
+    inner = getattr(tool, "original_tool", None) or tool
+    meta = getattr(inner, "metadata", None)
+    origin = meta.get(ORIGIN_METADATA_KEY) if isinstance(meta, dict) else None
+    return origin if isinstance(origin, dict) else None
+
+
+def is_researcher_tool(tool: object) -> bool:
+    """True for the built-in fetch / web search tools only, by (server, tool) identity.
+
+    A user-added server's tool never qualifies, whatever it is called. A tool without a
+    recorded origin (not from the MCP toolchain) qualifies only under the exact names
+    ``fetch`` / ``web_search``, which no user-added server can take (see the module doc)
+    unless the built-in server is down.
+    """
+    origin = tool_origin(tool)
+    if origin is not None:
+        return bool(origin.get("builtin")) and (
+            origin.get("server"), origin.get("tool")
+        ) in RESEARCHER_TOOL_IDENTITIES
+    return getattr(tool, "name", None) in ("fetch", "web_search")
+
+
 # Built-in servers whose own tool name is too vague on its own: (server, tool) -> name.
 BUILTIN_ALIASES: Dict[Tuple[str, str], str] = {
     ("duckduckgo", "search"): "web_search",

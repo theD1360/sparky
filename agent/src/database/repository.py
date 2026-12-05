@@ -3218,20 +3218,33 @@ class KnowledgeRepository:
         if not marks:
             return {}
         stmt = (
-            select(Edge.source_id, Node.properties, Node.created_at)
+            # Only the three JSON fields the rule needs, and only assistant rows:
+            # never the message bodies (a long chat can hold megabytes of text).
+            select(
+                Edge.source_id,
+                Node.created_at,
+                Node.properties["internal"],
+                Node.properties["message_type"],
+            )
             .join(Node, Edge.target_id == Node.id)
             .filter(
                 Edge.source_id.in_([f"chat:{cid}" for cid in marks]),
                 Edge.edge_type == "CONTAINS",
                 Node.node_type == "ChatMessage",
                 Node.created_at > min(marks.values()),
+                Node.properties["role"].as_string() == "model",
             )
         )
         counts: Dict[str, int] = {}
-        for source_id, props, created_at in (await session.execute(stmt)).all():
+        for source_id, created_at, internal, message_type in (
+            await session.execute(stmt)
+        ).all():
             cid = source_id[len("chat:"):]
             if cid not in marks or created_at is None or created_at <= marks[cid]:
                 continue
+            props: Dict[str, Any] = {"role": "model", "internal": internal}
+            if message_type is not None:  # absent means a plain message
+                props["message_type"] = message_type
             if _is_unread_candidate(props):
                 counts[cid] = counts.get(cid, 0) + 1
         return counts
@@ -3309,7 +3322,14 @@ class KnowledgeRepository:
             node_type="Chat",
             label=chat_name,
             content=f"Chat created at {datetime.utcnow().isoformat()}",
-            properties={"chat_id": chat_id, "chat_name": chat_name, "user_id": user_id},
+            properties={
+                "chat_id": chat_id,
+                "chat_name": chat_name,
+                "user_id": user_id,
+                # New chats start read: replies saved from now on count as unread until
+                # the user views the chat. (Chats without it are legacy and count as read.)
+                "last_read_at": datetime.utcnow().isoformat(),
+            },
         )
         await self.add_edge(
             source_id=chat_node_id, target_id=user_node_id, edge_type="BELONGS_TO"

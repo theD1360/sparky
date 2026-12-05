@@ -86,7 +86,7 @@ needs_db = pytest.mark.skipif(
     reason="needs SPARKY_TEST_DB_URL naming a database that contains 'test'",
 )
 
-IDS = ["user:unr-u", "chat:unr-a", "chat:unr-legacy"] + [f"message:unr-{i}" for i in range(1, 8)]
+IDS = ["user:unr-u", "chat:unr-a", "chat:unr-legacy", "chat:unr-new"] + [f"message:unr-{i}" for i in range(1, 8)]
 
 
 @pytest.fixture
@@ -151,3 +151,13 @@ async def test_unread_derivation_and_read_state(repo):
 
     await repo.mark_chat_unread("unr-a")
     assert (await _chats(repo))["unr-a"]["unread_count"] == 1
+
+
+@needs_db
+async def test_new_chat_starts_read_so_its_first_replies_can_be_unread(repo):
+    base = datetime.utcnow()
+    await repo.add_node("user:unr-u", "User", "u", embed=False)
+    await repo.create_chat("unr-new", "new", "unr-u")
+    assert (await _chats(repo))["unr-new"]["unread_count"] == 0
+    await _msg(repo, 7, "unr-new", "model", base + timedelta(seconds=5))
+    assert (await _chats(repo))["unr-new"]["unread_count"] == 1

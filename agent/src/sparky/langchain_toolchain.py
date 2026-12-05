@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List
 from badmcp.config import MCPServerConfig
 from langchain_core.tools import BaseTool
 
-from sparky.tool_names import ToolEntry, ToolRegistry, assign_tool_names
+from sparky.tool_names import (
+    ORIGIN_METADATA_KEY,
+    ToolEntry,
+    ToolRegistry,
+    assign_tool_names,
+)
 from sparky.gemini_schema import tools_with_gemini_safe_arg_schemas
 from sparky.mcp_toolkit import (
     clear_mcp_tool_cache,
@@ -276,9 +281,15 @@ class LangChainToolchain:
                 if exposed is None or tool.name in done:
                     continue
                 done.add(tool.name)
-                out.append(
-                    tool if exposed == tool.name else tool.model_copy(update={"name": exposed})
-                )
+                # The tool carries its identity (server, original name, built-in or
+                # user-added) so later code can decide by identity, not by name.
+                meta = dict(getattr(tool, "metadata", None) or {})
+                meta[ORIGIN_METADATA_KEY] = {
+                    "server": server,
+                    "tool": tool.name,
+                    "builtin": is_builtin,
+                }
+                out.append(tool.model_copy(update={"name": exposed, "metadata": meta}))
                 self.registry.add(
                     ToolEntry(exposed, server, tool.name, is_builtin, is_git)
                 )
