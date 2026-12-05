@@ -94,7 +94,7 @@ class TokenUsagePayload(BaseModel):
 class ResourceEventPayload(BaseModel):
     """Invalidation signal: which resource changed. Never carries resource content."""
 
-    resource: str = Field(description="chat, chat_list, mcp_server, user, env, tool_cache or knowledge")
+    resource: str = Field(description="chat, chat_list, mcp_server, user, env, tool_cache, knowledge, oauth_app, scheduled_task or scheduled_task_run")
     action: str = Field(description="created, updated, deleted, archived, unarchived or reloaded")
     id: Optional[str] = Field(None, description="Resource id or name; null for list-level events")
     scope: str = Field("user", description="'user' (owner's tabs) or 'admin' (admins' tabs)")

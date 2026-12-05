@@ -191,12 +191,6 @@ def test_agent_status_command_exists(runner):
     assert result.exit_code == 0
 
 
-def test_agent_schedule_command_exists(runner):
-    """Test that schedule command still exists at agent level."""
-    result = runner.invoke(agent, ["schedule", "--help"])
-    assert result.exit_code == 0
-
-
 def test_agent_stats_command_exists(runner):
     """Test that stats command still exists at agent level."""
     result = runner.invoke(agent, ["stats", "--help"])

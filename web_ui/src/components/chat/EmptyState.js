@@ -4,7 +4,7 @@ import { Box, Button } from '@mui/material';
 export const SUGGESTIONS = [
   { id: 'research', label: 'Research a topic with sources' },
   { id: 'file', label: 'Review a file in the workspace', text: 'Review this file in the workspace and point out problems: ' },
-  { id: 'task', label: 'Run a background task', text: 'Run this as a background task and report back when it is done: ' },
+  { id: 'task', label: 'Schedule a task' },
   { id: 'memory', label: 'Search what Sparky knows', text: 'Search what you know about ' },
 ];
 

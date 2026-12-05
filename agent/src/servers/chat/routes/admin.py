@@ -103,7 +103,6 @@ ENV_VAR_DESCRIPTIONS = {
     "SPARKY_EMBEDDING_MODEL": "Embedding model as provider:model (changing it requires re-embedding)",
     "OPENAI_BASE_URL": "OpenAI-compatible endpoint for openai: models (e.g., OmniRoute)",
     "SPARKY_ENABLE_AGENT_LOOP": "Deprecated — use the agent worker service instead",
-    "SPARKY_AGENT_POLL_INTERVAL": "Worker scheduled-task tick interval in seconds",
     "REDIS_URL": "Redis URL for command bus and task event pub/sub",
     "REDIS_QUEUE_NAME": "Redis list key for the command bus queue",
     "REDIS_EVENTS_CHANNEL": "Redis pub/sub channel for live task WebSocket updates",

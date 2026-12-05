@@ -11,6 +11,7 @@ not: it stays local state in `App.js`.
 | Models list and server default (`qk.models()`) | Token usage, estimates, typing indicator |
 | The account (`qk.me()`) | First-message flow, pending start, readiness, drafts |
 | User MCP servers (`qk.userMcpServers(userId)`) | WebSocket lifecycle and connection status |
+| Scheduled tasks, their runs and the run feed (`qk.scheduledTasks`, `qk.scheduledTaskRuns`, `qk.scheduledTaskRunFeed`) | Task dialog form, open drawer and confirm dialogs, the toast queue |
 | Admin: MCP servers, users, env, system, tool cache | Forms, dialogs, rename field, selected model of the open chat |
 
 Rule: if the server stores it and more than one place or tab can change it, it is a query. If it only describes
@@ -28,7 +29,9 @@ Authentication identity (token, `user`) stays in `AuthProvider`; queries read it
 - `keys.js`: the key factory `qk`. Every `useQuery`, `setQueryData` and invalidation goes through it.
 - `chatCache.js`: pure transforms of the chat list (rename, archive, remove, provisional row, merge, selectors).
 - `hooks/`: `useChats`, `useChatMutations` (rename, archive, unarchive, delete, set model), `useModels`, `useMe`,
-  `useUserMcpServers` (+ add, update, delete, reload), `useAdmin` (one query and its mutations per admin tab).
+  `useUserMcpServers` (+ add, update, delete, reload), `useAdmin` (one query and its mutations per admin tab),
+  `useScheduledTasks` (list, run feed, runs of one task, create, update, optimistic pause/resume and delete, run now,
+  debounced schedule preview), `useRunNotifications` (toast source), `useTasksIndicator` (sidebar dot).
 - `resourceEvents.js`: `invalidationsFor(event, { userId })` (pure) and `applyResourceEvent(queryClient, event, ctx)`.
 - HTTP helpers live in `services/api.js` (`apiRequest` throws an `ApiError` with `status` and `detail` on non-2xx).
 
@@ -68,8 +71,23 @@ Events carry no content, they only say what to refetch. `App.js` handles them be
 | `user`, scope user | `qk.me()` |
 | `env` | `qk.admin.env()` |
 | `tool_cache` | `qk.admin.toolCache()`, `qk.userMcpServers(userId)` |
+| `scheduled_task` | `qk.scheduledTasks(userId)`, `qk.scheduledTaskRunFeed(userId)` |
+| `scheduled_task_run` | `qk.scheduledTasks(userId)`, `qk.scheduledTaskRuns(userId)` (prefix: every task's run list), `qk.scheduledTaskRunFeed(userId)`, `qk.chats.all(userId)` |
 | `knowledge` | nothing yet (hook point in `invalidationsFor`) |
 | anything else | ignored, never throws |
+
+### Scheduled tasks
+
+- Keys: `scheduledTasks(userId)` (the list), `scheduledTaskRuns(userId, taskId)` (one task's runs; without the task id it is the
+  prefix of all of them), `scheduledTaskRunFeed(userId)` (recent runs of every task, the source of the toast and the sidebar
+  dot) and `scheduledTaskPreview(schedule)` (not user scoped; the server's next-three-runs for a draft schedule).
+- The socket is connected on `/chat` and `/tasks` (`socketWanted` in `App.js`), so these events arrive on the Tasks page and
+  moving between the two routes does not reconnect. The Tasks page lives inside the app shell, as does the run toast
+  (`RunToast`), so toasts work on any shell route. On `/` (public home) and `/admin` there is no socket: the feed is
+  refetched on window focus and every 15s while a run is queued or running (`ACTIVE_POLL_MS`).
+- A run is announced once, when it reaches `succeeded`, `failed` or `timed_out`. The first feed load only records history.
+- The dot compares finished runs with `sparky_tasks_last_seen:<userId>` in localStorage, written by the Tasks page.
+- Chat list rows may carry `scheduled_task: { task_id, run_id }`; the sidebar groups those under a collapsed "Scheduled" section.
 
 ### Reconnect rule
 

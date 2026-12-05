@@ -18,3 +18,9 @@ class CompileGraphCommand(CommandMessage):
     checkpoint_id: str
     mode: str = "chat"
     user_id: Optional[str] = None
+
+
+class RunScheduledTaskCommand(CommandMessage):
+    """Execute one queued run of a user's scheduled task (``scheduled_task_runs.id``)."""
+
+    run_id: str

@@ -216,6 +216,24 @@ class LangChainProvider(LLMProvider):
             )
         self.config.api_key = api_key
 
+    def _with_schedule_tools(
+        self, tools: Optional[List[BaseTool]]
+    ) -> Optional[List[BaseTool]]:
+        """Add the in-process scheduling tools for interactive chat turns only.
+
+        Never for unattended runs (a scheduled run must not create more schedules) and only
+        where a scheduled-task service is registered (chat server, worker).
+        """
+        if not self.config.schedule_tools or self.config.unattended:
+            return tools
+        from services.scheduled_tasks_protocol import get_scheduled_task_service
+
+        if get_scheduled_task_service() is None:
+            return tools
+        from services.schedule_tools import build_schedule_tools
+
+        return list(tools or []) + build_schedule_tools()
+
     @staticmethod
     def _with_memory_tools(
         tools: Optional[List[BaseTool]],
@@ -337,6 +355,7 @@ class LangChainProvider(LLMProvider):
             self._original_tools = {}
             wrapped_tools: List[BaseTool] = []
             langchain_tools = self._with_memory_tools(langchain_tools)
+            langchain_tools = self._with_schedule_tools(langchain_tools)
             if langchain_tools:
                 if self.provider_name == GOOGLE_PROVIDER:
                     # Gemini rejects parts of JSON Schema other providers accept
@@ -375,7 +394,7 @@ class LangChainProvider(LLMProvider):
 
             # Per-run tool/model call limits: end the run with a final message
             # instead of raising (see sparky.agent_runtime).
-            middleware.extend(build_call_limits())
+            middleware.extend(build_call_limits(unattended=self.config.unattended))
 
             if ToolRetryMiddleware is not None:
                 middleware.append(
@@ -423,7 +442,7 @@ class LangChainProvider(LLMProvider):
             # secrets and state from the file tools. Middleware passed here is
             # merged by name, so sparky's SummarizationMiddleware (when
             # configured) replaces the Deep Agents default one.
-            backend_mode = agent_backend_mode()
+            backend_mode = self.config.backend_mode or agent_backend_mode()
             self.agent = create_deep_agent(
                 model=llm,
                 tools=wrapped_tools,
@@ -474,11 +493,16 @@ class LangChainProvider(LLMProvider):
         )
         from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
         from knowledge_graph.recall import is_knowledge_tool_name
+        from services.schedule_tools import SCHEDULE_TOOL_NAMES
+
+        def main_agent_only(name: str) -> bool:
+            return is_knowledge_tool_name(name) or name in SCHEDULE_TOOL_NAMES
 
         # Sub-agents read untrusted pages and files: they never get the memory
         # tools (search/get/remember/forget would hand personal memory to an
-        # agent exposed to prompt injection). Only the main agent has them.
-        safe_tools = [t for t in wrapped_tools if not is_knowledge_tool_name(t.name)]
+        # agent exposed to prompt injection) nor the scheduling tools (a schedule
+        # runs with the user's authority). Only the main agent has them.
+        safe_tools = [t for t in wrapped_tools if not main_agent_only(t.name)]
         web_tools = [
             tool
             for tool in safe_tools
@@ -512,7 +536,7 @@ class LangChainProvider(LLMProvider):
                 spec["tools"] = [
                     t
                     for t in spec["tools"]
-                    if not is_knowledge_tool_name(getattr(t, "name", "") or "")
+                    if not main_agent_only(getattr(t, "name", "") or "")
                 ]
             resolved.append(spec)
         if not any(sp.get("name") == GENERAL_PURPOSE_SUBAGENT["name"] for sp in resolved):

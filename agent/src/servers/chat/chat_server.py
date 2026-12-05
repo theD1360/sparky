@@ -59,6 +59,7 @@ from servers.chat.routes import (
     oauth_apps_router,
     prompts_router,
     resources_router,
+    scheduled_tasks_router,
     user_management_router,
     user_router,
 )
@@ -1122,6 +1123,12 @@ async def cleanup_server(app: FastAPI):
         except Exception as e:
             logger.warning("LangGraph checkpoint setup failed: %s", e, exc_info=True)
 
+        # Scheduled tasks: MCP tools and the in-chat scheduling tools use this store
+        from services.scheduled_task_service import PostgresScheduledTaskService
+        from services.scheduled_tasks_protocol import register_scheduled_task_service
+
+        register_scheduled_task_service(PostgresScheduledTaskService())
+
         # Subscribe to worker task events for WebSocket fan-out
         from servers.chat.task_events_subscriber import run_task_events_subscriber
 
@@ -1254,6 +1261,7 @@ app.include_router(chats_router)
 app.include_router(admin_router)
 app.include_router(user_management_router)
 app.include_router(oauth_apps_router)
+app.include_router(scheduled_tasks_router)
 
 # Remote MCP server: OAuth routes + /mcp. Registered here (before the SPA catch-all at
 # the bottom of this module) so root-level paths like /authorize and

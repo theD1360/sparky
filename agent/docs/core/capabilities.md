@@ -22,7 +22,7 @@ permissions (and what they do not cover) and the call limits.
 | `fetch` | Official fetch MCP: read a URL as markdown. |
 | `time` | Official time MCP: current time and time-zone conversion. |
 | `duckduckgo` | DuckDuckGo web search. |
-| `knowledge` | Tasks (`add_task`, `list_tasks`, ...) and workflows (`save_workflow`, ...). |
+| `knowledge` | Workflows (`save_workflow`, ...). |
 
 ## In-process memory tools
 

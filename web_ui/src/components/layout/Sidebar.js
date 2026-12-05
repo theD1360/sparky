@@ -18,6 +18,7 @@ import {
   ChevronRight as ChevronRightIcon,
   Close as CloseIcon,
   ExpandMore as ExpandMoreIcon,
+  EventRepeatOutlined as TasksIcon,
   HelpOutline as HelpIcon,
   ManageAccountsOutlined as AccountIcon,
   MoreHoriz as MoreIcon,
@@ -159,6 +160,18 @@ function ChatRow({
   );
 }
 
+/** Chats made by scheduled task runs (kept out of the recency groups so they do not flood the list). */
+export const isScheduledChat = (chat) => Boolean(chat && chat.scheduled_task);
+
+const visuallyHidden = {
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  overflow: 'hidden',
+  clip: 'rect(0 0 0 0)',
+  whiteSpace: 'nowrap',
+};
+
 const groupLabelSx = { px: 1.25, pt: 2.25, pb: 0.75, fontSize: 12, color: 'text.muted' };
 
 const initialsOf = (user) => {
@@ -186,6 +199,10 @@ function Sidebar({
   onToggleArchived,
   onSelectChat,
   onNewChat,
+  onOpenTasks,
+  tasksActive = false,
+  tasksIndicator = 'none',
+  unseenRunIds = null,
   onGoHome,
   onCollapse,
   onOpenChatMenu,
@@ -197,8 +214,19 @@ function Sidebar({
   onOpenAdmin,
 }) {
   const [accountAnchor, setAccountAnchor] = useState(null);
+  const [scheduledOpen, setScheduledOpen] = useState(false);
   const visible = useMemo(() => chats.filter((c) => c.chat_id !== hiddenChatId), [chats, hiddenChatId]);
-  const groups = useMemo(() => groupChatsByRecency(visible), [visible]);
+  const regular = useMemo(() => visible.filter((c) => !isScheduledChat(c)), [visible]);
+  const scheduled = useMemo(
+    () => groupChatsByRecency(visible.filter(isScheduledChat)).flatMap((g) => g.chats),
+    [visible]
+  );
+  const groups = useMemo(() => groupChatsByRecency(regular), [regular]);
+  // The open chat's row is never hidden inside a collapsed section.
+  const scheduledUnseen = scheduled.some(
+    (c) => unseenRunIds && c.scheduled_task && unseenRunIds.has(c.scheduled_task.run_id)
+  );
+  const scheduledShown = scheduledOpen || scheduled.some((c) => c.chat_id === currentChatId);
 
   const closeAccount = () => setAccountAnchor(null);
   const choose = (fn) => () => {
@@ -264,6 +292,30 @@ function Sidebar({
         New chat
       </ButtonBase>
 
+      {onOpenTasks && (
+        <ButtonBase
+          onClick={onOpenTasks}
+          aria-current={tasksActive ? 'page' : undefined}
+          sx={{ height: 44, px: 1.25, gap: 1.25, justifyContent: 'flex-start', borderRadius: '10px', fontSize: 14, color: 'text.primary', bgcolor: tasksActive ? 'surface.hover' : 'transparent', '&:hover': { bgcolor: 'surface.hover' } }}
+        >
+          <TasksIcon sx={{ fontSize: 18 }} />
+          Tasks
+          {tasksIndicator !== 'none' && (
+            <>
+              <Box
+                component="span"
+                aria-hidden="true"
+                data-testid="tasks-dot"
+                sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: tasksIndicator === 'failed' ? 'error.main' : 'success.main' }}
+              />
+              <Box component="span" sx={visuallyHidden}>
+                {tasksIndicator === 'failed' ? 'A task run failed' : 'New task runs'}
+              </Box>
+            </>
+          )}
+        </ButtonBase>
+      )}
+
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
         {groups.map((group) => (
           <Box key={group.label} component="section" aria-label={group.label}>
@@ -271,7 +323,36 @@ function Sidebar({
             {group.chats.map((chat) => renderRow(chat, false))}
           </Box>
         ))}
-        {groups.length === 0 && <Box sx={{ ...groupLabelSx, pt: 2 }}>No chats yet</Box>}
+        {groups.length === 0 && scheduled.length === 0 && <Box sx={{ ...groupLabelSx, pt: 2 }}>No chats yet</Box>}
+
+        {scheduled.length > 0 && (
+          <Box sx={{ mt: 2 }}>
+            <ButtonBase
+              onClick={() => setScheduledOpen((v) => !v)}
+              aria-expanded={scheduledShown}
+              sx={{ width: '100%', minHeight: 36, px: 1.25, justifyContent: 'space-between', borderRadius: '10px', fontSize: 12, color: 'text.muted', '&:hover': { bgcolor: 'surface.hover' }, '&.Mui-focusVisible': { outlineOffset: '-2px' } }}
+            >
+              <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+                {`Scheduled (${scheduled.length})`}
+                {scheduledUnseen && (
+                  <>
+                    <Box
+                      component="span"
+                      aria-hidden="true"
+                      data-testid="scheduled-dot"
+                      sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'success.main' }}
+                    />
+                    <Box component="span" sx={visuallyHidden}>New scheduled runs</Box>
+                  </>
+                )}
+              </Box>
+              {scheduledShown ? <ExpandMoreIcon sx={{ fontSize: 18 }} /> : <ChevronRightIcon sx={{ fontSize: 18 }} />}
+            </ButtonBase>
+            <Collapse in={scheduledShown} unmountOnExit>
+              {scheduled.map((chat) => renderRow(chat, false))}
+            </Collapse>
+          </Box>
+        )}
 
         <Box sx={{ mt: 2 }}>
           <ButtonBase

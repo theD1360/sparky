@@ -1,7 +1,6 @@
-"""MCP server for tasks and workflows (knowledge search is provided in-process).
+"""MCP server for workflows (knowledge search is provided in-process).
 
 Tools:
-- Tasks: add_task, list_tasks, get_task, delete_task, update_task, get_task_stats
 - Workflows: save_workflow, list_workflows, get_workflow, delete_workflow
 
 Knowledge search (search_knowledge, get_knowledge_node) is provided in-process by
@@ -11,7 +10,7 @@ PROMPTS (guidance templates):
 - ask, deep_dive: Answer questions / explore a topic using search_knowledge
 - solve_problem, make_plan, execute_plan: Structured problem solving and planning
 - execute_workflow: Run stored workflows
-- create_new_task, report_issue, request_feature: Queue work through add_task
+- report_issue, request_feature: Templates for writing up an issue or a feature request
 
 RESOURCES (direct read-only access):
 - knowledge://workflows - List workflows
@@ -32,7 +31,6 @@ from mcp.server.fastmcp import FastMCP
 from database.database import DatabaseManager, get_database_manager
 from database.repository import KnowledgeRepository
 from models import MCPResponse
-from sparky.task_queue import TaskQueue
 
 # SQLAlchemyError removed as it's no longer used in fastMCP version
 
@@ -136,180 +134,6 @@ APPROACH:
    - If the graph does not hold enough information, say what is missing.
 
 IMPORTANT: Actually search before answering. Do not just speculate."""
-
-
-@mcp.prompt()
-def create_new_task(task_description: str) -> str:
-    """Creates a new task in the task queue, gathering additional context."""
-    return f"""I need to create a new task with the following description: {task_description}.
-
-Before creating the task, I need to gather some additional information:
-
-1.  What is the intended purpose of this task? What goal does it achieve?
-2.  Are there any specific details or context that would be helpful for the agent to know when working on this task?
-
-Use the `add_task` tool to create the task, including the purpose and details in the metadata.
-"""
-
-
-@mcp.tool()
-async def add_task(instruction: str, metadata: dict = None) -> dict:
-    """
-    Add a new task to the task queue. This schedules a task to be worked by the background task agent.
-    Args:
-        instruction: The instruction for the task.
-        metadata: The metadata for the task.
-    Returns:
-        A dictionary containing the task.
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    # Validate instruction is not empty
-    if not instruction or not instruction.strip():
-        return MCPResponse.error(
-            "Task instruction cannot be empty. Please provide a valid instruction."
-        ).to_dict()
-
-    try:
-        from commands.enqueue import enqueue_agent_task
-
-        task = await enqueue_agent_task(
-            instruction=instruction,
-            metadata=metadata,
-            task_queue=TaskQueue(_kb_repository),
-        )
-        return MCPResponse.success(
-            result=task, message=f"Successfully created task '{task['id']}'"
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error creating task: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to create task: {str(e)}").to_dict()
-
-
-@mcp.tool()
-async def list_tasks(limit: int = 50, offset: int = 0) -> dict:
-    """
-    List all tasks in the task queue. This is useful for monitoring the task queue and seeing what tasks are pending, in progress, completed, or failed.
-    Args:
-        limit: Maximum number of tasks to return
-        offset: Number of tasks to skip
-    Returns:
-        A dictionary containing the tasks.
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        task_queue = TaskQueue(_kb_repository)
-
-        # Get total count for pagination
-        total_count = await task_queue.get_tasks_count()
-
-        # Get paginated results
-        tasks = await task_queue.get_all_tasks(limit=limit, offset=offset)
-
-        return MCPResponse.paginated_success(
-            result=tasks,
-            offset=offset,
-            limit=limit,
-            total_count=total_count,
-            message=f"Successfully listed {len(tasks)} tasks (total: {total_count})",
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error listing tasks: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to list tasks: {str(e)}").to_dict()
-
-
-@mcp.tool()
-async def get_task(task_id: str) -> dict:
-    """
-    Get a task by its ID. This is useful for getting the details of a specific task.
-    Args:
-        task_id: The ID of the task.
-    Returns:
-        A dictionary containing the task.
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        task_queue = TaskQueue(_kb_repository)
-        task = await task_queue.get_task(task_id)
-        return MCPResponse.success(
-            result=task, message=f"Successfully retrieved task '{task_id}'"
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error getting task: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to get task: {str(e)}").to_dict()
-
-
-@mcp.tool()
-async def delete_task(task_id: str) -> dict:
-    """
-    Delete a task from the task queue. This is useful for removing a task from the queue if it is no longer needed.
-    Args:
-        task_id: The ID of the task.
-    Returns:
-        A dictionary containing the task.
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        task_queue = TaskQueue(_kb_repository)
-        await task_queue.delete_task(task_id)
-        return MCPResponse.success(
-            message=f"Successfully deleted task '{task_id}'"
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error deleting task: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to delete task: {str(e)}").to_dict()
-
-
-@mcp.tool()
-async def update_task(
-    task_id: str, status: str, response: str = None, error: str = None
-) -> dict:
-    """
-    Update the status of a task. This is useful for updating the status of a task if it is no longer needed.
-    Args:
-        task_id: The ID of the task.
-        status: The status of the task.
-        response: The response of the task.
-        error: The error of the task.
-    Returns:
-        A dictionary containing the task.
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        task_queue = TaskQueue(_kb_repository)
-        await task_queue.update_task_status(task_id, status, response, error)
-        return MCPResponse.success(
-            message=f"Successfully updated task '{task_id}'"
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error updating task: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to update task: {str(e)}").to_dict()
-
-
-@mcp.tool()
-async def get_task_stats() -> dict:
-    """Get statistics about the task queue. This is useful for monitoring the task queue and seeing what tasks are pending, in progress, completed, or failed."""
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        task_queue = TaskQueue(_kb_repository)
-        stats = await task_queue.get_task_stats()
-        return MCPResponse.success(
-            result=stats, message="Successfully got task stats"
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error getting task stats: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to get task stats: {str(e)}").to_dict()
 
 
 # ============================================================================
@@ -604,13 +428,13 @@ Follow the plan carefully and adapt as needed based on actual results."""
 @mcp.prompt()
 def report_issue(prompt: str) -> str:
     """Template for reporting an issue."""
-    return f"""I need to report an issue: {prompt}. Use the `add_task` tool to queue a task describing the issue (what happened, expected behaviour, how to reproduce) so it can be worked on later. You cannot write to the knowledge graph directly."""
+    return f"""I need to report an issue: {prompt}. Write it up clearly (what happened, expected behaviour, how to reproduce) and hand it to the user."""
 
 
 @mcp.prompt()
 def request_feature(prompt: str) -> str:
     """Template for requesting a new feature."""
-    return f"""I need to request a new feature: {prompt}. Use the `add_task` tool to queue a task describing the feature (goal, motivation, acceptance criteria) so it can be worked on later. You cannot write to the knowledge graph directly."""
+    return f"""I need to request a new feature: {prompt}. Write it up clearly (goal, motivation, acceptance criteria) and hand it to the user."""
 
 
 # ============================================================================

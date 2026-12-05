@@ -13,7 +13,6 @@ generated hypotheses, not verified facts.
 | Group | Tools |
 |-------|-------|
 | Knowledge (read-only) | `search_knowledge`, `get_knowledge_node` |
-| Tasks | `add_task`, `list_tasks`, `get_task`, `delete_task`, `update_task`, `get_task_stats` |
 | Workflows | `save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow` |
 
 - `search_knowledge(query, top_k=5)` embeds the query and returns the closest
@@ -26,7 +25,7 @@ generated hypotheses, not verified facts.
 ## Prompts
 
 `ask`, `deep_dive`, `solve_problem`, `make_plan`, `execute_plan`,
-`execute_workflow`, `create_new_task`, `report_issue`, `request_feature`.
+`execute_workflow`, `report_issue`, `request_feature`.
 
 ## Resources
 

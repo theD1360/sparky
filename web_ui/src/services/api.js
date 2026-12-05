@@ -32,9 +32,14 @@ export class ApiError extends Error {
   }
 }
 
-const errorMessage = (body, fallback) => {
+export const errorMessage = (body, fallback) => {
   if (body && typeof body === 'object') {
     if (typeof body.detail === 'string') return body.detail;
+    // FastAPI validation errors (422): detail is a list of { loc, msg, type }.
+    if (Array.isArray(body.detail)) {
+      const msgs = body.detail.map((d) => (d && typeof d.msg === 'string' ? d.msg : typeof d === 'string' ? d : null)).filter(Boolean);
+      if (msgs.length) return msgs.join('; ');
+    }
     if (typeof body.message === 'string') return body.message;
     if (typeof body.error === 'string') return body.error;
   }
@@ -367,6 +372,52 @@ export const deleteOAuthApp = async (clientId) =>
   apiRequest(`/api/oauth/apps/${encodeURIComponent(clientId)}`, {
     method: 'DELETE',
     fallback: 'Failed to disconnect the app',
+  });
+
+/**
+ * Scheduled tasks. Task: { id, name, prompt, schedule: { kind, cron?, run_at?, interval_seconds?, timezone },
+ * enabled, model, chat_mode, continue_chat_id, next_run_at, last_run_at, last_status, human_schedule, ... }.
+ * Run: { id, task_id, task_name, scheduled_for, started_at, finished_at, status, chat_id, error, trigger }.
+ */
+const TASKS = '/api/scheduled-tasks';
+const taskPath = (id) => `${TASKS}/${encodeURIComponent(id)}`;
+
+export const fetchScheduledTasks = async () =>
+  apiRequest(TASKS, { fallback: 'Failed to load scheduled tasks' });
+
+export const createScheduledTask = async (spec) =>
+  apiRequest(TASKS, { method: 'POST', body: spec, fallback: 'Could not create the task' });
+
+export const updateScheduledTask = async (id, spec) =>
+  apiRequest(taskPath(id), { method: 'PATCH', body: spec, fallback: 'Could not save the task' });
+
+export const deleteScheduledTask = async (id) =>
+  apiRequest(taskPath(id), { method: 'DELETE', fallback: 'Could not delete the task' });
+
+/** Resolves with { run_id } (202). */
+export const runScheduledTaskNow = async (id) =>
+  apiRequest(`${taskPath(id)}/run`, { method: 'POST', fallback: 'Could not start the task' });
+
+export const setScheduledTaskEnabled = async (id, enabled) =>
+  apiRequest(`${taskPath(id)}/${enabled ? 'resume' : 'pause'}`, {
+    method: 'POST',
+    fallback: enabled ? 'Could not resume the task' : 'Could not pause the task',
+  });
+
+export const fetchScheduledTaskRuns = async (id, limit = 30) =>
+  apiRequest(`${taskPath(id)}/runs?limit=${limit}`, { fallback: 'Failed to load runs' });
+
+/** Cross-task feed of recent runs. */
+export const fetchScheduledTaskRunFeed = async (limit = 30) =>
+  apiRequest(`/api/scheduled-task-runs?limit=${limit}`, { fallback: 'Failed to load runs' });
+
+/** Resolves with { next_runs: [iso x3], human_schedule }; rejects with an ApiError (400, an invalid schedule) carrying `detail`. */
+export const previewSchedule = async (schedule, signal) =>
+  apiRequest(`${TASKS}/preview`, {
+    method: 'POST',
+    body: { schedule },
+    signal,
+    fallback: 'That schedule is not valid',
   });
 
 /** The signed-in account (same payload AuthProvider keeps as `user`). */

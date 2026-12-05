@@ -23,6 +23,12 @@ export const qk = {
   oauthApps: (userId) => ['oauth-apps', userId],
   /** One pending OAuth authorization request shown on the consent screen. */
   oauthPending: (userId, requestId) => ['oauth-pending', userId, requestId],
+  /** Scheduled tasks. `scheduledTaskRuns(userId)` (no task id) is the prefix of every task's run list. */
+  scheduledTasks: (userId) => ['scheduled-tasks', userId],
+  scheduledTaskRuns: (userId, taskId) =>
+    taskId === undefined ? ['scheduled-task-runs', userId] : ['scheduled-task-runs', userId, taskId],
+  scheduledTaskRunFeed: (userId) => ['scheduled-task-feed', userId],
+  scheduledTaskPreview: (schedule) => ['scheduled-task-preview', schedule],
   admin: {
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],

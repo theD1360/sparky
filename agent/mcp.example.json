@@ -28,7 +28,7 @@
       "args": [
         "src/tools/knowledge/server.py"
       ],
-      "description": "Tasks and workflows",
+      "description": "Workflows and prompt templates",
       "env": {
         "PYTHONPATH": "${PYTHONPATH:-/app/agent/src}",
         "SPARKY_DB_URL": "${SPARKY_DB_URL}"

@@ -19,6 +19,13 @@ class ProviderConfig:
         context_window: Total context window size for the model (input + output)
         token_budget_percent: Percentage of context window to use (0.0-1.0, default 0.8)
         additional_params: Provider-specific parameters
+        backend_mode: Deep Agents backend (``shell`` | ``filesystem`` | ``state``) for this
+            agent; ``None`` uses ``SPARKY_AGENT_BACKEND``. Unattended scheduled runs pass
+            ``filesystem`` (no ``execute``).
+        unattended: Nobody watches this run (a scheduled task): tighter model-call limit
+            (``SPARKY_SCHED_MAX_MODEL_CALLS``).
+        schedule_tools: Give the agent the scheduling tools (``False`` for any run that is
+            not an interactive chat turn).
     """
 
     model_name: str
@@ -28,6 +35,9 @@ class ProviderConfig:
     context_window: Optional[int] = None
     token_budget_percent: float = 0.8
     additional_params: Optional[Dict[str, Any]] = None
+    backend_mode: Optional[str] = None
+    unattended: bool = False
+    schedule_tools: bool = True
 
     def get_effective_token_budget(self) -> Optional[int]:
         """Calculate the effective token budget based on context window and percentage.

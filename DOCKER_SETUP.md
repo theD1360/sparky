@@ -168,7 +168,6 @@ The following directories and files are shared between services:
 - `./prompts` - Prompt templates
 - `./logs` - Application logs
 - `./mcp.json` - MCP configuration (read-only)
-- `./scheduled_tasks.yaml` - Scheduled tasks configuration (read-only)
 
 ## Troubleshooting
 

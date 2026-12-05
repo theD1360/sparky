@@ -13,7 +13,6 @@ The core bot logic and foundational components:
 - `history.py` - Session history management
 - `initialization.py` - System initialization and setup
 - `task_queue.py` - Task queue management (stores tasks in knowledge graph)
-- `scheduled_tasks.py` - Scheduled task definitions and loading
 - `middleware/` - Message middleware (slash commands, resource fetching, file attachments)
 - `agent_runtime.py` - Deep Agents backend, permissions and call limits
 - `event_types.py` - Event type definitions

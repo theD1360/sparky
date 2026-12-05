@@ -12,6 +12,15 @@ describe('query key factory', () => {
     expect(qk.userMcpServers('u1')).toEqual(['mcp-servers', 'u1']);
   });
 
+  test('scheduled task keys', () => {
+    expect(qk.scheduledTasks('u1')).toEqual(['scheduled-tasks', 'u1']);
+    expect(qk.scheduledTaskRuns('u1', 't1')).toEqual(['scheduled-task-runs', 'u1', 't1']);
+    expect(qk.scheduledTaskRunFeed('u1')).toEqual(['scheduled-task-feed', 'u1']);
+    // no task id: the prefix of every task's run list
+    expect(qk.scheduledTaskRuns('u1', 't1').slice(0, 2)).toEqual(qk.scheduledTaskRuns('u1'));
+    expect(qk.scheduledTasks('u1')).not.toEqual(qk.scheduledTasks('u2'));
+  });
+
   test('admin keys', () => {
     expect(qk.admin.mcpServers()).toEqual(['admin', 'mcp-servers']);
     expect(qk.admin.users()).toEqual(['admin', 'users']);

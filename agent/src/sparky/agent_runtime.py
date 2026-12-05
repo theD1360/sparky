@@ -23,6 +23,9 @@ Environment variables (all optional):
     Output captured per ``execute`` call (default 100000).
 ``SPARKY_MAX_TOOL_CALLS`` / ``SPARKY_MAX_MODEL_CALLS``
     Per-run limits of the main agent (defaults 200 / 150). ``0`` disables a limit.
+``SPARKY_SCHED_MAX_MODEL_CALLS``
+    Model-call limit of an unattended scheduled run (default 60; ``0`` falls back to
+    ``SPARKY_MAX_MODEL_CALLS``). Tool calls keep ``SPARKY_MAX_TOOL_CALLS``.
 ``SPARKY_SUBAGENT_MAX_TOOL_CALLS`` / ``SPARKY_SUBAGENT_MAX_MODEL_CALLS``
     Per-run limits of each sub-agent run (defaults 60 / 40).
 """
@@ -57,6 +60,7 @@ DEFAULT_EXECUTE_MAX_OUTPUT_BYTES = 100_000
 
 DEFAULT_MAX_TOOL_CALLS = 200
 DEFAULT_MAX_MODEL_CALLS = 150
+DEFAULT_SCHED_MAX_MODEL_CALLS = 60
 DEFAULT_SUBAGENT_MAX_TOOL_CALLS = 60
 DEFAULT_SUBAGENT_MAX_MODEL_CALLS = 40
 
@@ -183,7 +187,7 @@ def _limit(value: int) -> Optional[int]:
     return value if value > 0 else None
 
 
-def build_call_limits(*, subagent: bool = False) -> List[Any]:
+def build_call_limits(*, subagent: bool = False, unattended: bool = False) -> List[Any]:
     """Tool/model call limits that end the run with a final message when hit.
 
     ``exit_behavior="end"`` stops the run cleanly with an explanatory AI message
@@ -199,6 +203,10 @@ def build_call_limits(*, subagent: bool = False) -> List[Any]:
     else:
         tool_limit = _int_env("SPARKY_MAX_TOOL_CALLS", DEFAULT_MAX_TOOL_CALLS)
         model_limit = _int_env("SPARKY_MAX_MODEL_CALLS", DEFAULT_MAX_MODEL_CALLS)
+        if unattended:
+            sched = _int_env("SPARKY_SCHED_MAX_MODEL_CALLS", DEFAULT_SCHED_MAX_MODEL_CALLS)
+            if sched > 0:
+                model_limit = min(model_limit, sched) if model_limit > 0 else sched
     middleware: List[Any] = []
     if _limit(tool_limit):
         middleware.append(ToolCallLimitMiddleware(run_limit=tool_limit, exit_behavior="end"))
