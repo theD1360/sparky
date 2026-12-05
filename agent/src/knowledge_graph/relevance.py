@@ -29,6 +29,23 @@ DEFAULT_MIN_EDGE_RELEVANCE = 0.05
 _LOG_MAX = math.log1p(EDGE_WEIGHT_MAX)
 
 
+# A computed ("similar") link has no stored weight or sightings: it counts like an
+# edge seen once, so the same Strong / Moderate / Weak cut-offs apply to both.
+SIMILAR_STRENGTH = math.log1p(1.0) / _LOG_MAX
+
+
+def similar_relevance(similarity: Any) -> float:
+    """Relevance (0..1, the scale of ``edge_relevance``) of a computed link that is
+    NOT stored: its cosine similarity times the strength of a once-seen edge
+    (0.39). A cosine of 0.6 gives 0.23 (Moderate), 0.78 about 0.30 (Strong), 1.0
+    gives 0.39: so "similar" links no longer all read Strong."""
+    try:
+        sim = float(similarity)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, min(1.0, sim)) * SIMILAR_STRENGTH
+
+
 def min_edge_relevance() -> float:
     """Neighbours below this relevance are dropped from prompt context
     (``SPARKY_KG_MIN_EDGE_RELEVANCE``, default 0.05)."""

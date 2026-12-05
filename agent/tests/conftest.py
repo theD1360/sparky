@@ -1,3 +1,8 @@
+import os
+
+# Tests never touch the generated-secret store: use a fixed test-only signing key.
+os.environ.setdefault("JWT_SECRET_KEY", "test-only-jwt-secret-key-not-for-production-use-0123456789")
+
 import pytest
 from src.database.database import get_database_manager
 from src.database.models import Base

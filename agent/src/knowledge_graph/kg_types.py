@@ -58,6 +58,14 @@ NODE_TYPES: Tuple[NodeTypeSpec, ...] = (
         "proposal", DOMAIN, emittable=False,
         description="a generated hypothesis bridging two concepts (gap discovery only)",
     ),
+    NodeTypeSpec(
+        "entity", DOMAIN, emittable=False,
+        description=(
+            "a person, project, organisation, product, system, place or file the "
+            "notes are about (written by the compiler; private to one user unless "
+            "it comes from cited knowledge)"
+        ),
+    ),
     # -- persona (per user)
     NodeTypeSpec(
         "preference", PERSONA, mergeable=True, default_relation="PREFERS",
@@ -116,6 +124,10 @@ RELATIONS: Tuple[RelationSpec, ...] = (
     RelationSpec(
         "BRIDGES_GAP", DOMAIN, emittable=False,
         description="links a generated proposal to the two concepts it bridges",
+    ),
+    RelationSpec(
+        "ABOUT", DOMAIN, emittable=False,
+        description="links a note to the entity it is about (stored on the domain namespace even when the note is a persona note)",
     ),
     RelationSpec("PREFERS", PERSONA),
     RelationSpec("ADOPTS_STYLE", PERSONA),

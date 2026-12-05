@@ -143,6 +143,11 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
             result["conversation_notes_deleted"] = (
                 await kg.delete_conversation_for_threads(threads)
             )
+            if user_id and (
+                result["third_party_notes_deleted"]
+                or result["conversation_notes_deleted"]
+            ):
+                await kg.prune_orphan_entities(user_id)  # nothing is about them now
             if (
                 result["episodes_deleted"]
                 or result["third_party_notes_deleted"]

@@ -1,4 +1,9 @@
 import {
+  ENTITY_KINDS,
+  entityNoteGroups,
+  filterNeighboursByMinRelevance,
+  forgetMessage,
+  nodeTypeKey,
   BORN_MS,
   GONE_MS,
   EPISODES_KEY,
@@ -639,5 +644,92 @@ describe('selectionAfterMerge', () => {
     expect(selectionAfterMerge('a', [{ id: 'b' }])).toBeNull();
     expect(selectionAfterMerge('a', [{ id: 'a', goneAt: 5 }])).toBeNull();
     expect(selectionAfterMerge(null, [{ id: 'a' }])).toBeNull();
+  });
+});
+
+
+// ---------------------------------------------------------------- entities
+
+describe('entities on the map', () => {
+  const ent = (id, kind, extra = {}) => ({ id, namespace: 'domain', type: 'entity', kind, label: id, weight: 0.5, active: true, ...extra });
+  const note = (id, type, relevance, extra = {}) => ({ id, label: id, namespace: 'domain', type, kind: 'edge', relation: 'ABOUT', direction: 'in', relevance, ...extra });
+
+  it('keeps the kind of an entity and ignores a bad one', () => {
+    expect(normalizeNode({ id: 'a', type: 'entity', kind: 'person' }).kind).toBe('person');
+    expect(normalizeNode({ id: 'a', type: 'fact', kind: 7 }).kind).toBeUndefined();
+  });
+
+  it('keys entities by kind and everything else by type', () => {
+    expect(nodeTypeKey(ent('a', 'person'))).toBe('entity:person');
+    expect(nodeTypeKey({ type: 'entity' })).toBe('entity:other');
+    expect(nodeTypeKey({ type: 'fact' })).toBe('fact');
+    expect(typeLabel('entity:person')).toBe('Entity: person');
+    expect(typeLabel('fact')).toBe('Fact');
+  });
+
+  it('counts and hides entities per kind', () => {
+    const graph = shapeGraph({
+      nodes: [ent('p1', 'person'), ent('p2', 'person'), ent('s1', 'system'), { id: 'f', namespace: 'domain', type: 'fact', label: 'f' }],
+      links: [],
+      stats: { by_type: { entity: 3, fact: 1 } },
+    });
+    const counts = typeCounts(graph.nodes, graph.stats);
+    expect(counts.find((c) => c.type === 'entity:person').count).toBe(2);
+    expect(counts.find((c) => c.type === 'entity:system').count).toBe(1);
+    expect(counts.find((c) => c.type === 'fact').count).toBe(1);
+    const filtered = filterGraph(graph, { ...DEFAULT_FILTERS, hiddenTypes: ['entity:person'] });
+    expect(filtered.nodes.map((n) => n.id).sort()).toEqual(['f', 's1']);
+    const groups = groupForList(graph.nodes);
+    expect(groups[0].types.map((t) => t.type)).toEqual(['entity:person', 'entity:system', 'fact']);
+  });
+
+  it('colours entities from their own token, shaded by kind, and falls back without one', () => {
+    const palette = { domain: '#7aa2ff', entity: '#f472b6', muted: '#999999' };
+    const person = typeColor('domain', 'entity:person', palette);
+    const project = typeColor('domain', 'entity:project', palette);
+    expect(person).toMatch(/^hsl\(/);
+    expect(person).not.toBe(project);
+    expect(person).not.toBe(typeColor('domain', 'fact', palette));
+    expect(typeColor('domain', 'entity:person', { domain: '#7aa2ff' })).toMatch(/^hsl\(/);
+    expect(ENTITY_KINDS).toContain('organisation');
+    const el = document.createElement('div');
+    el.style.setProperty('--sp-brain-entity', '#010203');
+    expect(readBrainPalette(el, 'dark').entity).toBeTruthy();
+  });
+
+  it('lists the notes about an entity grouped by type, strongest first', () => {
+    const neighbors = [
+      note('weak', 'fact', 0.1),
+      note('strong', 'fact', 0.34),
+      note('mid', 'concept', 0.25),
+      note('tp', 'fact', 0.4, { namespace: 'persona' }),
+      { ...note('other', 'fact', 0.9), relation: 'RELATES_TO' }, // not a note about it
+      { ...note('out', 'fact', 0.9), direction: 'out' },
+    ];
+    const groups = entityNoteGroups(neighbors);
+    expect(groups.map((g) => g.notes.map((n) => n.id))).toEqual([['tp'], ['strong', 'weak'], ['mid']]);
+    expect(groups[0].label).toContain('about a person');
+    // the strength slider applies to the list
+    expect(entityNoteGroups(neighbors, 0.3).map((g) => g.notes.map((n) => n.id))).toEqual([['tp'], ['strong']]);
+    expect(entityNoteGroups(undefined)).toEqual([]);
+  });
+
+  it('applies the strength slider to the detail neighbours (unknown strength stays)', () => {
+    const list = [{ id: 'a', relevance: 0.1 }, { id: 'b', relevance: 0.31 }, { id: 'c' }];
+    expect(filterNeighboursByMinRelevance(list, 0)).toBe(list);
+    expect(filterNeighboursByMinRelevance(list, 0.3).map((n) => n.id)).toEqual(['b', 'c']);
+  });
+
+  it('says that forgetting an entity keeps its notes', () => {
+    expect(forgetMessage({ type: 'entity', label: 'Sparky' })).toMatch(/notes themselves stay/);
+    expect(forgetMessage({ type: 'fact', label: 'X' })).toBe('Sparky will forget "X". This can\'t be undone.');
+    expect(forgetMessage(null)).toBe('');
+  });
+
+  it('labels computed (similar) links on the same scale as stored edges', () => {
+    // the API now sends relevance = cosine x 0.39: a 0.62 cosine is Moderate, a 0.95 one Strong
+    expect(relevanceLabel(0.62 * 0.387)).toBe('Moderate');
+    expect(relevanceLabel(0.95 * 0.387)).toBe('Strong');
+    expect(relevanceLabel(0.55 * 0.387)).toBe('Weak');
   });
 });
