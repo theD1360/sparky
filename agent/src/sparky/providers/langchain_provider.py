@@ -262,7 +262,7 @@ class LangChainProvider(LLMProvider):
 
     @staticmethod
     def _with_memory_tools(
-        tools: Optional[List[BaseTool]],
+        tools: Optional[List[BaseTool]], unattended: bool = False
     ) -> Optional[List[BaseTool]]:
         """Add the in-process long-term memory tools (``search_knowledge``,
         ``get_knowledge_node``) when a database is configured.
@@ -278,7 +278,8 @@ class LangChainProvider(LLMProvider):
         from knowledge_graph.recall import build_memory_tools, is_knowledge_tool_name
 
         kept = [t for t in (tools or []) if not is_knowledge_tool_name(t.name)]
-        return kept + build_memory_tools()
+        # note_finding keeps tool-derived text: never in an unattended run
+        return kept + build_memory_tools(findings=not unattended)
 
     def _provider_model_kwargs(self) -> Dict[str, Any]:
         """Extra model kwargs that only apply to the resolved provider."""
@@ -380,7 +381,9 @@ class LangChainProvider(LLMProvider):
             self._safe_to_original = {}
             self._original_tools = {}
             wrapped_tools: List[BaseTool] = []
-            langchain_tools = self._with_memory_tools(langchain_tools)
+            langchain_tools = self._with_memory_tools(
+                langchain_tools, unattended=bool(self.config.unattended)
+            )
             langchain_tools = self._with_schedule_tools(langchain_tools)
             if langchain_tools:
                 if self.provider_name == GOOGLE_PROVIDER:

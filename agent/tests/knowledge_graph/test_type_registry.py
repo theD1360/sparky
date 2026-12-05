@@ -24,7 +24,7 @@ def _delta(**kw):
 def test_derived_constants_equal_previous_literals():
     from knowledge_graph import schema, self_model, store
 
-    assert schema.DOMAIN_NODE_TYPES == ("concept", "fact", "proposal", "entity")
+    assert schema.DOMAIN_NODE_TYPES == ("concept", "fact", "proposal", "entity", "finding")
     assert schema.PERSONA_NODE_TYPES == ("preference", "trait", "goal", "style", "fact")
     assert schema.DOMAIN_RELATIONS == (
         "RELATES_TO", "SUPPORTS", "CONTRADICTS", "PART_OF", "DEPENDS_ON", "BRIDGES_GAP",
@@ -56,7 +56,7 @@ def test_aliases_importable_from_package():
         "PERSONA_RELATIONS", "USER_ANCHOR_KEY",
     ):
         assert hasattr(kg, name)
-    assert kg.DOMAIN_NODE_TYPES == ("concept", "fact", "proposal", "entity")
+    assert kg.DOMAIN_NODE_TYPES == ("concept", "fact", "proposal", "entity", "finding")
 
 
 def test_registry_covers_anchor_episode_proposal():

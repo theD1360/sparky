@@ -16,7 +16,10 @@ tier is a Redis worker job that reads a checkpoint later, extracts structured
 knowledge with an LLM and writes it to the `kg_nodes` and `kg_edges` tables. The
 background never answers users. The foreground touches the graph in only two ways,
 both at the user's request: the `remember` tool saves a fact at once, and the
-`forget_memory` tool and the Brain "Forget" button delete items.
+`forget_memory` tool and the Brain "Forget" button delete items. The one exception
+is `note_finding`, with which the agent keeps a root cause it found with tools; it is
+private, unverified and never part of the context block (see
+[Findings](knowledge-graph.md#findings-notes-from-tools)).
 
 A chat turn:
 

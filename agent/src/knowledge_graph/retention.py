@@ -123,6 +123,7 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
     result["episodes_deleted"] = 0
     result["third_party_notes_deleted"] = 0
     result["conversation_notes_deleted"] = 0
+    result["findings_deleted"] = 0
     if _postgres_configured():
         try:
             from database.database import get_database_manager
@@ -143,15 +144,21 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
             result["conversation_notes_deleted"] = (
                 await kg.delete_conversation_for_threads(threads)
             )
+            # Findings saved in this chat (tool-derived, private) go with it too.
+            result["findings_deleted"] = (
+                await kg.delete_findings_for_threads(user_id, threads) if user_id else 0
+            )
             if user_id and (
                 result["third_party_notes_deleted"]
                 or result["conversation_notes_deleted"]
+                or result["findings_deleted"]
             ):
                 await kg.prune_orphan_entities(user_id)  # nothing is about them now
             if (
                 result["episodes_deleted"]
                 or result["third_party_notes_deleted"]
                 or result["conversation_notes_deleted"]
+                or result["findings_deleted"]
             ):
                 from knowledge_graph.brain import invalidate_brain_cache
 

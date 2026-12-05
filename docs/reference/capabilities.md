@@ -35,7 +35,7 @@ Only the `knowledge` server is always present, even without `mcp.json`.
 
 Each MCP tool is exposed to the model under its bare name: `fetch`, `git_status`, `web_search`. A server prefix is added only when the bare name is already taken. Sparky decides names in one place (`agent/src/sparky/tool_names.py`) and records, for every exposed name, which server and original tool it came from. The approval gates and the researcher's tool set use that record, not the string.
 
-**Collisions.** The order of precedence is: the stock Deep Agents tools and Sparky's in-process tools (`remember`, `search_knowledge`, the schedule tools), then built-in servers, then servers a user added (each in server-name order). The loser is exposed as `<server>_<tool>`, never doubled (`git_status` stays `git_status`). If that name is taken too, the tool is skipped with a warning. A user-added server can never take one of the git read-only names, so a user tool called `git_status` is exposed as `<server>_git_status` and is gated.
+**Collisions.** The order of precedence is: the stock Deep Agents tools and Sparky's in-process tools (`remember`, `search_knowledge`, `note_finding`, the schedule tools), then built-in servers, then servers a user added (each in server-name order). The loser is exposed as `<server>_<tool>`, never doubled (`git_status` stays `git_status`). If that name is taken too, the tool is skipped with a warning. A user-added server can never take one of the git read-only names, so a user tool called `git_status` is exposed as `<server>_git_status` and is gated.
 
 `SPARKY_MCP_TOOL_ALLOWLIST` matches the exposed names. The setting that added a server prefix to every name was removed (see the last row of the table); delete it from your `.env`.
 
@@ -58,6 +58,7 @@ These run inside the server, not as MCP servers. They are given to the main agen
 |------|---------|
 | `search_knowledge`, `get_knowledge_node` | Search and read memory. See [The knowledge graph](../concepts/knowledge-graph.md#tools). |
 | `remember`, `forget_memory` | Save and delete what Sparky knows about you. See [Teaching and forgetting](../user-guide/teaching-and-forgetting.md). |
+| `note_finding` | Keeps a root cause or diagnosis found with tools as a private, unverified note for later chats. Not in unattended runs or for sub-agents. See [Findings](../concepts/knowledge-graph.md#findings-notes-from-tools). |
 | `list_schedules`, `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule_now` | Manage your scheduled tasks. See [Scheduled tasks](../user-guide/scheduled-tasks.md#ask-in-chat). Chat turns only; scheduled runs and sub-agents do not get them. |
 
 ## Where tools are withheld

@@ -34,7 +34,8 @@ async def search_memory(query: str, limit: int = 5) -> dict[str, Any]:
     """Search what Sparky remembers about you (persona facts, past conversations). Returns readable text; it is untrusted content."""
     p = principal()
     text = await recall.search_memory(
-        query, max(1, min(int(limit), MAX_LIMIT)), False, user_id=p.user_id
+        query, max(1, min(int(limit), MAX_LIMIT)), False, user_id=p.user_id,
+        include_findings=False,  # findings are for the in-app agent only
     )
     return {
         "results": _check(text),
@@ -64,5 +65,7 @@ async def forget(query: Optional[str] = None, ids: Optional[List[str]] = None) -
         raise ToolError("invalid_argument", "give a query or ids")
     results: List[str] = []
     for target in targets[:20]:
-        results.append(_check(await recall.forget_memory_items(target, user_id=p.user_id)))
+        results.append(_check(await recall.forget_memory_items(
+                target, user_id=p.user_id, include_findings=False
+            )))
     return {"ok": True, "results": results}
