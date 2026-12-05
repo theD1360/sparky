@@ -21,6 +21,7 @@
     "react-router-dom": "^6.22.0",
     "react-scripts": "5.0.1",
     "reconnecting-websocket": "^4.4.0",
+    "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
     "three": "^0.187.0",
     "web-vitals": "^2.1.4"
@@ -52,5 +53,16 @@
       "last 1 firefox version",
       "last 1 safari version"
     ]
+  },
+  "jest": {
+    "transformIgnorePatterns": [
+      "/node_modules/(?!(react-markdown|remark-[^/]+|unified|is-plain-obj|bail|trough|vfile[^/]*|unist-[^/]+|mdast-[^/]+|micromark[^/]*|hast-[^/]+|estree-util-[^/]+|decode-named-character-reference|character-entities[^/]*|character-reference-invalid|is-alphabetical|is-alphanumerical|is-decimal|is-hexadecimal|parse-entities|devlop|html-url-attributes|property-information|space-separated-tokens|comma-separated-tokens|trim-lines|ccount|markdown-table|zwitch|escape-string-regexp|longest-streak|stringify-entities|@ungap/structured-clone)/)"
+    ],
+    "moduleNameMapper": {
+      "^unist-util-visit-parents/do-not-use-color$": "<rootDir>/node_modules/unist-util-visit-parents/lib/color.node.js",
+      "^#minpath$": "<rootDir>/node_modules/vfile/lib/minpath.browser.js",
+      "^#minproc$": "<rootDir>/node_modules/vfile/lib/minproc.browser.js",
+      "^#minurl$": "<rootDir>/node_modules/vfile/lib/minurl.browser.js"
+    }
   }
 }

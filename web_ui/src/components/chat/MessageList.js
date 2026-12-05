@@ -4,7 +4,8 @@ import ChatMessage from './ChatMessage';
 import ToolGroup from './ToolGroup';
 import ApprovalCard from './ApprovalCard';
 import { pulseSx } from './animations';
-import { groupMessages, TOOL_ROLES } from './groupMessages';
+import { groupMessages } from './groupMessages';
+import { typingLabel } from './typingLabel';
 
 function TypingIndicator({ label }) {
   return (
@@ -34,7 +35,6 @@ function MessageList({ messages, isTyping, scrollRef, loading = false, onApprova
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
-  const hasTools = messages.some((m) => TOOL_ROLES.has(m.role));
   const lastIndex = items.length - 1;
 
   return (
@@ -81,7 +81,7 @@ function MessageList({ messages, isTyping, scrollRef, loading = false, onApprova
             />
           )
         )}
-        {isTyping && <TypingIndicator label={hasTools ? 'Running tools' : 'Sparky is thinking'} />}
+        {isTyping && <TypingIndicator label={typingLabel(messages)} />}
       </Box>
     </Box>
   );
