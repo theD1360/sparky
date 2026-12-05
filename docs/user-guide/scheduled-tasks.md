@@ -26,7 +26,7 @@ A task starts enabled. Use the switch on its row to pause or enable it, and the 
 
 ## Ask in chat
 
-You can also ask Sparky, for example "Every weekday at 9 summarise the unread headlines". Sparky uses its scheduling tools to create the task. It only creates a *live* schedule when your own words in that message express scheduling intent (words such as remind, schedule, every, daily, weekly, at 9am). Otherwise it creates the task **paused** and tells you to enable it on the Tasks page. It will not edit the prompt or timing of an existing task, or run one, unless you asked for it in your message. Deleting, pausing and renaming are always allowed.
+You can also ask Sparky, for example "Every weekday at 9 summarize the unread headlines". Sparky uses its scheduling tools to create the task. It only creates a *live* schedule when your own words in that message express scheduling intent (words such as remind, schedule, every, daily, weekly, at 9am). Otherwise it creates the task **paused** and tells you to enable it on the Tasks page. It will not edit the prompt or timing of an existing task, or run one, unless you asked for it in your message. Deleting, pausing and renaming are always allowed.
 
 ## Runs and results
 

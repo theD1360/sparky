@@ -25,12 +25,12 @@ If the browser has no microphone support or no WebAssembly, the microphone is di
 
 | What | Size (approximate) | From | Stored in |
 |------|-------------------|------|-----------|
-| Whisper speech model | tens of megabytes for `whisper-tiny` | Hugging Face (`huggingface.co`) | Loaded by the browser when you first use dictation |
+| Whisper speech model | tens of megabytes for `whisper-tiny` | Hugging Face (`huggingface.co`) | Loaded each time you first use dictation after a page load. See the note below. |
 | Each text-to-speech voice | roughly 10 to 50 MB | The voice host used by `@diffusionstudio/vits-web` | The browser's Origin Private File System |
 
-A network that blocks `huggingface.co` stops speech recognition from loading. Downloaded voices are kept and reused. The page must run on `http://localhost` or HTTPS for the browser to allow the microphone.
+A network that blocks `huggingface.co` stops speech recognition from loading. Downloaded voices are kept and reused. The web UI turns off the transformers.js browser cache for the Whisper model (`useBrowserCache = false` in `web_ui/src/utils/transformersConfig.js`), so the model is requested again after every page load. Your browser's ordinary HTTP cache can still serve it. Not measured. The page must run on `http://localhost` or HTTPS for the browser to allow the microphone.
 
-Faster loading needs the page to be served with the headers `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`. Without them it still works but may load slower, and the browser console says so.
+The development server sends the headers `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`, which let the speech model use faster threaded code. A production build that does not send them still works but may be slower, and the browser console says so.
 
 ## Settings summary
 

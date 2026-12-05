@@ -25,7 +25,7 @@ Open **Settings** from the account menu: choose your name at the bottom of the s
 | **Theme** | **System** (follows your operating system), **Dark**, **Light** | System |
 | **Accent** | Spark, Mono, Blue, Green, Purple | Spark |
 
-The accent colours buttons, the active item and highlights. In light mode, Mono uses black text colour instead of a pale grey. The older colour themes (Ocean Blue and others) no longer exist. A browser that still has one stored is switched to Dark.
+The accent colors buttons, the active item and highlights. In light mode, Mono uses black text color instead of a pale grey. The older color themes (Ocean Blue and others) no longer exist. A browser that still has one stored is switched to Dark.
 
 ## Tools
 

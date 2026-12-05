@@ -40,7 +40,7 @@ Messages an app sends never ask for approvals in the web UI. A shell command, gi
 
 ## See what an app did
 
-When an app sends a message into a chat you have open, you see it in that chat with the label "via Claude Code" and then the streamed reply. Admins can read the audit rows (`mcp_audit`).
+When an app sends a message into a chat you have open, you see it in that chat with the label "via <client name>", for example "via Claude Code", and then the streamed reply. Admins can read the audit rows (`mcp_audit`).
 
 ## Revoke an app
 

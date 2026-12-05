@@ -47,7 +47,7 @@ Give a prompt its arguments as `name=value` pairs. For example:
 /deep_dive concept_name=Python
 ```
 
-The argument names are the ones in the table on [Message middleware and slash commands](../concepts/message-middleware.md#prompts-bundled-with-sparky). If you type plain text after the command instead, it is sent as one argument named `input`, which the bundled prompts do not accept. Sparky then tells you the command failed and answers your text as a normal message.
+A value ends at the first space, so `concept_name=Machine learning` sends only `Machine`. Use one word per value. The argument names are the ones in the table on [Message middleware and slash commands](../concepts/message-middleware.md#prompts-bundled-with-sparky). If you type plain text after the command instead, it is sent as one argument named `input`, which the bundled prompts do not accept. Sparky then tells you the command failed and answers your text as a normal message.
 
 `/research <question>` is separate: it is built into Sparky and is not in the list. See [Research mode](research.md).
 
