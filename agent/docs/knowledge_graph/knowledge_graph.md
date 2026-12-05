@@ -573,6 +573,17 @@ server's WebSockets; the open Brain page refetches and merges the result in plac
   data is never returned by this server.
 - The in-process memory tools also search the caller's own persona and the global
   self-model (labelled).
+- In-process `search_knowledge` lists results at or above the per-turn relevance floor
+  (`SPARKY_CONTEXT_MIN_SIMILARITY`, default 0.62; `SPARKY_SEARCH_MIN_SIMILARITY` overrides
+  it) and says "Nothing relevant found" when none pass. One line per note:
+  `- [type] label: summary (strength, origin, id ...)`, strength being strong / good / weak.
+  A node is listed once, a known thing's own notes (including the user's persona notes
+  about it that pass the persona gate) come under it, and blank summaries are dropped.
+- A summary that repeats one claim in several wordings renders as the fullest wording.
+  New wordings are no longer appended when they add nothing (`knowledge_graph.summaries`);
+  `sparky db merge-duplicates` also rewrites existing repeated summaries.
+  `sparky db clean-empty-legacy [--dry-run]` deletes the empty shared concepts that the
+  old-graph migration left (blank summary, no edge, no sources).
 
 ## Prompts
 

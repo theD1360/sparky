@@ -370,6 +370,10 @@ def merge_duplicates_command(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Report what would be merged without writing"
     ),
+    apply: bool = typer.Option(
+        False, "--apply",
+        help="Also rewrite repeated note summaries (they are only reported without it)",
+    ),
 ):
     """Merge a user's duplicate notes and entities.
 
@@ -386,7 +390,9 @@ def merge_duplicates_command(
 
         db_manager = await _get_connected_db_manager()
         try:
-            return await merge_duplicates(KGStore(db_manager), user_id, dry_run=dry_run)
+            return await merge_duplicates(
+                KGStore(db_manager), user_id, dry_run=dry_run, apply_summaries=apply
+            )
         finally:
             await db_manager.close()
 
@@ -404,8 +410,43 @@ def merge_duplicates_command(
     for c in report["claims"]:
         logger.info("%s same claim [%s]: %r <- %r", verb, c["namespace"],
                     c["kept_label"], c["removed_label"])
-    logger.info("✓ %d note/entity node(s) %s (judge errors: %d)", report["removed"],
-                "found" if dry_run else "merged", report["judge_errors"])
+    logger.info("✓ %d note/entity node(s) %s (judge errors: %d); %d repeated summar%s %s",
+                report["removed"], "found" if dry_run else "merged", report["judge_errors"],
+                report["summaries_cleaned"], "y" if report["summaries_cleaned"] == 1 else "ies",
+                "cleaned" if apply and not dry_run else "found (use --apply to rewrite)")
+
+
+@db.command("clean-empty-legacy")
+def clean_empty_legacy_command(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="List the nodes that would be deleted, delete nothing"
+    ),
+):
+    """Delete empty legacy concept/fact nodes left by the old-graph migration.
+
+    Only shared nodes with a blank summary, no edge and no recorded source. Idempotent.
+    """
+    from knowledge_graph.maintenance import remove_empty_legacy_nodes
+    from knowledge_graph.store import KGStore
+
+    async def _run() -> list:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        try:
+            return await remove_empty_legacy_nodes(KGStore(db_manager), dry_run=dry_run)
+        finally:
+            await db_manager.close()
+
+    try:
+        rows = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"Empty legacy node cleanup failed: {e}")
+        raise typer.Exit(1)
+    for r in rows:
+        logger.info("%s %s %r (%s)", "Would delete" if dry_run else "Deleted",
+                    r["node_type"], r["label"], r["legacy_id"])
+    logger.info("✓ %d empty legacy node(s) %s", len(rows), "found" if dry_run else "deleted")
 
 
 @db.command("backfill-entities")

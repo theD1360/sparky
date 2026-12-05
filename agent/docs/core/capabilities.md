@@ -6,7 +6,7 @@ The agent is a Deep Agents agent. Its tools come from a few standard sources.
 
 | Tool | What it does |
 |------|--------------|
-| `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep` | File tools. With the default backend they act on the real workspace (`SPARKY_WORKSPACE`, default `/app`). |
+| `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep` | File tools. With the default backend they act on the real workspace (`SPARKY_WORKSPACE`, default `/app`). `/` is the workspace root, for the git tools too. |
 | `execute` | Runs a shell command in the workspace (default backend `shell` only). |
 | `write_todos` | Planning checklist. |
 | `task` | Delegates to a sub-agent: `researcher` (web search and fetch only, read-only) or `general-purpose`. |

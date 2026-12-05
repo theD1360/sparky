@@ -234,7 +234,7 @@ async def test_entity_is_private_to_its_owner_everywhere(store, users, db_manage
     assert [n["label"] for n in got[ent["id"]]] == ["Sparky merge threshold"]
     # the tools do not show it either
     assert (await search_memory(
-        "Sparky", user_id=B, store=store, embedder=lambda q: unit(7))).startswith("No memory found")
+        "Sparky", user_id=B, store=store, embedder=lambda q: unit(7))).startswith("Nothing relevant found")
     assert (await get_memory_node(str(ent["id"]), user_id=B, store=store)).startswith("Error")
 
 

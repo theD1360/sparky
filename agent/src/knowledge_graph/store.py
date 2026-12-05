@@ -20,6 +20,7 @@ from sqlalchemy import text
 from knowledge_graph import claims as _claims
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph import relevance as _relevance
+from knowledge_graph.summaries import adds_information
 from knowledge_graph.schema import (
     ABOUT_RELATION,
     ENTITY_NODE_TYPE,
@@ -156,7 +157,7 @@ def merge_node_provenance(
 def _merge_summary(existing: Optional[str], new: Optional[str]) -> str:
     existing = (existing or "").strip()
     new = (new or "").strip()
-    if not new or new in existing:
+    if not new or new in existing or not adds_information(existing, new):
         return existing
     if not existing:
         return new[:SUMMARY_CAP]
@@ -760,12 +761,16 @@ class KGStore:
         user_id: Optional[str] = None,
         per_entity: int = 4,
         eligible_only: bool = False,
+        include_owner_persona: bool = False,
         session: Any = None,
     ) -> Dict[uuid.UUID, List[Dict[str, Any]]]:
         """The strongest notes about each entity, by edge relevance, for PROMPTS
         and tools: cited shared notes, the caller's private domain notes and the
-        caller's notes about OTHER people. Never the owner's own persona notes
-        (the persona gate decides those), another user's notes, or private notes
+        caller's notes about OTHER people. The owner's own persona notes only with
+        ``include_owner_persona`` (tools and the brain map; prompts leave them to
+        the persona gate) and then only those that pass that gate (the user's anchor
+        links them with at least ``persona_min_evidence()``). Never another user's
+        notes, or private notes
         of a tainted thread or with instruction-shaped text. With
         ``eligible_only`` (prompts) a note about ANOTHER person must also pass the
         persona evidence gate like owner items: at least
@@ -786,6 +791,22 @@ class KGStore:
             )
             ent_scope = "(t.user_id IS NULL OR t.user_id = :user_id)"
             params["user_id"] = user_id
+            if include_owner_persona:
+                note_scope = (
+                    f"({note_scope} OR (n.namespace = CAST('persona' AS kg_namespace) "
+                    "AND n.user_id = :user_id "
+                    "AND COALESCE(n.provenance->'subject'->>'key', '') = '' "
+                    "AND EXISTS (SELECT 1 FROM kg_edges pe "
+                    "JOIN kg_nodes pa ON pa.id = pe.source_id "
+                    "AND pa.namespace = CAST('persona' AS kg_namespace) "
+                    "AND pa.node_type = 'user' AND pa.user_id = :user_id "
+                    "WHERE pe.target_id = n.id "
+                    "AND pe.namespace = CAST('persona' AS kg_namespace) "
+                    "AND (pe.evidence_count >= :min_evidence "
+                    "OR COALESCE(n.provenance->'sources', '[]'::jsonb) "
+                    "@> CAST('[{\"source\": \"remember\"}]' AS jsonb)))))"
+                )
+                params["min_evidence"] = persona_min_evidence()
         else:
             note_scope = (
                 "(n.namespace = CAST('domain' AS kg_namespace) AND n.user_id IS NULL)"

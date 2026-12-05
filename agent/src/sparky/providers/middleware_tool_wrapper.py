@@ -47,6 +47,13 @@ class MiddlewareToolWrapper(BaseTool):
         """Async execution that routes through middleware."""
         tool_result = await self._execute_tool_callback(self.name, kwargs)
         if tool_result.status == "error":
+            from ..workspace_paths import is_refusal
+
+            if is_refusal(tool_result.message):
+                # Already reported as an error result (TOOL_RESULT status "error"); the
+                # model gets the text as the answer. Raising would only make the retry
+                # middleware repeat a call that refuses the same way.
+                return tool_result.message
             raise Exception(tool_result.message)
         return tool_result.result
 

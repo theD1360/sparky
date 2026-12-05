@@ -73,6 +73,7 @@ from ..agent_runtime import (
 )
 from .base import LLMProvider, ProviderConfig
 from .langchain_callbacks import LangChainEventCallbackHandler
+from ..workspace_paths import WorkspacePathMiddleware
 from .middleware_tool_wrapper import MiddlewareToolWrapper
 
 logger = logging.getLogger(__name__)
@@ -416,6 +417,9 @@ class LangChainProvider(LLMProvider):
             # Build middleware list. The turn-context middleware comes first so every
             # model call (including after tool calls) carries the turn's context.
             middleware: List[Any] = [TurnContextMiddleware()]
+            # File and git tools share one path language (``/`` = the workspace); the
+            # translation runs before the approval gates and permission rules.
+            middleware.append(WorkspacePathMiddleware(wrapped_tools))
 
             # Per-run tool/model call limits: end the run with a final message
             # instead of raising (see sparky.agent_runtime).
@@ -570,6 +574,10 @@ class LangChainProvider(LLMProvider):
                     for t in spec["tools"]
                     if not main_agent_only(getattr(t, "name", "") or "")
                 ]
+            if spec.get("name") != RESEARCHER_SUBAGENT_NAME:  # it has no workspace
+                spec["middleware"] = [
+                    *(spec.get("middleware") or []), WorkspacePathMiddleware(spec["tools"])
+                ]
             resolved.append(spec)
         if not any(sp.get("name") == GENERAL_PURPOSE_SUBAGENT["name"] for sp in resolved):
             # Deep Agents auto-adds a `general-purpose` sub-agent that inherits
@@ -582,7 +590,10 @@ class LangChainProvider(LLMProvider):
                 {
                     **GENERAL_PURPOSE_SUBAGENT,
                     "tools": list(safe_tools),
-                    "middleware": build_call_limits(subagent=True),
+                    "middleware": [
+                        *build_call_limits(subagent=True),
+                        WorkspacePathMiddleware(safe_tools),
+                    ],
                 },
             )
         return resolved

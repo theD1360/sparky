@@ -81,6 +81,55 @@ def _date(value: Any) -> str:
     return str(value)[:10] if value else "unknown date"
 
 
+STRONG, GOOD = 0.75, 0.5
+_PLACEHOLDERS = frozenset({"", "n/a", "na", "none", "null", "unknown", "tbd", "todo", "-", "--", "...", "no description", "no summary"})
+
+
+def _strength(score: Any) -> str:
+    """Words for a 0..1 similarity or relevance: strong / good / weak."""
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return ""
+    return "strong" if value >= STRONG else "good" if value >= GOOD else "weak"
+
+
+def _summary_of(n: Dict[str, Any]) -> str:
+    """The note's summary as one clean text (near-duplicate lines of a merged note
+    collapse to the fullest wording of each claim)."""
+    from knowledge_graph.summaries import clean_summary
+
+    return _clip(clean_summary(str(n.get("summary") or "")))
+
+
+def _has_content(n: Dict[str, Any]) -> bool:
+    """False for a blank or placeholder summary (nothing to tell the model)."""
+    return _summary_of(n).strip().lower() not in _PLACEHOLDERS
+
+
+def _note_line(
+    n: Dict[str, Any], *, score: Any = None, kind: Optional[str] = None,
+    indent: str = "", note: str = "", prefix: str = "",
+) -> str:
+    """One line per note: ``- [type] label: summary (strength, note, id X)``."""
+    bits = [b for b in (_strength(score), note, f"id {n['id']}") if b]
+    return (
+        f"{indent}- {prefix}[{kind or n.get('node_type')}] "
+        f"{_clip(n.get('label'), 120)}: {_summary_of(n)} ({', '.join(bits)})"
+    )
+
+
+def _search_min_similarity() -> float:
+    """Relevance floor of ``search_knowledge``: the one the per-turn context uses
+    (``SPARKY_CONTEXT_MIN_SIMILARITY``) unless ``SPARKY_SEARCH_MIN_SIMILARITY`` says
+    otherwise."""
+    if (os.getenv("SPARKY_SEARCH_MIN_SIMILARITY") or "").strip():
+        return _env_float("SPARKY_SEARCH_MIN_SIMILARITY", DEFAULT_SEARCH_MIN_SIMILARITY)
+    from sparky.context_assembler import DEFAULT_MIN_SIMILARITY
+
+    return _env_float("SPARKY_CONTEXT_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY) or DEFAULT_MIN_SIMILARITY
+
+
 def _default_store() -> Any:
     from database.database import get_database_manager
     from knowledge_graph.store import KGStore
@@ -146,7 +195,7 @@ def _self_status(n: Dict[str, Any]) -> str:
 
 
 async def _self_lines(
-    store: Any, embedding: List[float], top_k: int, min_sim: float
+    store: Any, embedding: List[float], top_k: int, min_sim: float, seen: set
 ) -> List[str]:
     """Lines about the agent's own learned self-model (labelled); never raises."""
     try:
@@ -154,21 +203,23 @@ async def _self_lines(
     except Exception:
         logger.debug("self-model search unavailable", exc_info=True)
         return []
-    if not rows:
-        return []
-    out = ["About yourself (your own learned self-model, not about the user):"]
-    for n in rows:
-        sim = n.get("similarity")
-        sim_txt = f", similarity {float(sim):.2f}" if sim is not None else ""
+    out = []
+    for n in rows or []:
+        if n["id"] in seen or not _has_content(n):
+            continue
+        seen.add(n["id"])
         out.append(
-            f"- {_clip(n.get('label'), 120)} [self/{n.get('node_type')}, "
-            f"{_self_status(n)}]: {_clip(n.get('summary'))} (id {n['id']}{sim_txt})"
+            _note_line(
+                n, score=n.get("similarity"), kind=f"self/{n.get('node_type')}",
+                note=_self_status(n),
+            )
         )
-    return out
+    return ["About yourself (your own learned self-model, not about the user):"] + out if out else []
 
 
 async def _conversation_lines(
-    store: Any, user_id: str, embedding: List[float], top_k: int, min_sim: float
+    store: Any, user_id: str, embedding: List[float], top_k: int, min_sim: float,
+    seen: set,
 ) -> List[str]:
     """The caller's own conversation-derived knowledge, under its own label and
     never mixed into the cited list. Unsafe text and rows that are not the
@@ -183,35 +234,35 @@ async def _conversation_lines(
         return []
     out: List[str] = []
     for n in rows or []:
+        if n["id"] in seen or not _has_content(n):
+            continue
         if not is_conversation_provenance(n.get("provenance")):
             continue
         if n.get("user_id") not in (None, user_id):
             continue
         if not conversation_text_is_safe(n.get("label"), n.get("summary")):
             continue
-        sim = n.get("similarity")
-        sim_txt = f", similarity {float(sim):.2f}" if sim is not None else ""
+        seen.add(n["id"])
         out.append(
-            f"- {_clip(n.get('label'), 120)} [{n.get('node_type')}]: "
-            f"{_clip(n.get('summary'))} "
-            f"({_conversation_origin_label(n.get('provenance'))}; id {n['id']}{sim_txt})"
+            _note_line(
+                n, score=n.get("similarity"),
+                note=_conversation_origin_label(n.get("provenance")),
+            )
         )
     return [CONVERSATION_LABEL + ":"] + out if out else []
 
 
-def _entity_note_line(note: Dict[str, Any]) -> str:
+def _entity_note_line(note: Dict[str, Any], score: Any = None) -> str:
     prov = note.get("provenance") if isinstance(note.get("provenance"), dict) else {}
     about = _subject_label(prov) if note.get("namespace") == "persona" else None
     private = bool(note.get("user_id"))
-    where = (
-        "private note about another person, NOT a fact about the user"
-        if about
-        else (_conversation_origin_label(prov) if private else "cited knowledge")
-    )
-    return (
-        f"  - {_clip(note.get('label'), 120)} [{note.get('node_type')}]: "
-        f"{_clip(note.get('summary'))} ({where}; id {note['id']})"
-    )
+    if about:
+        where = "private note about another person, NOT a fact about the user"
+    elif note.get("namespace") == "persona":
+        where = "about the user"
+    else:
+        where = _conversation_origin_label(prov) if private else "cited knowledge"
+    return _note_line(note, score=score, indent="  ", note=where)
 
 
 async def _entity_lines(
@@ -221,10 +272,11 @@ async def _entity_lines(
     embedding: Optional[List[float]],
     top_k: int,
     min_sim: float,
+    seen: set,
 ) -> List[str]:
     """Known things (people, projects, ...) named in the query or close to it,
-    each with its strongest notes. Private ones only for their owner; never
-    raises."""
+    each with its strongest notes (including the user's own notes about it). Private
+    ones only for their owner; adds every id it prints to ``seen``; never raises."""
     try:
         from knowledge_graph.entities import entities_mentioned, entity_info
 
@@ -238,17 +290,16 @@ async def _entity_lines(
                     "domain", embedding, user_id=uid, threshold=max(min_sim, 0.7),
                     limit=3, node_types=["entity"], private=private,
                 )
-        seen: set = set()
         entities = []
         for e in found:
-            if e["id"] not in seen:
-                seen.add(e["id"])
+            if e["id"] not in seen and e["id"] not in {x["id"] for x in entities}:
                 entities.append(e)
         entities = entities[: max(1, min(top_k, 5))]
         if not entities:
             return []
         notes = await store.entity_notes(
-            [e["id"] for e in entities], user_id=user_id, per_entity=5
+            [e["id"] for e in entities], user_id=user_id, per_entity=5,
+            include_owner_persona=True,
         )
         out = ["Known things (people, projects, products...) and what is known about them:"]
         for e in entities:
@@ -259,14 +310,20 @@ async def _entity_lines(
             ]
             if not conversation_text_is_safe(e.get("label")):
                 continue
+            seen.add(e["id"])
             alias = f"; also called {', '.join(info['aliases'][:4])}" if info["aliases"] else ""
             out.append(
                 f"- {_clip(e.get('label'), 120)} [{info['kind']}{alias}] "
                 f"(id {e['id']}{', private' if private_e else ''})"
             )
-            rows = notes.get(e["id"], [])
-            out.extend(_entity_note_line(n) for n in rows)
-            if not rows:
+            shown = 0
+            for n in notes.get(e["id"], []):
+                if n["id"] in seen or not _has_content(n):
+                    continue
+                seen.add(n["id"])
+                shown += 1
+                out.append(_entity_note_line(n, n.get("relevance")))
+            if not shown:
                 out.append("  - (no notes linked yet)")
         return out if len(out) > 1 else []
     except Exception:
@@ -283,14 +340,19 @@ async def search_memory(
     store: Any = None,
     embedder: Optional[Callable[[str], List[float]]] = None,
 ) -> str:
-    """Search memory and return readable text. Never raises."""
+    """Search memory and return readable text. Never raises.
+
+    Only results at or above the relevance floor (``_search_min_similarity``) are
+    listed; a node appears once, under the first section that shows it (a known
+    thing's own notes come first); blank summaries are dropped.
+    """
     query = (query or "").strip()
     if not query and not recent:
         return "Error: give a query, or set recent=true to list recent conversations."
     top_k = max(1, min(int(top_k or 5), MAX_TOP_K))
     try:
         store = store or _default_store()
-        min_sim = _env_float("SPARKY_SEARCH_MIN_SIMILARITY", DEFAULT_SEARCH_MIN_SIMILARITY)
+        min_sim = _search_min_similarity()
         embedding = None
         if query:
             embedder = embedder or _default_embedder()
@@ -303,7 +365,14 @@ async def search_memory(
                     "unavailable); memory search is temporarily unavailable."
                 )
 
-        lines: List[str] = []
+        seen: set = set()
+        # A known thing's notes are printed under it, so it is built first and its ids
+        # keep the other sections from repeating them; the sections print in this order.
+        entity_block = await _entity_lines(
+            store, user_id, query, embedding, top_k, min_sim, seen
+        )
+        persona_block: List[str] = []
+        others_block: List[str] = []
         episodes: List[Dict[str, Any]] = []
         if user_id:
             if recent or embedding is None:
@@ -316,31 +385,31 @@ async def search_memory(
                 persona = await store.persona_search(
                     user_id, embedding, k=top_k, min_similarity=min_sim
                 )
-                if persona:
-                    lines.append("About the user (stated or learned):")
-                    for n in persona:
-                        lines.append(
-                            f"- {_clip(n.get('label'), 120)} [{n.get('node_type')}]: "
-                            f"{_clip(n.get('summary'))} "
-                            f"(id {n['id']}, similarity {float(n['similarity']):.2f})"
-                        )
+                for n in persona or []:
+                    if n["id"] in seen or not _has_content(n):
+                        continue
+                    seen.add(n["id"])
+                    persona_block.append(_note_line(n, score=n.get("similarity")))
                 finder = getattr(store, "third_party_search", None)
                 others = (
                     await finder(user_id, embedding, k=top_k, min_similarity=min_sim)
                     if finder
                     else []
                 )
-                if others:
-                    lines.append(
-                        "Notes about OTHER people (private; NOT facts about the user):"
+                for n in others or []:
+                    if n["id"] in seen or not _has_content(n):
+                        continue
+                    seen.add(n["id"])
+                    line = _note_line(
+                        n, score=n.get("similarity"),
+                        prefix=f"{_subject_label(n.get('provenance')) or 'About someone else'}: ",
                     )
-                    for n in others:
-                        lines.append(
-                            f"- {_subject_label(n.get('provenance')) or 'About someone else'}: "
-                            f"{_clip(n.get('label'), 120)} [{n.get('node_type')}]: "
-                            f"{_clip(n.get('summary'))} "
-                            f"(id {n['id']}, similarity {float(n['similarity']):.2f})"
-                        )
+                    others_block.append(line)
+        lines: List[str] = []
+        if persona_block:
+            lines += ["About the user (stated or learned):"] + persona_block
+        if others_block:
+            lines += ["Notes about OTHER people (private; NOT facts about the user):"] + others_block
         if episodes:
             lines.append("Past conversations:")
             lines.extend(_episode_line(e) for e in episodes)
@@ -351,43 +420,47 @@ async def search_memory(
             )
             # Belt and braces: a conversation-derived (private) node is never
             # listed among the cited, shared knowledge.
-            domain = [
-                n for n in domain or []
-                if not is_conversation_provenance(n.get("provenance"))
-            ]
-            if domain:
-                lines.append("Shared knowledge:")
-                for n in domain:
-                    prov = n.get("provenance") or {}
-                    kind = "unverified hypothesis" if n.get("node_type") == "proposal" else n.get("node_type")
-                    line = (
-                        f"- {_clip(n.get('label'), 120)} [{kind}]: "
-                        f"{_clip(n.get('summary'))} "
-                        f"(id {n['id']}, similarity {float(n['similarity']):.2f})"
+            shared: List[str] = []
+            for n in domain or []:
+                if is_conversation_provenance(n.get("provenance")):
+                    continue
+                if n["id"] in seen or not _has_content(n):
+                    continue
+                seen.add(n["id"])
+                prov = n.get("provenance") or {}
+                kind = "unverified hypothesis" if n.get("node_type") == "proposal" else n.get("node_type")
+                line = _note_line(n, score=n.get("similarity"), kind=kind)
+                urls = list(prov.get("source_urls") or [])[:2]
+                if urls:
+                    line += " sources: " + ", ".join(urls)
+                related = [
+                    f"{nb.get('relation')} {nb.get('label')}"
+                    + (
+                        f" (relevance {float(nb['relevance']):.2f})"
+                        if nb.get("relevance") is not None
+                        else ""
                     )
-                    urls = list(prov.get("source_urls") or [])[:2]
-                    if urls:
-                        line += " sources: " + ", ".join(urls)
-                    related = [
-                        f"{nb.get('relation')} {nb.get('label')}"
-                        + (
-                            f" (relevance {float(nb['relevance']):.2f})"
-                            if nb.get("relevance") is not None
-                            else ""
-                        )
-                        for nb in (n.get("neighbors") or [])[:3]
-                    ]
-                    if related:
-                        line += " related: " + "; ".join(related)
-                    lines.append(line)
+                    for nb in (n.get("neighbors") or [])[:3]
+                ]
+                if related:
+                    line += " related: " + "; ".join(related)
+                shared.append(line)
+            if shared:
+                lines += ["Shared knowledge:"] + shared
         if embedding is not None and user_id:
-            lines.extend(await _conversation_lines(store, user_id, embedding, top_k, min_sim))
-        lines.extend(await _entity_lines(store, user_id, query, embedding, top_k, min_sim))
+            lines.extend(
+                await _conversation_lines(store, user_id, embedding, top_k, min_sim, seen)
+            )
+        lines.extend(entity_block)
         if embedding is not None:
-            lines.extend(await _self_lines(store, embedding, top_k, min_sim))
+            lines.extend(await _self_lines(store, embedding, top_k, min_sim, seen))
         if not lines:
-            what = f"'{query}'" if query else "recent conversations"
-            return f"No memory found for {what}."
+            if not query:
+                return "No memory found for recent conversations."
+            return (
+                f"Nothing relevant found for '{query}' "
+                f"(nothing scored {min_sim:.2f} or higher)."
+            )
         return "\n".join(lines)
     except Exception as e:
         logger.warning("search_knowledge failed: %s: %s", type(e).__name__, e, exc_info=True)
@@ -498,7 +571,9 @@ async def get_memory_node(
             if info["aliases"]:
                 out.append("also called: " + ", ".join(info["aliases"]))
             notes = (
-                await store.entity_notes([parsed], user_id=user_id, per_entity=20)
+                await store.entity_notes(
+                    [parsed], user_id=user_id, per_entity=20, include_owner_persona=True
+                )
             ).get(parsed, [])
             out.append(f"notes about it ({len(notes)}):" if notes else "no notes linked yet")
             out.extend(_entity_note_line(n) for n in notes)

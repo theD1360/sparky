@@ -18,6 +18,17 @@ facilities. `LangChainProvider.initialize_model` passes the result to
 scratch areas (`/large_tool_results/`, `/conversation_history/`, `/blobs/`) in
 checkpointed state, so they never appear as files in the workspace.
 
+**One root for file and git tools.** `/` is the workspace for both. The git MCP server
+works on real paths and only accepts the workspace repository, so `sparky.workspace_paths`
+translates the model's arguments: `repo_path` is optional and `""`, `.`, `/`, a relative
+path, a virtual path (`/agent`) and the real path (`/app/agent`) all become a real path
+inside the workspace (`git_add` `files` the same); `..` escapes and anything outside
+(`/etc`) are refused with a message naming the valid form. File tools given a real
+`/app/...` path get it rewritten to `/...`. A middleware does this to the model's tool
+calls before the approval gates and the file permission rules run, so a gate, a deny rule
+and the approval card all see the path that will really be used; gating is unchanged.
+The git tools also translate at call time, so they stay confined without the middleware.
+
 `execute` settings: `SPARKY_EXECUTE_TIMEOUT` (default 120 s) and
 `SPARKY_EXECUTE_MAX_OUTPUT_BYTES` (default 100000). The model can pass a longer
 per-call timeout (Deep Agents allows up to 3600 s). Commands start with a minimal
