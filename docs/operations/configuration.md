@@ -115,9 +115,11 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_PERSONA_CACHE_TTL_SECONDS` | `3600` | Lifetime of the cached persona. |
 | `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold. |
 | `SPARKY_FINDINGS_MAX` | `200` | Findings (`note_finding`) one user may hold. At the cap new ones are refused; old ones are never deleted automatically. |
-| `SPARKY_SELF_MIN_EVIDENCE` | `3` | Distinct chats a self-model item needs to become active. |
-| `SPARKY_SELF_MAX_ITEMS` | `12` | Most self-model items in each turn's context. |
-| `SPARKY_SELF_CACHE_TTL_SECONDS` | `300` | Lifetime of the cached self-model. |
+| `SPARKY_SELF_MIN_EVIDENCE` | `2` | Distinct chats a lesson Sparky drew himself (or a fact) needs to become active. A user's own explicit note, and a view Sparky records or states himself, is active after one sighting, in a thread free of outside content. |
+| `SPARKY_SELF_MAX_ITEMS` | `12` | Most lessons and facts from the self-model in each turn's context. |
+| `SPARKY_SELF_MAX_VIEWS` | `10` | Most of Sparky's own views (opinions, interests, traits, values) in each turn's context, strongest and most recent first. |
+| `SPARKY_SELF_MAX_NODES` | `300` | Self-model items one user may hold. At the cap new ones are refused; merges into existing ones continue. |
+| `SPARKY_SELF_CACHE_TTL_SECONDS` | `300` | Lifetime of each user's cached self-model. |
 | `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbors with weaker connection strength are left out of the context. |
 | `SPARKY_KG_SAME_CLAIM_THRESHOLD` | `0.72` | Cosine from which two notes of one scope that share an entity (or, for persona, the subject) are put to the model's "same claim?" question. |
 | `SPARKY_KG_PRIVATE_NOTE_MERGE_THRESHOLD` | `0.80` | Lower merge bar (instead of 0.88) for a private note whose label shares most of its words with an existing one. Still needs the model's yes. |

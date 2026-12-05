@@ -1,5 +1,6 @@
 import {
   ENTITY_KINDS,
+  KNOWN_TYPES,
   entityNoteGroups,
   filterNeighboursByMinRelevance,
   forgetMessage,
@@ -170,6 +171,33 @@ describe('colours', () => {
     expect(typeColor('domain', 'brand_new', palette)).toBe(typeColor('domain', 'brand_new', palette));
     expect(typeColor('weird', 'x', palette)).toMatch(/^hsl\(/);
     expect(namespaceColor('weird', palette)).toBe('#a3a3a0');
+  });
+
+  test('the self namespace knows its reflection types and gives each a distinct shade', () => {
+    expect(KNOWN_TYPES.self).toEqual(expect.arrayContaining(['lesson', 'self_trait', 'self_fact', 'value', 'opinion', 'interest']));
+    const colors = KNOWN_TYPES.self.map((t) => typeColor('self', t, palette));
+    expect(new Set(colors).size).toBe(KNOWN_TYPES.self.length);
+    expect(typeLabel('opinion')).toBe('Opinion');
+    expect(typeLabel('interest')).toBe('Interest');
+  });
+
+  test('self views are counted per type so the legend and filters list them', () => {
+    const g = shapeGraph({
+      nodes: [
+        node('o', { namespace: 'self', type: 'opinion', label: 'I think plain words win', active: true }),
+        node('i', { namespace: 'self', type: 'interest', label: 'I like the Brain map', active: true }),
+        node('l', { namespace: 'self', type: 'lesson', label: 'Be brief', active: true }),
+      ],
+      links: [{ id: 'e1', source: 'i', target: 'o', kind: 'similar', weight: 0.5, relevance: 0.5 }],
+      stats: { nodes: 3, links: 1, by_namespace: { self: 3 }, by_type: { opinion: 1, interest: 1, lesson: 1 }, truncated: false },
+    });
+    const counts = typeCounts(g.nodes, {});
+    expect(counts).toEqual(expect.arrayContaining([
+      { type: 'opinion', count: 1 },
+      { type: 'interest', count: 1 },
+      { type: 'lesson', count: 1 },
+    ]));
+    expect(g.links).toHaveLength(1); // the self cluster arrives connected
   });
 
   test('namespaces differ in hue', () => {

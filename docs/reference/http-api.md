@@ -79,8 +79,8 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 | `GET /api/brain/graph?namespaces=domain,persona,self&limit=1500&include_episodes=false` | token | `{nodes, links, stats, generated_at}`. `limit` is clamped to 1 to 5000. `400` for an unknown namespace. |
 | `GET /api/brain/node/{id}` | token | `{node, neighbors, can_forget}`. `404` if unknown or not visible to you. |
 | `DELETE /api/brain/node/{id}` | token | Forget an item. `204`, allowed when `can_forget` is true. |
-| `GET /api/self-model` | token | The active self-model items. Admins also get pending ones with ids and evidence counts. |
-| `DELETE /api/self-model/{id}` | admin | Remove one self-model item. |
+| `GET /api/self-model` | token | Your own self-model items, `{active, pending}`, each with its id, type, label, summary and evidence count. Never another user's. |
+| `DELETE /api/self-model/{id}` | token | Remove one of your own self-model items. `404` for anyone else's. |
 
 Entities come back as nodes with `type: "entity"` and a `kind`; the node detail adds `aliases` and lists the notes about the entity as neighbors. `DELETE` on an entity removes it and its `ABOUT` links, not the notes. The shapes and rules are in [The knowledge graph](../concepts/knowledge-graph.md#brain-map-api).
 

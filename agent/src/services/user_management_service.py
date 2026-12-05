@@ -13,13 +13,14 @@ from services.auth_service import get_password_hash, verify_password
 logger = logging.getLogger(__name__)
 
 
-def _self_roles_changed() -> None:
-    """Roles/users changed: the cached self-model was gated on the old ones."""
+def _self_user_removed(user_id: str) -> None:
+    """A user is gone: drop their cached self-model (their self nodes are deleted
+    by ``purge_user``)."""
     try:
         from knowledge_graph.self_model import invalidate_self_cache
 
-        invalidate_self_cache()
-    except Exception:  # never fail a role change over a cache
+        invalidate_self_cache(user_id)
+    except Exception:  # never fail a user deletion over a cache
         logger.debug("Could not invalidate the self-model cache", exc_info=True)
 
 
@@ -96,7 +97,6 @@ class UserManagementService:
                 self.db.add(user_role)
 
             await self.db.commit()
-            _self_roles_changed()
             await self.db.refresh(user)
 
             logger.info(f"Created user: {username} (id: {user.id})")
@@ -245,7 +245,6 @@ class UserManagementService:
                 user.extradata = current_metadata
 
             await self.db.commit()
-            _self_roles_changed()
             await self.db.refresh(user)
 
             logger.info(f"Updated user: {user_id}")
@@ -273,7 +272,7 @@ class UserManagementService:
 
             await self.db.delete(user)
             await self.db.commit()
-            _self_roles_changed()
+            _self_user_removed(user_id)
 
             logger.info(f"Deleted user: {user_id}")
             return True
@@ -349,7 +348,6 @@ class UserManagementService:
             user_role = UserRole(user_id=user_id, role=role)
             self.db.add(user_role)
             await self.db.commit()
-            _self_roles_changed()
 
             logger.info(f"Assigned role '{role}' to user {user_id}")
             return True
@@ -384,7 +382,6 @@ class UserManagementService:
 
             await self.db.delete(user_role)
             await self.db.commit()
-            _self_roles_changed()
 
             logger.info(f"Removed role '{role}' from user {user_id}")
             return True

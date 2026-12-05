@@ -45,7 +45,10 @@ def test_derived_constants_equal_previous_literals():
     assert store._MERGEABLE_TYPES == [
         "concept", "fact", "preference", "trait", "goal", "style", "fact",
     ]
-    assert self_model.SELF_NODE_TYPES == ("lesson", "self_trait", "self_fact", "value")
+    assert self_model.SELF_NODE_TYPES == (
+        "lesson", "self_trait", "self_fact", "value", "opinion", "interest",
+    )
+    assert self_model.REFLECTION_TYPES == ("opinion", "interest", "self_trait", "value")
 
 
 def test_aliases_importable_from_package():

@@ -132,6 +132,28 @@ describe('states', () => {
 describe('with WebGL', () => {
   beforeEach(() => isWebGLAvailable.mockReturnValue(true));
 
+  test('the legend lists the self reflection types next to lessons and the self cluster is connected', async () => {
+    api.fetchBrainGraph.mockResolvedValue(graph({
+      nodes: [
+        node('s1', { namespace: 'self', type: 'lesson', label: 'Be brief' }),
+        node('s2', { namespace: 'self', type: 'opinion', label: 'I think plain words win' }),
+        node('s3', { namespace: 'self', type: 'interest', label: 'I like the Brain map' }),
+        node('s4', { namespace: 'self', type: 'self_trait', label: 'I tend to run long' }),
+        node('s5', { namespace: 'self', type: 'value', label: 'I value honesty' }),
+      ],
+      links: [
+        { id: 'a', source: 's2', target: 's3', kind: 'similar', relation: '', weight: 0.6 },
+        { id: 'b', source: 's3', target: 's4', kind: 'similar', relation: '', weight: 0.6 },
+        { id: 'c', source: 's4', target: 's5', kind: 'edge', relation: 'ABOUT', weight: 0.6 },
+      ],
+      stats: { nodes: 5, links: 3, by_namespace: { self: 5 }, by_type: { lesson: 1, opinion: 1, interest: 1, self_trait: 1, value: 1 }, truncated: false },
+    }));
+    renderPage();
+    const legend = await screen.findByLabelText('Legend');
+    ['Lesson', 'Opinion', 'Interest', 'Self trait', 'Value'].forEach((t) => expect(within(legend).getByText(t)).toBeInTheDocument());
+    expect(await screen.findByTestId('graph')).toHaveTextContent('5 nodes 3 links');
+  });
+
   test('shows the canvas with an aria-label, and the list view toggle swaps it', async () => {
     renderPage();
     const canvas = await screen.findByTestId('graph');

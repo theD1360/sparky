@@ -995,9 +995,10 @@ class AgentOrchestrator:
         return isinstance(source, dict) and source.get("kind") == "mcp"
 
     def _self_writes_allowed(self) -> bool:
-        """May ``remember(about="self")`` write during this turn? Only an attended
-        chat turn of a real user that is not MCP-sourced (the thread's durable
-        taint marker is checked again by the writer)."""
+        """May ``remember(about="self")`` or ``reflect`` write during this turn? Only
+        an attended chat turn of a real user that is not MCP-sourced (the thread's
+        durable taint marker is checked again by the writer; a research run is
+        refused through ``CURRENT_RESEARCH_TURN``)."""
         config = getattr(self.provider, "config", None)
         return bool(
             not self._autonomous
@@ -1235,6 +1236,8 @@ class AgentOrchestrator:
         """Run ``call`` (a provider turn or resume) with the turn's ContextVars set, then
         finish the turn: events, token usage and the background compile."""
         from knowledge_graph.recall import (
+            CURRENT_REFLECTIONS,
+            CURRENT_RESEARCH_TURN,
             CURRENT_SELF_WRITES_OK,
             CURRENT_THREAD_ID,
             CURRENT_USER_ID,
@@ -1251,6 +1254,10 @@ class AgentOrchestrator:
         # Set explicitly per top-level turn (the default is False): only an
         # attended, non-MCP turn may write self notes.
         self_token = CURRENT_SELF_WRITES_OK.set(self._self_writes_allowed())
+        # A research run never writes the self-model (``remember(about="self")``,
+        # ``reflect``); findings are not affected.
+        research_token = CURRENT_RESEARCH_TURN.set(mode == "research")
+        reflections_token = CURRENT_REFLECTIONS.set({"new": 0})
         speaker_token = CURRENT_SPEAKER.set(self._turn_speaker)
         try:
             response = await call()
@@ -1270,6 +1277,8 @@ class AgentOrchestrator:
             CURRENT_USER_TEXT.reset(text_token)
             CURRENT_THREAD_ID.reset(thread_token)
             CURRENT_SELF_WRITES_OK.reset(self_token)
+            CURRENT_RESEARCH_TURN.reset(research_token)
+            CURRENT_REFLECTIONS.reset(reflections_token)
             CURRENT_SPEAKER.reset(speaker_token)
         self._history_checked = True
 

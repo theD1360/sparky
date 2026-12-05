@@ -36,7 +36,7 @@ Logging out removes the tokens from your browser. The server does not keep a rev
 
 ### Roles
 
-Two roles are used: `admin` and `user`. An admin can use the admin page, manage users, change the system MCP servers and edit Sparky's self-model (see [Brain: Forget](brain.md#forget)). A user can use everything else. A user's data is private to them: other users, admins included, cannot read their chats through the API.
+Two roles are used: `admin` and `user`. An admin can use the admin page, manage users, and change the system MCP servers. Nobody, an admin included, can see or edit another user's self-model: it is private to each user (see [Brain: Forget](brain.md#forget)). A user can use everything else. A user's data is private to them: other users, admins included, cannot read their chats through the API.
 
 ## Manage users in the web UI
 

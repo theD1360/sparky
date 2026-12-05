@@ -82,6 +82,7 @@ async def test_sparky_tools_run_next_to_the_builtins():
         "remember": "remember",
         "forget_memory": "forget_memory",
         "note_finding": "note_finding",
+        "reflect": "reflect",
     }
     bound = _ScriptedModel.bound_tool_names
     assert len(bound) == len(set(bound))

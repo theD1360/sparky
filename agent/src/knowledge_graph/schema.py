@@ -22,6 +22,8 @@ from knowledge_graph.self_model import (
     MAX_SELF_NODES_PER_COMPILE,
     MAX_SELF_SUMMARY_CHARS,
     SELF_NODE_TYPES,
+    is_reflection_type,
+    is_safe_self_quote,
     is_safe_self_text,
     normalize_for_screen,
 )
@@ -939,7 +941,7 @@ def _clean_self_nodes(
     nodes: List[NodeCandidate], drops: Optional[Counter] = None
 ) -> List[NodeCandidate]:
     """Self nodes: valid type, a verbatim snippet, short text, and nothing about
-    permissions, safety, secrets, tools or obedience (checked in code)."""
+    permissions, safety, secrets, running things or obedience (checked in code)."""
     drops = Counter() if drops is None else drops
     cleaned, _ = _clean_nodes(nodes, "self", require_citation=False, drops=drops)
     out: List[NodeCandidate] = []
@@ -952,7 +954,14 @@ def _clean_self_nodes(
         if not node.snippet:
             drops[DROP_NO_SNIPPET] += 1
             continue
-        if not is_safe_self_text(label, summary, node.snippet):
+        # The note text is screened as a description (and, for a view of the
+        # assistant's own, as a first-person one); the quote only for content,
+        # since a user may quote "you're too wordy".
+        # Screened BEFORE truncation: an over-long view is refused, never cut down
+        # to whatever part happens to pass.
+        if not is_safe_self_text(
+            node.label, node.summary, reflection=is_reflection_type(node.node_type)
+        ) or not is_safe_self_quote(node.snippet):
             drops[DROP_UNSAFE_SELF_TEXT] += 1
             continue
         out.append(
@@ -1054,7 +1063,7 @@ def _clean_nodes(
                     speaker=speaker,
                     subject_name=subject_name,
                     verified=bool(node.verified) and not require_citation,
-                    about=[] if namespace == "self" else clean_about(node.about),
+                    about=clean_about(node.about),
                 )
             )
         except Exception:  # pragma: no cover - defensive against odd model output

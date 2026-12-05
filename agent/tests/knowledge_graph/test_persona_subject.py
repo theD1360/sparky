@@ -643,11 +643,7 @@ class TestWithDatabase:
         async def _db():
             yield object()
 
-        async def _admin(user, db):
-            return False
-
         monkeypatch.setattr("servers.chat.routes.brain._store", lambda: store)
-        monkeypatch.setattr("servers.chat.routes.brain._is_admin", _admin)
         monkeypatch.setattr("servers.chat.routes.brain.emit_resource_event", AsyncMock())
         monkeypatch.setattr(brain, "_redis", lambda: fakeredis.FakeRedis())
         import commands.bus_config as bc

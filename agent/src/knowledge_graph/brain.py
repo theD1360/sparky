@@ -11,9 +11,12 @@ Visibility (one rule set, enforced here and nowhere else)
       and only their owner may forget them.
     * ``persona`` nodes: the caller's own only (episodes, the per-chat rolling
       summaries, are not shown).
-    * ``self`` nodes: ACTIVE ones for everyone, PENDING ones for admins only. The
-      self-model gate and read-time safety screen are reused through
-      ``KGStore.list_self``; a node that fails the screen is never shown.
+    * ``self`` nodes: the caller's OWN only, active and pending (``active``
+      tells them apart); nobody sees another user's. The self-model gate and
+      read-time safety screen are reused through ``KGStore.list_self``; a node
+      that fails the screen is never shown. ``ABOUT`` edges from a self view to
+      one of the caller's entities and the computed ``similar`` links connect them
+      like any other cluster.
     Edges and ``similar`` links only connect two visible nodes, so nothing about
     another user's persona can leak through them. Provenance, user ids, thread
     ids and quotes never leave this module.
@@ -292,12 +295,11 @@ def _self_node(r: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def _visible_self(store: Any, admin: bool) -> Dict[str, Dict[str, Any]]:
+async def _visible_self(store: Any, user_id: str) -> Dict[str, Dict[str, Any]]:
+    """The caller's own self nodes that pass the safety screen."""
     out: Dict[str, Dict[str, Any]] = {}
-    for r in await store.list_self():
+    for r in await store.list_self(user_id):
         if not r.get("safe"):
-            continue
-        if not r["active"] and not admin:
             continue
         out[str(r["id"])] = r
     return out
@@ -366,7 +368,7 @@ async def load_visible(
                 nodes[str(r["id"])]["kind"] = r["kind"] or "other"
     sql_ids = set(nodes)
     if SELF_NAMESPACE in namespaces:
-        for sid, r in (await _visible_self(store, admin)).items():
+        for sid, r in (await _visible_self(store, user_id)).items():
             nodes[sid] = _self_node(r)
             total += 1
 
@@ -807,26 +809,13 @@ def _sources(provenance: Any) -> List[Dict[str, str]]:
     return out
 
 
-async def self_node_is_active(store: Any, node_id: Any) -> bool:
-    """Whether a self node is ACTIVE (on everybody's map); a pending one is admin-only.
-    Unknown or unreadable counts as active, so a deletion is never under-announced."""
-    try:
-        target = str(node_id)
-        for r in await store.list_self():
-            if str(r["id"]) == target:
-                return bool(r["active"])
-        return False
-    except Exception:
-        return True
-
-
 def can_forget(node: Dict[str, Any], admin: bool) -> bool:
     if node["namespace"] == "persona":  # only the caller's own nodes are loaded
         return node["type"] in PERSONA_NODE_TYPES
     if node["namespace"] == "domain":  # only the caller's own private nodes are loaded
         return node.get("origin") in (ORIGIN_CONVERSATION, ORIGIN_TOOL_FINDING)
-    if node["namespace"] == SELF_NAMESPACE:
-        return admin
+    if node["namespace"] == SELF_NAMESPACE:  # only the caller's own nodes are loaded
+        return True
     return False
 
 
@@ -844,7 +833,7 @@ async def get_node_detail(
     except ValueError:
         return None
     me = str(parsed)
-    selfs = await _visible_self(store, admin)
+    selfs = await _visible_self(store, user_id)
     scope = _scope_predicate(("domain", "persona"), "n", include_episodes)
     node: Optional[Dict[str, Any]] = None
     prov: Any = None

@@ -14,7 +14,7 @@ export const NAMESPACES = [
 export const KNOWN_TYPES = {
   domain: ['concept', 'fact', 'proposal', 'entity', 'finding'],
   persona: ['preference', 'trait', 'goal', 'style', 'fact', 'episode', 'user'],
-  self: ['lesson', 'self_trait', 'value', 'self_fact'],
+  self: ['lesson', 'self_trait', 'value', 'self_fact', 'opinion', 'interest'],
 };
 
 export const GRAPH_LIMIT = 1500;

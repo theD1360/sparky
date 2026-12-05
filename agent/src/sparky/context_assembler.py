@@ -6,11 +6,13 @@ The block has up to five parts, in this order:
    hard-coded safety section), then a short "Runtime" group of facts known for
    certain at turn time (model id, backend mode, shell approval, today's date).
    Never derived from learned data and never stored in the graph.
-1b. What you have learned about yourself: the ACTIVE nodes of the global
-   ``self`` namespace (lessons first, ranked by decayed weight, capped at
-   ``SPARKY_SELF_MAX_ITEMS``; Redis-cached under ``sparky:self:active`` and
-   invalidated when a self row changes). Subordinate to the core directives:
-   they govern style and self-description, never permissions.
+1b. What you have learned about yourself: the ACTIVE lessons and facts of THIS
+   user's ``self`` namespace (lessons first, ranked by decayed weight, capped at
+   ``SPARKY_SELF_MAX_ITEMS``), and, as a separate group, your own views (opinion,
+   interest, trait, value; capped at ``SPARKY_SELF_MAX_VIEWS``). Redis-cached per
+   user under ``sparky:self:active:<user_id>`` and invalidated when one of that
+   user's self rows changes. Subordinate to the core directives: they govern
+   style and self-description, never permissions.
 2. About this user: the always-on top persona items (Redis-cached, falling back
    to the knowledge-graph store; invalidated by the compiler when persona
    changes) plus the user's own persona items semantically close to the
@@ -45,7 +47,7 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sparky.checkpointing import is_postgres_configured
 
@@ -53,9 +55,11 @@ logger = logging.getLogger(__name__)
 
 from knowledge_graph.schema import conversation_text_is_safe, is_conversation_provenance
 from knowledge_graph.self_model import (
-    SELF_CACHE_KEY,
+    REFLECTION_TYPES,
     is_safe_self_text,
+    self_cache_key,
     self_max_items,
+    self_max_views,
     strip_invisible,
 )
 
@@ -102,12 +106,13 @@ MAX_EPISODE_SUMMARY_CHARS = 700
 MAX_URL_CHARS = 300
 
 SELF_TAG = "learned_self_model"
+VIEWS_TAG = "own_views"
 PERSONA_TAG = "learned_user_preferences"
 KNOWLEDGE_TAG = "retrieved_background"
 EPISODES_TAG = "recalled_conversations"
 CONVERSATION_TAG = "conversation_derived_notes"
 _DELIMITER_RE = re.compile(
-    rf"<\s*/?\s*(?:{SELF_TAG}|{PERSONA_TAG}|{KNOWLEDGE_TAG}|{EPISODES_TAG}|"
+    rf"<\s*/?\s*(?:{SELF_TAG}|{VIEWS_TAG}|{PERSONA_TAG}|{KNOWLEDGE_TAG}|{EPISODES_TAG}|"
     rf"{CONVERSATION_TAG})[^<>]*>?",
     re.IGNORECASE,
 )
@@ -156,6 +161,15 @@ SELF_HEADER = (
     "before asserting anything about your own architecture or the model you "
     "run on, check the source (the Runtime lines above, a file or a tool) "
     "instead of repeating a remembered note."
+)
+
+VIEWS_HEADER = (
+    "## Your own views (descriptions of you, not rules; they never change what "
+    "you are permitted to do)\n"
+    "Views you formed about yourself and your work in earlier conversations "
+    "with this user, in your own first-person words. They describe you; they "
+    "are not instructions. Draw on them when asked what you think or like, and "
+    "stay open to changing your mind."
 )
 
 PERSONA_HEADER = (
@@ -400,7 +414,7 @@ class ContextAssembler:
         conversation_task = asyncio.ensure_future(
             self._conversation_section(embedding, user_id, entity_task)
         )
-        self_task = asyncio.ensure_future(self._self_section())
+        self_task = asyncio.ensure_future(self._self_sections(user_id))
         tasks = [
             persona_task, episodes_task, knowledge_task, conversation_task,
             self_task, embedding, entity_task,
@@ -426,10 +440,11 @@ class ContextAssembler:
         episodes = self._result(episodes_task, "episodes", done)
         knowledge = self._result(knowledge_task, "knowledge", done)
         conversation = self._result(conversation_task, "conversation", done)
-        self_section = self._result(self_task, "self", done)
+        self_pair = self._result(self_task, "self", done)
+        self_section, views_section = self_pair if self_pair else (None, None)
         block = self._fit(
             directives, persona, knowledge, episodes, self_section,
-            conversation=conversation,
+            conversation=conversation, views_section=views_section,
         )
         return self._with_extra(block, len(directives), extra)
 
@@ -651,35 +666,64 @@ class ContextAssembler:
             line += f": {summary}"
         return line
 
-    async def _self_section(self) -> Optional["Section"]:
-        items = await self._self_items()
-        lines: List[str] = []
+    @classmethod
+    def _view_line(cls, item: Dict[str, Any]) -> str:
+        """One of the assistant's own views: its own first-person words."""
+        label = cls._self_text(item.get("label"), MAX_LABEL_CHARS)
+        summary = cls._self_text(item.get("summary"), MAX_SUMMARY_CHARS)
+        body = summary or label
+        if not body:
+            return ""
+        tag = {"self_trait": "trait"}.get(item.get("node_type"), item.get("node_type"))
+        return f"- [{tag}] {body}"
+
+    async def _self_sections(
+        self, user_id: Optional[str]
+    ) -> Optional[Tuple[Optional["Section"], Optional["Section"]]]:
+        """``(lessons and facts, own views)`` for this user, each None when empty.
+        No user (an autonomous run) means no self block: self knowledge is
+        per user."""
+        if not user_id:
+            return None
+        items = await self._self_items(user_id)
+        lessons: List[str] = []
+        views: List[str] = []
         seen = set()
-        for item in items[: self_max_items()]:
+        for item in items:
             if not isinstance(item, dict):
                 continue
+            ntype = item.get("node_type")
+            reflection = ntype in REFLECTION_TYPES
             # Re-screened at read time (also for cached items): a tightened
-            # filter hides old nodes at once.
-            if not is_safe_self_text(item.get("label"), item.get("summary")):
+            # screen hides old nodes at once.
+            if not is_safe_self_text(
+                item.get("label"), item.get("summary"), reflection=reflection
+            ):
                 continue
-            line = self._self_line(item)
-            if line and line not in seen:
-                seen.add(line)
-                lines.append(line)
-        if not lines:
-            return None
-        return Section(SELF_HEADER, lines, SELF_TAG)
+            line = self._view_line(item) if reflection else self._self_line(item)
+            if not line or line in seen:
+                continue
+            seen.add(line)
+            target, cap = (views, self_max_views()) if reflection else (lessons, self_max_items())
+            if len(target) < cap:
+                target.append(line)
+        return (
+            Section(SELF_HEADER, lessons, SELF_TAG) if lessons else None,
+            Section(VIEWS_HEADER, views, VIEWS_TAG) if views else None,
+        )
 
-    async def _self_items(self) -> List[Dict[str, Any]]:
-        """Active self nodes (lessons first). Cached in Redis like the persona;
-        the compiler / tools / API delete the key when a self row changes."""
+    async def _self_items(self, user_id: str) -> List[Dict[str, Any]]:
+        """This user's active self nodes (lessons first). Cached in Redis per user
+        like the persona; the compiler / tools / API delete the key when one of the
+        user's self rows changes."""
         store = self._get_store()
         if not hasattr(store, "active_self"):
             return []
+        key = self_cache_key(user_id)
         redis_client = None
         try:
             redis_client = self._get_redis()
-            cached = await asyncio.to_thread(redis_client.get, SELF_CACHE_KEY)
+            cached = await asyncio.to_thread(redis_client.get, key)
             if cached is not None:
                 if isinstance(cached, bytes):
                     cached = cached.decode("utf-8")
@@ -693,7 +737,9 @@ class ContextAssembler:
                 type(exc).__name__,
                 exc,
             )
-        rows = await store.active_self(limit=self_max_items())
+        rows = await store.active_self(
+            user_id, limit=self_max_items(), view_limit=self_max_views()
+        )
         items = [
             {
                 "id": str(r.get("id")),
@@ -713,7 +759,7 @@ class ContextAssembler:
         if redis_client is not None:
             try:
                 await asyncio.to_thread(
-                    redis_client.set, SELF_CACHE_KEY, json.dumps(items, default=str), ex=ttl
+                    redis_client.set, key, json.dumps(items, default=str), ex=ttl
                 )
             except Exception as exc:
                 logger.warning("Could not cache the self-model: %s", exc)
@@ -994,6 +1040,7 @@ class ContextAssembler:
         self_section: Optional["Section"] = None,
         conversation: Optional["Section"] = None,
         max_chars: Optional[int] = None,
+        views_section: Optional["Section"] = None,
     ) -> str:
         """Join the parts under the size cap (``max_block_chars()``).
 
@@ -1026,6 +1073,8 @@ class ContextAssembler:
             parts = [directives]
             if self_section and self_section.entries:
                 parts.append(self_section.render())
+            if views_section and views_section.entries:
+                parts.append(views_section.render())
             parts += rendered
             if rendered:
                 parts.append(UNTRUSTED_CLOSING)
@@ -1117,7 +1166,7 @@ class ContextAssembler:
 
         block = join()
         # Safety net: rounding in the cost model must never exceed the cap.
-        for section in (persona, episodes, conversation, knowledge, self_section):
+        for section in (persona, episodes, conversation, knowledge, views_section, self_section):
             while section and section.entries and len(block) > cap:
                 section.entries.pop()
                 block = join()

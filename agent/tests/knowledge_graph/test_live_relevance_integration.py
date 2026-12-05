@@ -232,11 +232,7 @@ async def api(store, world, monkeypatch):
     async def _db():
         yield object()
 
-    async def _admin(user, db):
-        return False
-
     monkeypatch.setattr("servers.chat.routes.brain._store", lambda: store)
-    monkeypatch.setattr("servers.chat.routes.brain._is_admin", _admin)
     app.dependency_overrides[get_db] = _db
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=A, is_active=True)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
