@@ -18,6 +18,70 @@ self-model described below.
 | `persona` | per user | preference, trait, goal, style, fact, episode |
 | `self` | global (one Sparky), `user_id` NULL | lesson, self_trait, self_fact, value |
 
+### The `persona` namespace: facts about the owner, notes about others
+
+Persona nodes describe the account owner ("the user"). Because the owner's chat
+also contains other people (a named third party, "my sister", a visitor, another AI
+relaying its own preferences), the extractor sets two fields on every persona item:
+`subject_name` (who the statement is ABOUT, empty when it is the user) and
+`speaker` (`user` | `other` | `unclear`, who SAID it). Missing `speaker` means
+`user`; malformed values become `unclear`; subject names are sanitised and capped at
+80 characters. Both survive `GraphDelta.normalized()`.
+
+**Owner test** (`schema.subject_is_owner`, one pure function used by the compiler,
+`remember` and the store guards). The subject is the owner only when the normalised
+`subject_name` (NFKC, casefold, trimmed, surrounding punctuation and possessive
+removed) is empty, one of `user`, `the user`, `me`, `i`, `myself`, or equals the
+owner's username, display name or alias (username plus `display_name`, `name`,
+`full_name`, `nickname` and `aliases` from the user record's `extradata`; see
+`KGStore.owner_names`). Any other name is somebody else, even when the model set
+`speaker="user"`. It fails closed: if the user record cannot be read only the
+generic references count.
+
+**Explicit** needs owner subject AND `speaker == "user"` AND the existing verified
+quote from a "User:" line. Anything else is inferred at best.
+
+**Third-party notes.** A non-owner subject is stored as a private persona note of
+type `fact` (the extractor's `preference`/`trait`/... is coerced) with `provenance.subject = {name, key}`
+and `provenance.speaker`. It gets NO anchor edge from the owner's `user` node (an
+anchor edge the extractor supplied is dropped, as is any persona edge to or from
+it), so it never counts toward the evidence gate, never appears in
+`active_persona`, `persona_search` or the "about you" prompt section, and is never
+explicit. Repeated sightings only add provenance sources; they can never promote it
+to an owner fact. An empty subject with `speaker == "other"` is not the owner: it is
+stored as a third-party note about "Unknown speaker" (`unclear` with an empty subject
+stays an inferred owner item). Known limitation: a third party whose name exactly
+equals the owner's username/alias is treated as the owner; "Walken" and "Christopher
+Walken" are separate subjects. The per-turn context block does not include these notes; they stay
+reachable through the tools.
+
+**Merge guard.** `KGStore.upsert_node` / `find_similar` only merge persona nodes of
+the SAME subject key (owner with owner, `walken` with `walken`), so a note about a
+third party never merges into, or overwrites the label/summary of, an owner node.
+The compiler's in-delta de-duplication key is `(node_type, label, subject key)`.
+Nodes without `provenance.subject` (all data written before this change) are owner
+nodes and behave as before; nothing is rewritten.
+
+**Tools.** `remember(fact, kind, about, subject_name="")`: with a non-owner
+`subject_name` the fact is stored as a third-party note under the rules above (the
+grounding check against the user's message still applies). `search_knowledge` lists
+these notes in their own section, each labelled `About <name> (said by the user)`
+(or `said by someone other than the user` / `speaker unclear`); `get_knowledge_node`
+prefixes the same label and states that it is not a fact about the user.
+
+**Deletion.** Notes have no edge, so every delete path works from the node itself:
+`forget_memory`, `DELETE /api/brain/node/{id}` (owner only) and user deletion
+(`delete_persona`) find them by owner and type, and `purge_chat` also removes
+third-party notes learned only from the deleted chat (`third_party_notes_deleted`).
+Owner facts still outlive their chat, as before, and so does a third-party note
+the user explicitly saved with `remember` (any provenance source with
+`source == "remember"`). A note cited by several chats is deleted only once all of
+them are purged.
+
+**Brain map.** Third-party notes are visible to their owner only, in the persona
+namespace, labelled `<subject>: <label>` with summary `About <subject> (not you). ...`,
+with `can_forget` true.
+
 ### The `self` namespace
 
 Sparky keeps a small model of itself, learned from conversations and put into

@@ -20,6 +20,7 @@ from knowledge_graph.schema import (
     DOMAIN_NODE_TYPES,
     EPISODE_NODE_TYPE,
     PERSONA_NODE_TYPES,
+    subject_key_of,
 )
 from knowledge_graph.self_model import (
     SELF_NODE_TYPES,
@@ -71,16 +72,32 @@ def _source_entry(provenance: Dict[str, Any]) -> Dict[str, Any]:
         "checkpoint_id": provenance.get("checkpoint_id"),
         "source_urls": list(provenance.get("source_urls") or []),
         "snippet": provenance.get("snippet") or "",
+        **({"source": provenance["source"]} if provenance.get("source") else {}),
     }
+
+
+def _subject_fields(new: Dict[str, Any]) -> Dict[str, Any]:
+    """Who a third-party note is about / who said it (never set for owner facts)."""
+    if not subject_key_of(new):
+        return {}
+    out: Dict[str, Any] = {"subject": dict(new["subject"])}
+    if new.get("speaker"):
+        out["speaker"] = new["speaker"]
+    return out
 
 
 def merge_node_provenance(
     existing: Optional[Dict[str, Any]], new: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Merge a new sighting into a node's provenance (see module docs for shape)."""
+    """Merge a new sighting into a node's provenance (see module docs for shape).
+
+    The ``subject`` / ``speaker`` of a third-party note are set by the sighting
+    that creates it and never changed by a merge (merges only happen between
+    nodes of the same subject).
+    """
     entry = _source_entry(new)
     if not existing:
-        first = {**entry, "sources": [dict(entry)]}
+        first = {**entry, **_subject_fields(new), "sources": [dict(entry)]}
         if new.get("self"):
             first["self"] = merge_self_provenance(None, new["self"])
         return first
@@ -173,9 +190,16 @@ class KGStore:
         threshold: float = 0.88,
         limit: int = 1,
         node_types: Optional[Sequence[str]] = None,
+        subject_key: Optional[str] = None,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Nodes in the same namespace/scope with cosine similarity > threshold."""
+        """Nodes in the same namespace/scope with cosine similarity > threshold.
+
+        Persona nodes only match a node of the SAME subject: ``subject_key`` ""
+        is the account owner (and every node written before subjects existed),
+        any other key is a third party ("walken" never matches "").
+        ``None`` applies no subject filter.
+        """
         _check_scope(namespace, user_id)
         scope = (
             "user_id IS NULL"
@@ -189,6 +213,11 @@ class KGStore:
             "threshold": threshold,
             "limit": limit,
         }
+        if subject_key is not None and namespace == "persona":
+            type_filter += (
+                " AND COALESCE(provenance->'subject'->>'key', '') = :subject_key"
+            )
+            params["subject_key"] = subject_key
         if namespace == "persona":
             params["user_id"] = user_id
         if node_types:
@@ -282,6 +311,11 @@ class KGStore:
                 limit=1,
                 node_types=(
                     [node_type] if namespace in ("persona", "self") else _MERGEABLE_TYPES
+                ),
+                # A statement about somebody else never merges into the owner's
+                # node (or into another person's), whatever the caller is.
+                subject_key=(
+                    subject_key_of(provenance) if namespace == "persona" else None
                 ),
                 session=s,
             )
@@ -468,7 +502,7 @@ class KGStore:
         types = list(PERSONA_NODE_TYPES)
         params: Dict[str, Any] = {"user_id": user_id, "types": types, "k": max(1, k)}
         select = """
-            SELECT id, node_type, label, summary, updated_at
+            SELECT id, node_type, label, summary, provenance, updated_at
         """
         base = """
             FROM kg_nodes
@@ -509,6 +543,127 @@ class KGStore:
             rows = (await s.execute(sql, params)).mappings().all()
         return [dict(r) for r in rows]
 
+    async def third_party_search(
+        self,
+        user_id: str,
+        embedding: Sequence[float],
+        *,
+        k: int = 5,
+        min_similarity: float = 0.0,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The user's private notes about OTHER people (``provenance.subject``),
+        most similar first. They have no anchor edge, so ``persona_search`` never
+        returns them; rows carry ``provenance`` so callers can label the subject."""
+        if not user_id:
+            raise ValueError("third_party_search requires a user_id")
+        sql = text(
+            """
+            SELECT id, node_type, label, summary, provenance, updated_at,
+                   1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+            FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND user_id = :user_id
+              AND node_type = ANY(:types)
+              AND COALESCE(provenance->'subject'->>'key', '') <> ''
+              AND embedding IS NOT NULL
+              AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :min_similarity
+            ORDER BY similarity DESC
+            LIMIT :k
+            """
+        )
+        params = {
+            "user_id": user_id,
+            "types": list(PERSONA_NODE_TYPES),
+            "embedding": vector_literal(embedding),
+            "min_similarity": min_similarity,
+            "k": max(1, k),
+        }
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def delete_third_party_for_threads(
+        self, thread_ids: Sequence[str], *, session: Any = None
+    ) -> int:
+        """Delete third-party notes learned ONLY from these chats (any user: chat
+        ids are unique). They have no anchor edge, so this works off provenance."""
+        threads = [str(t) for t in thread_ids or [] if t]
+        if not threads:
+            return 0
+        sql = text(
+            """
+            DELETE FROM kg_nodes n
+            WHERE n.namespace = CAST('persona' AS kg_namespace)
+              AND COALESCE(n.provenance->'subject'->>'key', '') <> ''
+              AND jsonb_typeof(n.provenance->'sources') = 'array'
+              AND jsonb_array_length(n.provenance->'sources') > 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(n.provenance->'sources') s
+                  WHERE NOT (COALESCE(s->>'thread_id', '') = ANY(:threads))
+                     OR COALESCE(s->>'source', '') = 'remember'
+              )
+            """
+        )
+        # Surviving notes drop the purged chats from their sources (so the last
+        # remaining chat's purge can delete them), but keep "remember" entries.
+        prune = text(
+            """
+            UPDATE kg_nodes n
+            SET provenance = jsonb_set(
+                n.provenance, '{sources}',
+                COALESCE((
+                    SELECT jsonb_agg(s) FROM jsonb_array_elements(
+                        n.provenance->'sources') s
+                    WHERE NOT (COALESCE(s->>'thread_id', '') = ANY(:threads))
+                       OR COALESCE(s->>'source', '') = 'remember'
+                ), '[]'::jsonb))
+            WHERE n.namespace = CAST('persona' AS kg_namespace)
+              AND COALESCE(n.provenance->'subject'->>'key', '') <> ''
+              AND jsonb_typeof(n.provenance->'sources') = 'array'
+            """
+        )
+        async with self.session(session) as s:
+            deleted = int((await s.execute(sql, {"threads": threads})).rowcount or 0)
+            await s.execute(prune, {"threads": threads})
+            return deleted
+
+    async def owner_names(self, user_id: Optional[str], *, session: Any = None) -> List[str]:
+        """Names that mean the account owner: username plus any display name /
+        aliases kept in the user record's ``extradata``. Never raises; [] when
+        the record cannot be read (the owner test then fails closed)."""
+        if not user_id:
+            return []
+        try:
+            async with self.session(session) as s:
+                row = (
+                    await s.execute(
+                        text("SELECT username, extradata FROM users WHERE id = :id"),
+                        {"id": user_id},
+                    )
+                ).first()
+        except Exception:
+            logger.warning("Could not read the owner's names", exc_info=True)
+            return []
+        if not row:
+            return []
+        names: List[str] = [str(row[0])] if row[0] else []
+        extra = row[1]
+        if isinstance(extra, (str, bytes)):
+            try:
+                extra = json.loads(extra)
+            except ValueError:
+                extra = {}
+        if not isinstance(extra, dict):
+            extra = {}
+        for key in ("display_name", "name", "full_name", "nickname"):
+            if isinstance(extra.get(key), str):
+                names.append(extra[key])
+        aliases = extra.get("aliases")
+        if isinstance(aliases, (list, tuple)):
+            names.extend(a for a in aliases if isinstance(a, str))
+        return [n for n in names if n.strip()]
+
     async def delete_persona_nodes(
         self, user_id: str, node_ids: Sequence[uuid.UUID], *, session: Any = None
     ) -> List[Dict[str, Any]]:
@@ -530,7 +685,7 @@ class KGStore:
               AND user_id = :user_id
               AND node_type = ANY(:types)
               AND id = ANY(:ids)
-            RETURNING id, node_type, label, summary
+            RETURNING id, node_type, label, summary, provenance
             """
         )
         async with self.session(session) as s:
@@ -717,6 +872,7 @@ class KGStore:
                 AND a.user_id = :user_id
             JOIN kg_nodes n ON n.id = e.target_id
                 AND n.user_id = :user_id
+                AND COALESCE(n.provenance->'subject'->>'key', '') = ''
             WHERE e.namespace = CAST('persona' AS kg_namespace)
               AND e.evidence_count >= :min_evidence
             ORDER BY score DESC
@@ -762,6 +918,7 @@ class KGStore:
             JOIN kg_nodes n ON n.id = e.target_id
                 AND n.user_id = :user_id
                 AND n.embedding IS NOT NULL
+                AND COALESCE(n.provenance->'subject'->>'key', '') = ''
             WHERE e.namespace = CAST('persona' AS kg_namespace)
               AND e.evidence_count >= :min_evidence
               AND 1 - (n.embedding <=> CAST(:embedding AS vector)) >= :min_similarity

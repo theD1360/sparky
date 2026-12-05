@@ -103,6 +103,25 @@ def _episode_line(ep: Dict[str, Any]) -> str:
     )
 
 
+_SPEAKER_LABELS = {
+    "user": "said by the user",
+    "other": "said by someone other than the user",
+    "unclear": "speaker unclear",
+}
+
+
+def _subject_label(provenance: Any) -> Optional[str]:
+    """"About Christopher Walken (said by the user)" for a third-party note,
+    None for a fact about the account owner."""
+    prov = provenance if isinstance(provenance, dict) else {}
+    subject = prov.get("subject")
+    if not isinstance(subject, dict) or not subject.get("key"):
+        return None
+    name = _clip(subject.get("name") or subject.get("key"), 80)
+    speaker = _SPEAKER_LABELS.get(str(prov.get("speaker") or ""), "speaker unclear")
+    return f"About {name} ({speaker})"
+
+
 def _self_status(n: Dict[str, Any]) -> str:
     bits = ["active" if n.get("active") else "pending, not applied yet"]
     if n.get("node_type") == "self_fact":
@@ -183,6 +202,23 @@ async def search_memory(
                             f"{_clip(n.get('summary'))} "
                             f"(id {n['id']}, similarity {float(n['similarity']):.2f})"
                         )
+                finder = getattr(store, "third_party_search", None)
+                others = (
+                    await finder(user_id, embedding, k=top_k, min_similarity=min_sim)
+                    if finder
+                    else []
+                )
+                if others:
+                    lines.append(
+                        "Notes about OTHER people (private; NOT facts about the user):"
+                    )
+                    for n in others:
+                        lines.append(
+                            f"- {_subject_label(n.get('provenance')) or 'About someone else'}: "
+                            f"{_clip(n.get('label'), 120)} [{n.get('node_type')}]: "
+                            f"{_clip(n.get('summary'))} "
+                            f"(id {n['id']}, similarity {float(n['similarity']):.2f})"
+                        )
         if episodes:
             lines.append("Past conversations:")
             lines.extend(_episode_line(e) for e in episodes)
@@ -259,11 +295,18 @@ async def get_memory_node(
                 ]
             )
         prov = node.get("provenance") or {}
+        about = _subject_label(prov) if ns == "persona" else None
+        head = f"{node.get('label')} [{ns}/{node.get('node_type')}]"
         out = [
-            f"{node.get('label')} [{ns}/{node.get('node_type')}]",
+            f"{about}: {head}" if about else head,
             f"summary: {node.get('summary') or ''}",
             f"updated: {_date(node.get('updated_at'))}",
         ]
+        if about:
+            out.append(
+                "note: a private note about someone other than the user; it is "
+                "NOT a fact about the user"
+            )
         if prov.get("source_urls"):
             out.append("sources: " + ", ".join(prov["source_urls"][:5]))
         if prov.get("thread_id"):
@@ -324,6 +367,7 @@ async def remember_memory(
     compiler: Any = None,
     embedder: Optional[Callable[[str], List[float]]] = None,
     thread_id: Optional[str] = None,
+    subject_name: str = "",
 ) -> str:
     """Store an explicit persona fact the user just asked to be remembered, or
     (``about="self"``) a lesson about the assistant itself."""
@@ -370,9 +414,20 @@ async def remember_memory(
                 "It is not applied yet: only an admin's explicit note, or repeated "
                 "evidence from several users, makes it part of my self-model."
             )
+        subject_name = " ".join((subject_name or "").split())
+        extra = {"subject_name": subject_name} if subject_name else {}
         saved = await compiler.remember_fact(
-            user_id, fact, kind=(kind or "fact").strip().lower(), thread_id=thread_id
+            user_id,
+            fact,
+            kind=(kind or "fact").strip().lower(),
+            thread_id=thread_id,
+            **extra,
         )
+        if saved.get("subject"):
+            return (
+                f"Remembered as a private note about {saved['subject']} (not a "
+                f"fact about the user): {saved['summary']}"
+            )
         return f"Remembered: {saved['summary']}"
     except Exception as e:
         logger.warning("remember failed: %s: %s", type(e).__name__, e, exc_info=True)
@@ -530,6 +585,7 @@ async def forget_memory_items(
         lines += [
             f"- {_clip(n.get('label'), 120)} [{n.get('node_type')}]: "
             f"{_clip(n.get('summary'))}"
+            + (f" ({lab})" if (lab := _subject_label(n.get("provenance"))) else "")
             for n in removed
         ]
         return "\n".join(lines)
@@ -560,7 +616,10 @@ REMEMBER_DESCRIPTION = (
     "the user tells you how YOU should behave from now on ('stop ending every "
     "reply with a question'): it keeps a lesson in your own self-model for "
     "every user (only an admin's note takes effect at once; others count as "
-    "evidence). Never for permissions, safety or what you may do."
+    "evidence). Never for permissions, safety or what you may do. If the "
+    "statement is about SOMEONE ELSE (a sister, a colleague, a visitor), pass "
+    "subject_name with who it is about: it is then kept as a private note about "
+    "that person and is never treated as a fact about the user."
 )
 
 FORGET_DESCRIPTION = (
@@ -601,11 +660,14 @@ def build_memory_tools(
             node_id, user_id=CURRENT_USER_ID.get(), store=store
         )
 
-    async def remember(fact: str, kind: str = "fact", about: str = "user") -> str:
+    async def remember(
+        fact: str, kind: str = "fact", about: str = "user", subject_name: str = ""
+    ) -> str:
         return await remember_memory(
             fact,
             kind,
             about,
+            subject_name=subject_name,
             user_id=CURRENT_USER_ID.get(),
             user_text=CURRENT_USER_TEXT.get(),
             store=store,
