@@ -97,10 +97,18 @@ async def _forward_envelope(
     if not user_id or not msg_type:
         return
 
-    websocket = connection_manager.active_connections.get(user_id)
-    if websocket is None:
+    sockets = list(connection_manager.active_connections.get(user_id) or ())
+    if not sockets:
         logger.debug("No active WS for user %s; dropping task event %s", user_id, msg_type)
         return
+
+    # Deliver to every tab that has the event's chat open. When no tab has it open (the
+    # user is looking at another chat) fall back to the most recent socket, as before, so
+    # the event is not lost; events without a chat go to all of the user's sockets.
+    if chat_id:
+        targets = connection_manager.sockets_for_chat(user_id, chat_id) or sockets[-1:]
+    else:
+        targets = sockets
 
     try:
         mt = MessageType(msg_type)
@@ -112,12 +120,10 @@ async def _forward_envelope(
                 "chat_id": chat_id,
             }
         )
-        await websocket.send_text(ws_msg.to_text())
+        text = ws_msg.to_text()
     except Exception as e:
-        err = str(e).lower()
-        if "close" in err or "disconnect" in err:
-            logger.debug("WS closed while forwarding task event to %s", user_id)
-        else:
-            logger.warning(
-                "Failed to forward task event to user %s: %s", user_id, e
-            )
+        logger.warning("Failed to build task event for user %s: %s", user_id, e)
+        return
+
+    # send_to_sockets never raises and unregisters sockets that fail.
+    await connection_manager.send_to_sockets(user_id, targets, text)

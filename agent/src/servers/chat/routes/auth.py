@@ -1,5 +1,6 @@
 """Authentication API endpoints."""
 
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -68,6 +69,15 @@ class ResetPasswordRequest(BaseModel):
     new_password: str
 
 
+def _iso_utc(value: Optional[datetime]) -> Optional[str]:
+    """ISO 8601 with an explicit offset. The users table stores naive UTC timestamps."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
 class UserResponse(BaseModel):
     """User response model."""
 
@@ -77,6 +87,8 @@ class UserResponse(BaseModel):
     is_active: bool
     is_verified: bool
     roles: list[str]
+    created_at: Optional[str] = None  # ISO 8601, null when unknown
+    last_login: Optional[str] = None  # ISO 8601, null if the user never logged in
 
     @classmethod
     async def from_user(cls, user: User, user_service: UserManagementService) -> "UserResponse":
@@ -89,6 +101,8 @@ class UserResponse(BaseModel):
             is_active=user.is_active,
             is_verified=user.is_verified,
             roles=roles,
+            created_at=_iso_utc(user.created_at),
+            last_login=_iso_utc(user.last_login),
         )
 
 

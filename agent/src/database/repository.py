@@ -27,6 +27,12 @@ from .standards import normalize_edge_type, normalize_node_type
 logger = logging.getLogger(__name__)
 
 
+def _chunks(items: List[str], size: int = 1000):
+    """Yield ``items`` in slices of ``size`` (keeps IN clauses under bind-parameter limits)."""
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
 class KnowledgeRepository:
     """Repository for knowledge graph operations.
 
@@ -3369,22 +3375,139 @@ class KnowledgeRepository:
             logger.info(f"Updated chat {chat_id} model to '{model_name}'")
             return db_node
 
-    async def delete_chat(self, chat_id: str) -> bool:
-        """Delete a chat and all its messages permanently.
+    async def delete_chat(self, chat_id: str) -> Optional[List[str]]:
+        """Delete a chat, its messages and the files only it references (one transaction).
+
+        Messages are removed whether they hang off the chat through a CONTAINS edge or only
+        carry ``properties.chat_id``. A ``File`` node attached to the chat (CONTAINS /
+        HAS_FILE) or to one of its messages (HAS_ATTACHMENT) is removed only when nothing
+        outside this chat links to it the same way. ``User``, ``Task`` and any other node
+        type are never touched. Ids are processed in chunks of 1000 so large chats stay
+        under the bind-parameter limit.
 
         Args:
             chat_id: Chat identifier (without 'chat:' prefix)
 
         Returns:
-            True if deleted, False if not found
+            None if the chat does not exist, otherwise the storage paths of the deleted
+            File nodes (possibly empty) so the caller can remove them from disk.
         """
         chat_node_id = f"chat:{chat_id}"
-        result = self.delete_node(chat_node_id)
-        if result:
-            logger.info(f"Deleted chat {chat_id} and all its messages")
-        else:
-            logger.warning(f"Cannot delete chat: chat {chat_id} not found")
-        return result
+        link_types = ("CONTAINS", "HAS_FILE", "HAS_ATTACHMENT")
+        async with self.db_manager.get_session() as session:
+            result = await session.execute(
+                select(Node).filter(Node.id == chat_node_id)
+            )
+            chat_node = result.scalar_one_or_none()
+            if not chat_node:
+                logger.warning(f"Cannot delete chat: chat {chat_id} not found")
+                return None
+
+            # Messages are separate nodes linked by CONTAINS edges (older ones only carry
+            # properties.chat_id); deleting the chat node alone would leave them orphaned.
+            linked_messages = (
+                await session.execute(
+                    select(Edge.target_id)
+                    .join(Node, Node.id == Edge.target_id)
+                    .filter(
+                        Edge.source_id == chat_node_id,
+                        Edge.edge_type == "CONTAINS",
+                        Node.node_type == "ChatMessage",
+                    )
+                )
+            ).scalars().all()
+            unlinked_messages = (
+                await session.execute(
+                    select(Node.id).filter(
+                        Node.node_type == "ChatMessage",
+                        Node.properties["chat_id"].as_string() == chat_id,
+                    )
+                )
+            ).scalars().all()
+            message_ids = sorted(set(linked_messages) | set(unlinked_messages))
+            message_set = set(message_ids)
+
+            # Files this chat points at: directly, or through its messages.
+            candidate_files = set(
+                (
+                    await session.execute(
+                        select(Edge.target_id)
+                        .join(Node, Node.id == Edge.target_id)
+                        .filter(
+                            Edge.source_id == chat_node_id,
+                            Edge.edge_type.in_(("CONTAINS", "HAS_FILE")),
+                            Node.node_type == "File",
+                        )
+                    )
+                ).scalars().all()
+            )
+            for chunk in _chunks(message_ids):
+                candidate_files.update(
+                    (
+                        await session.execute(
+                            select(Edge.target_id)
+                            .join(Node, Node.id == Edge.target_id)
+                            .filter(
+                                Edge.source_id.in_(chunk),
+                                Edge.edge_type == "HAS_ATTACHMENT",
+                                Node.node_type == "File",
+                            )
+                        )
+                    ).scalars().all()
+                )
+
+            # Keep any file that something outside this chat also links to.
+            shared_files: Set[str] = set()
+            for chunk in _chunks(sorted(candidate_files)):
+                rows = (
+                    await session.execute(
+                        select(Edge.source_id, Edge.target_id).filter(
+                            Edge.target_id.in_(chunk),
+                            Edge.edge_type.in_(link_types),
+                        )
+                    )
+                ).all()
+                for source_id, target_id in rows:
+                    if source_id != chat_node_id and source_id not in message_set:
+                        shared_files.add(target_id)
+            file_ids = sorted(candidate_files - shared_files)
+
+            storage_paths: List[str] = []
+            for chunk in _chunks(file_ids):
+                props = (
+                    await session.execute(
+                        select(Node.properties).filter(Node.id.in_(chunk))
+                    )
+                ).scalars().all()
+                for p in props:
+                    path = (p or {}).get("storage_path") or (p or {}).get("file_path")
+                    if isinstance(path, str) and path:
+                        storage_paths.append(path)
+
+            for ids in (message_ids, file_ids):
+                for chunk in _chunks(ids):
+                    await session.execute(
+                        delete(Edge).where(
+                            or_(Edge.source_id.in_(chunk), Edge.target_id.in_(chunk))
+                        )
+                    )
+                    await session.execute(delete(Node).where(Node.id.in_(chunk)))
+            await session.execute(
+                delete(Edge).where(
+                    or_(
+                        Edge.source_id == chat_node_id,
+                        Edge.target_id == chat_node_id,
+                    )
+                )
+            )
+            await session.execute(delete(Node).where(Node.id == chat_node_id))
+            await session.commit()
+
+        logger.info(
+            f"Deleted chat {chat_id}, {len(message_ids)} message(s) and "
+            f"{len(file_ids)} file(s)"
+        )
+        return sorted(set(storage_paths))
 
     async def archive_chat(self, chat_id: str) -> Optional[Node]:
         """Archive a chat (soft delete - hides from main list but preserves data).

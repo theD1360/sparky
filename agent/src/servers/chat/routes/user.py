@@ -1,6 +1,7 @@
 """User-related API endpoints."""
 
 import logging
+import os
 from typing import Any, Dict, List, Optional
 
 from database.database import get_database_manager
@@ -239,6 +240,48 @@ async def _purge_deleted_chat(chat_id: str) -> None:
         logger.warning("Post-delete purge failed for chat %s", chat_id, exc_info=True)
 
 
+UPLOADS_DIR = "uploads"
+
+
+def _remove_uploaded_files(storage_paths: List[str]) -> None:
+    """Best-effort removal of deleted File nodes' uploads; never raises.
+
+    Only a bare file name inside ``uploads/`` is ever removed (the same rule the thumbnail
+    route applies); anything else is skipped and logged. A missing file is fine.
+    """
+    for storage_path in storage_paths or []:
+        try:
+            if not isinstance(storage_path, str):
+                continue
+            filename = os.path.basename(storage_path)
+            directory = os.path.dirname(storage_path)
+            if (
+                not filename
+                or "\\" in storage_path
+                or "\x00" in storage_path
+                or filename in (".", "..")
+                or os.path.normpath(directory or ".") not in (".", UPLOADS_DIR)
+            ):
+                logger.warning("Skipping unsafe upload path %r", storage_path)
+                continue
+            try:
+                os.remove(os.path.join(UPLOADS_DIR, filename))
+            except FileNotFoundError:
+                pass
+        except Exception:
+            logger.warning("Failed to remove upload %r", storage_path, exc_info=True)
+
+
+async def _evict_deleted_chat(user_id: str, chat_id: str) -> None:
+    """Drop the in-memory bot of a deleted chat; never raises."""
+    try:
+        cm = await _get_connection_manager()
+        if cm is not None:
+            await cm.evict_chat(user_id, chat_id)
+    except Exception:
+        logger.warning("Post-delete eviction failed for chat %s", chat_id, exc_info=True)
+
+
 @router.delete("/{user_id}/chats/{chat_id}")
 async def delete_chat(
     user_id: str, chat_id: str, current_user=Depends(get_current_user)
@@ -254,12 +297,15 @@ async def delete_chat(
         repository = await _ensure_db()
         chat_service = ChatService(repository)
         await _require_chat_owner(chat_service, chat_id, user_id)
-        result = await chat_service.delete_chat(chat_id)
+        # None means "no such chat"; a database error propagates and becomes a 500.
+        deleted_files = await chat_service.delete_chat(chat_id)
 
-        if not result:
+        if deleted_files is None:
             raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
 
+        _remove_uploaded_files(deleted_files)
         await _purge_deleted_chat(chat_id)
+        await _evict_deleted_chat(user_id, chat_id)
         return {"message": "Chat deleted successfully", "chat_id": chat_id}
 
     except HTTPException:

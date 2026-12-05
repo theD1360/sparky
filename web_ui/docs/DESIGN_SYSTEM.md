@@ -31,6 +31,7 @@ Single source of truth: `src/styles/tokens.js`. The MUI theme is built in `src/s
 | textSecondary | #d4d4d1 | #3d3d3a | --sp-text-secondary |
 | textMuted | #a3a3a0 | #62625e | --sp-text-muted |
 | textOnAccent | #181818 | #181818 | --sp-text-on-accent |
+| textOnDanger | #181818 | #ffffff | --sp-text-on-danger |
 | link | #e8e8e6 | #1a1a1a | --sp-link |
 | success | #4ade80 | #15803d | --sp-success |
 | danger | #f87171 | #dc2626 | --sp-danger |
@@ -38,6 +39,8 @@ Single source of truth: `src/styles/tokens.js`. The MUI theme is built in `src/s
 | switchOnTrack / switchOnKnob | #ececea / #181818 | #1a1a1a / #ffffff | --sp-switch-on-track / --sp-switch-on-knob |
 | switchOffTrack / switchOffKnob | #353535 / #a3a3a0 | #8f8f8a / #ffffff | --sp-switch-off-track / --sp-switch-off-knob |
 | tooltipBg / tooltipText | #2e2e2e / #ececea | #1a1a1a / #fafaf9 | --sp-tooltip-bg / --sp-tooltip-text |
+
+Text on a `contained` `color="error"` button uses `textOnDanger` (4.5:1 against `danger`, checked in `tokens.test.js`).
 
 Also defined: `--sp-accent`, `--sp-on-accent` (resolved accent pair), `--sp-font-sans`, `--sp-font-mono`,
 `--sp-radius-dialog` (20px), `--sp-radius-card` (14px), `--sp-radius-field` (10px), `--sp-radius-pill` (999px).
@@ -73,9 +76,35 @@ through `App` to `SettingsModal`, which also persists via `useSettings().updateS
   border plus a 2px ring at 30% `text` (never the accent).
 - Tabs 44px with a `text` indicator; Chip pill with border; Tooltip 12px; LinearProgress 4px; Alert flat tinted.
 
+## Keyboard focus
+- Every ButtonBase descendant (Button, IconButton, ListItemButton, MenuItem, Tab, Chip, ToggleButton) shows a
+  2px solid `text.primary` outline with a 2px offset, for keyboard focus only (`.Mui-focusVisible` /
+  `:focus-visible`; never on mouse click). It is defined once as `focusOutline` in `themes.js`.
+- Rows inside a clipping container (sidebar rows, tool group cards, tabs, menu items) use a -2px offset so the
+  ring is not cut off.
+- Switch: the ring is drawn on the track.
+- Text fields keep their own treatment (focus border + soft ring, see above). The composer container
+  changes its border to `text.muted` on `:focus-within`.
+- Do not remove outlines in component styles; override only the offset.
+
+## Shared components and helpers
+- `SparkMark` (`src/components/common/SparkMark.js`): the logo mark. Accent colour in dark mode, `text.primary`
+  in light mode (the accent is too faint as a thin stroke on a light page). Decorative unless given `title`.
+  The "speaking" icon in `SpeechOutput` follows the same rule.
+- `ConfirmDialog` (`src/components/common/ConfirmDialog.js`): replaces `window.confirm`. Props: `open`, `title`,
+  `message`, `confirmLabel`, `cancelLabel`, `destructive`, `busy`, `onConfirm`, `onClose`. Destructive confirms
+  render as a red text button (`color="error"`), otherwise as the primary button.
+- `announce(message)` (`src/components/chat/announce.js`): announces a short message through one shared,
+  visually hidden polite live region (`role="status"`, `aria-live="polite"`). Use it instead of per-control
+  status spans.
+
+## Literal colours
+`src/styles/tokens.js` is the only place colour values may live, with one exception: `public/spark.svg`
+(the favicon / notification icon), which is a static file and cannot read tokens.
+
 ## Rules
 1. Accent only for the logo mark and one primary action per view.
-2. Never hard-code a hex in a component: use `theme.palette.*` in `sx` or `var(--sp-*)` in CSS.
+2. Never hard-code a hex in a component (the only literals outside `tokens.js` are in `public/spark.svg`): use `theme.palette.*` in `sx` or `var(--sp-*)` in CSS.
 3. Icon-only buttons need `aria-label`.
 4. Sentence case for all UI text.
 5. Minimum control height 44px (36px compact); text pairs must keep 4.5:1 contrast.

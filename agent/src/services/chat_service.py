@@ -4,7 +4,7 @@ Handles chat creation, renaming, archiving, and deletion operations.
 """
 
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from database.models import Edge, Node
 from database.repository import KnowledgeRepository
@@ -444,22 +444,19 @@ class ChatService:
             )
             return 0
 
-    async def delete_chat(self, chat_id: str) -> bool:
+    async def delete_chat(self, chat_id: str) -> Optional[List[str]]:
         """Delete a chat and all its messages permanently.
 
         Args:
             chat_id: Chat identifier (without 'chat:' prefix)
 
         Returns:
-            True if deleted, False if not found
+            None if the chat does not exist, otherwise the storage paths of the uploaded
+            files that were deleted with it (possibly empty). Database errors propagate.
         """
-        try:
-            result = await self.repository.delete_chat(chat_id=chat_id)
-            if result:
-                logger.info(f"Deleted chat {chat_id} and all its messages")
-            else:
-                logger.warning(f"Failed to delete chat {chat_id}: chat not found")
-            return result
-        except Exception as e:
-            logger.error(f"Failed to delete chat {chat_id}: {e}", exc_info=True)
-            return False
+        deleted_files = await self.repository.delete_chat(chat_id=chat_id)
+        if deleted_files is None:
+            logger.warning(f"Failed to delete chat {chat_id}: chat not found")
+            return None
+        logger.info(f"Deleted chat {chat_id} and all its messages")
+        return deleted_files

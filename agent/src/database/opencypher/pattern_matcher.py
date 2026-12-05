@@ -9,14 +9,14 @@ class PatternMatcher:
     def __init__(self, repository):
         self.repository = repository
 
-    def match_pattern(self, pattern: Dict) -> List[Dict]:
+    async def match_pattern(self, pattern: Dict) -> List[Dict]:
         """Find all matches for the given pattern."""
         if not pattern or not pattern.get("nodes"):
             return []
 
         # Start with first node
         first_node = pattern["nodes"][0]
-        candidates = self._match_node(first_node)
+        candidates = await self._match_node(first_node)
 
         # Build initial bindings
         matches = []
@@ -26,23 +26,23 @@ class PatternMatcher:
 
         # If there are edges, traverse
         if pattern.get("edges"):
-            matches = self._match_edges(pattern, matches)
+            matches = await self._match_edges(pattern, matches)
 
         return matches
 
-    def _match_node(self, node_spec: Dict) -> List[Node]:
+    async def _match_node(self, node_spec: Dict) -> List[Node]:
         """Find nodes matching specification."""
         node_type = node_spec.get("label")
         properties = node_spec.get("properties", {})
 
         if properties:
-            return self.repository.find_nodes_by_properties(properties, node_type)
+            return await self.repository.find_nodes_by_properties(properties, node_type)
         elif node_type:
-            return self.repository.get_nodes(node_type=node_type)
+            return await self.repository.get_nodes(node_type=node_type)
         else:
-            return self.repository.get_nodes()
+            return await self.repository.get_nodes()
 
-    def _match_edges(self, pattern: Dict, initial_matches: List[Dict]) -> List[Dict]:
+    async def _match_edges(self, pattern: Dict, initial_matches: List[Dict]) -> List[Dict]:
         """Extend matches by following edges."""
         if len(pattern["nodes"]) < 2:
             return initial_matches
@@ -60,7 +60,7 @@ class PatternMatcher:
 
             # Find matching neighbors
             edge_type = edge_spec.get("type")
-            neighbors = self.repository.get_node_neighbors(
+            neighbors = await self.repository.get_node_neighbors(
                 source_id,
                 direction="outgoing",
                 edge_types=[edge_type] if edge_type else None,

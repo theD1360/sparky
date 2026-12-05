@@ -70,9 +70,7 @@ export function useVitsTTS(options = {}) {
 
     // Check for SharedArrayBuffer support (required for multi-threaded WASM)
     const hasSharedArrayBuffer = typeof SharedArrayBuffer !== 'undefined';
-    if (hasSharedArrayBuffer) {
-      console.log('✓ SharedArrayBuffer available - multi-threaded WASM enabled');
-    } else {
+    if (!hasSharedArrayBuffer) {
       console.warn('⚠ SharedArrayBuffer not available - VITS will use single-threaded mode. Enable COOP/COEP headers for better performance.');
     }
 
@@ -101,11 +99,9 @@ export function useVitsTTS(options = {}) {
           Object.assign(voicesObj, voices);
         }
         setAvailableVoices(voicesObj);
-        console.log('Available VITS voices:', Object.keys(voicesObj).length, 'voices');
 
         const stored = await tts.stored();
         setStoredVoices(stored);
-        console.log('Stored VITS voices:', stored.length, 'voices');
         
         isInitializedRef.current = true;
       } catch (err) {
@@ -128,7 +124,7 @@ export function useVitsTTS(options = {}) {
       audioQueueRef.current = [];
       isCancelledRef.current = false;
     };
-  }, []);
+  }, [ensureVITSLoaded]);
 
   // Download voice model if not already stored
   const downloadVoice = useCallback(async (targetVoiceId) => {
@@ -137,14 +133,12 @@ export function useVitsTTS(options = {}) {
       setDownloadProgress(0);
       setError(null);
 
-      console.log(`Downloading VITS voice: ${targetVoiceId}`);
       
       const tts = await ensureVITSLoaded();
 
       await tts.download(targetVoiceId, (progress) => {
         const percent = Math.round((progress.loaded * 100) / progress.total);
         setDownloadProgress(percent);
-        console.log(`Downloading ${progress.url} - ${percent}%`);
         
         if (onDownloadProgress) {
           onDownloadProgress(percent, progress);
@@ -157,7 +151,6 @@ export function useVitsTTS(options = {}) {
       
       setIsDownloading(false);
       setDownloadProgress(100);
-      console.log(`Voice ${targetVoiceId} downloaded successfully`);
       
       return true;
     } catch (err) {
@@ -171,7 +164,7 @@ export function useVitsTTS(options = {}) {
       
       return false;
     }
-  }, [onDownloadProgress, onError]);
+  }, [ensureVITSLoaded, onDownloadProgress, onError]);
 
   // Ensure voice model is ready
   const ensureVoiceReady = useCallback(async (targetVoiceId) => {
@@ -180,7 +173,6 @@ export function useVitsTTS(options = {}) {
       const stored = await tts.stored();
       
       if (!stored.includes(targetVoiceId)) {
-        console.log(`Voice ${targetVoiceId} not stored, downloading...`);
         const success = await downloadVoice(targetVoiceId);
         if (!success) {
           return false;
@@ -259,11 +251,9 @@ export function useVitsTTS(options = {}) {
         return;
       }
 
-      console.log(`Generating speech with voice: ${targetVoiceId} (streaming mode)`);
 
       // Split text into chunks for streaming
       const chunks = splitTextIntoChunks(text, 200);
-      console.log(`Split text into ${chunks.length} chunks for streaming`);
 
       // Process and play chunks sequentially with true streaming
       audioQueueRef.current = [];
@@ -275,7 +265,6 @@ export function useVitsTTS(options = {}) {
         if (isCancelledRef.current) break;
 
         const chunk = chunks[i];
-        console.log(`Generating chunk ${i + 1}/${chunks.length}: "${chunk.substring(0, 50)}..."`);
         
         // Generate this chunk
         let wav;
@@ -305,7 +294,6 @@ export function useVitsTTS(options = {}) {
         if (i === 0) {
           audioRef.current = audio;
           await audio.play();
-          console.log(`Playing chunk ${i + 1}/${chunks.length} (first chunk - immediate playback)`);
         } else {
           // For subsequent chunks, wait for previous chunk to finish
           const previousAudio = audioQueueRef.current[i - 1];
@@ -322,7 +310,6 @@ export function useVitsTTS(options = {}) {
           // Now play this chunk
           audioRef.current = audio;
           await audio.play();
-          console.log(`Playing chunk ${i + 1}/${chunks.length}`);
         }
 
         // Set up cleanup and completion handlers for this audio
@@ -330,7 +317,6 @@ export function useVitsTTS(options = {}) {
           URL.revokeObjectURL(audio.src);
           // If this is the last chunk, mark as done
           if (i === chunks.length - 1) {
-            console.log('Speech synthesis ended (all chunks played)');
             setIsSpeaking(false);
             audioRef.current = null;
             if (onEnd) {
@@ -352,7 +338,6 @@ export function useVitsTTS(options = {}) {
         };
       }
 
-      console.log('All chunks processed and queued for playback');
     } catch (err) {
       console.error('Failed to synthesize speech:', err);
       setIsSpeaking(false);
@@ -362,7 +347,7 @@ export function useVitsTTS(options = {}) {
         onError('synthesis-failed', `Speech synthesis failed: ${err.message}`);
       }
     }
-  }, [isSupported, ensureVoiceReady, splitTextIntoChunks, onEnd, onError]);
+  }, [ensureVITSLoaded, isSupported, ensureVoiceReady, splitTextIntoChunks, onEnd, onError]);
 
   // Cancel speech
   const cancel = useCallback(() => {
@@ -394,7 +379,6 @@ export function useVitsTTS(options = {}) {
       await tts.remove(targetVoiceId);
       const stored = await tts.stored();
       setStoredVoices(stored);
-      console.log(`Removed voice: ${targetVoiceId}`);
       return true;
     } catch (err) {
       console.error('Error removing voice:', err);
@@ -409,7 +393,6 @@ export function useVitsTTS(options = {}) {
       const tts = await ensureVITSLoaded();
       await tts.flush();
       setStoredVoices([]);
-      console.log('Cleared all stored voices');
       return true;
     } catch (err) {
       console.error('Error clearing voices:', err);

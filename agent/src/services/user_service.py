@@ -62,7 +62,7 @@ class UserService:
                     from services.user_management_service import UserManagementService
 
                     user_service = UserManagementService(self.db_session)
-                    db_user = user_service.get_user_by_id(user_id)
+                    db_user = await user_service.get_user_by_id(user_id)
                     if db_user:
                         username = db_user.username
                         email = db_user.email

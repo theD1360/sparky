@@ -16,7 +16,7 @@ class QueryEngine:
         self.evaluator = FilterEvaluator()
         self.projector = ResultProjector()
 
-    def execute(self, query: str, _parameters: Optional[Dict] = None) -> List[Dict]:
+    async def execute(self, query: str, _parameters: Optional[Dict] = None) -> List[Dict]:
         """Parse and execute a graph query.
 
         Args:
@@ -27,7 +27,7 @@ class QueryEngine:
         ast = self.parser.parse(query)
 
         # Match patterns
-        matches = self.matcher.match_pattern(ast["match"])
+        matches = await self.matcher.match_pattern(ast["match"])
 
         # Apply filters
         if ast.get("where"):

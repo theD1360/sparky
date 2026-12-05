@@ -66,19 +66,23 @@ function UserModal({ isOpen, onClose }) {
     return null;
   }
 
-  const formatDate = (dateString) => {
-    if (!dateString) return 'N/A';
-    try {
-      const date = new Date(dateString);
-      return date.toLocaleDateString('en-US', { 
-        year: 'numeric', 
-        month: 'long', 
-        day: 'numeric' 
-      });
-    } catch {
-      return 'N/A';
-    }
+  // The API sends ISO 8601 (UTC). A value without an offset is treated as UTC. Returns '' when missing or invalid.
+  const parseApiDate = (value) => {
+    if (!value) return null;
+    const text = String(value);
+    const date = new Date(/(Z|[+-]\d{2}:?\d{2})$/.test(text) ? text : `${text}Z`);
+    return Number.isNaN(date.getTime()) ? null : date;
   };
+  const formatMemberSince = (value) => {
+    const date = parseApiDate(value);
+    return date ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date) : '';
+  };
+  const formatLastLogin = (value) => {
+    const date = parseApiDate(value);
+    return date ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date) : '';
+  };
+  const memberSince = formatMemberSince(user.created_at);
+  const lastLogin = formatLastLogin(user.last_login);
 
   const getInitials = (username) => {
     if (!username) return 'U';
@@ -282,21 +286,23 @@ function UserModal({ isOpen, onClose }) {
               </IconButton>
             </Tooltip>
           </Box>
-          <Box sx={{ py: 1.5, borderBottom: 1, borderColor: 'border.default' }}>
-            <Box component="dt" sx={detailLabelSx}>
-              Member since
+          {memberSince && (
+            <Box sx={{ py: 1.5, borderBottom: 1, borderColor: 'border.default' }}>
+              <Box component="dt" sx={detailLabelSx}>
+                Member since
+              </Box>
+              <Box component="dd" sx={{ m: 0, ...detailValueSx }}>
+                {memberSince}
+              </Box>
             </Box>
-            <Box component="dd" sx={{ m: 0, ...detailValueSx }}>
-              {formatDate(user.created_at)}
-            </Box>
-          </Box>
-          {user.last_login && (
+          )}
+          {lastLogin && (
             <Box sx={{ py: 1.5, borderBottom: 1, borderColor: 'border.default' }}>
               <Box component="dt" sx={detailLabelSx}>
                 Last login
               </Box>
               <Box component="dd" sx={{ m: 0, ...detailValueSx }}>
-                {formatDate(user.last_login)}
+                {lastLogin}
               </Box>
             </Box>
           )}
