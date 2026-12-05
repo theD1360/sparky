@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Snackbar } from '@mui/material';
 import { useChats } from '../../query/hooks/useChats';
+import { stackedSnackbarSx, toastAlertSx } from '../common/ToastStack';
 import { useMarkChatRead } from '../../query/hooks/useChatMutations';
 import {
   MARK_READ_DEBOUNCE_MS,
@@ -20,6 +21,15 @@ const suppressedIds = () => {
   userMarked.forEach((until, id) => until < now && userMarked.delete(id));
   return new Set(userMarked.keys());
 };
+
+/**
+ * Chats the user explicitly marked unread while looking at them: not auto-marked read again until the
+ * user leaves the chat and comes back, or a new message arrives (the unread count rises past the count
+ * seen right after the mark). chatId -> that baseline count (null until first seen).
+ */
+const held = new Map();
+export const holdUnread = (chatId) => held.set(chatId, null);
+export const clearHolds = () => held.clear();
 
 /** True while the tab is visible and focused; follows visibility and focus changes. */
 export function useAttentive() {
@@ -47,8 +57,19 @@ export function useMarkOpenChatRead({ chats, openChatId, attentive }) {
   const pendingRef = useRef(false);
   pendingRef.current = isPending;
   const chat = openChatId ? chats.find((c) => c.chat_id === openChatId) : null;
-  const due = shouldMarkRead({ chat, openChatId, attentive });
   const count = chat ? chat.unread_count : 0;
+  if (openChatId && held.has(openChatId) && count > 0) {
+    const baseline = held.get(openChatId);
+    if (baseline === null) held.set(openChatId, count);
+    else if (count > baseline) held.delete(openChatId); // a new message: back to normal
+  }
+  const holding = Boolean(openChatId) && held.has(openChatId);
+  const due = shouldMarkRead({ chat, openChatId, attentive }) && !holding;
+
+  // Leaving the chat ends the hold; coming back marks it read as usual.
+  useEffect(() => () => {
+    if (openChatId) held.delete(openChatId);
+  }, [openChatId]);
 
   useEffect(() => {
     if (!due) return undefined;
@@ -112,14 +133,14 @@ function ChatUnreadManager({ openChatId, onOpenChat, getChatTitle }) {
       open={Boolean(toast) && open}
       autoHideDuration={6000}
       onClose={close}
-      anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      sx={stackedSnackbarSx}
     >
       {toast ? (
         <Alert
           role="status"
           severity="info"
           variant="outlined"
-          sx={{ bgcolor: 'background.paper', alignItems: 'center' }}
+          sx={toastAlertSx}
           action={
             <>
               {toast.chatId && (

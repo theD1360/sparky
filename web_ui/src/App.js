@@ -13,8 +13,9 @@ import { HelpModal, UserModal, SettingsModal } from './components/modals';
 import { SplashScreen, ConfirmDialog } from './components/common';
 import Home from './pages/Home';
 import Tasks from './pages/Tasks';
+import { ToastStack } from './components/common/ToastStack';
 import RunToast from './components/tasks/RunToast';
-import ChatUnreadManager, { suppressToastFor } from './components/chat/ChatUnreadManager';
+import ChatUnreadManager, { holdUnread, suppressToastFor } from './components/chat/ChatUnreadManager';
 import { unreadChatCount } from './utils/chatUnread';
 import { useTasksIndicator, useUnseenRunIds } from './query/hooks/useTasksIndicator';
 import { useSettings } from './hooks';
@@ -2084,15 +2085,16 @@ function App({ onAppearanceChange }) {
             />
           )}
 
-          {/* One toast per finished scheduled run, on any route */}
-          <RunToast onOpenChat={openChat} />
-
-          {/* Marks the open chat read, toasts new messages in other chats, unread count in the tab title */}
-          <ChatUnreadManager
-            openChatId={isOnChatRoute ? currentChatId : null}
-            onOpenChat={openChat}
-            getChatTitle={displayChatName}
-          />
+          {/* Toasts share one column (top-right, stacked): finished scheduled runs and new messages in other chats.
+              ChatUnreadManager also marks the open chat read and puts the unread count in the tab title. */}
+          <ToastStack>
+            <RunToast onOpenChat={openChat} />
+            <ChatUnreadManager
+              openChatId={isOnChatRoute ? currentChatId : null}
+              onOpenChat={openChat}
+              getChatTitle={displayChatName}
+            />
+          </ToastStack>
 
           {/* Chat actions menu (sidebar rows and header title) */}
           <ChatActionsMenu
@@ -2105,6 +2107,7 @@ function App({ onAppearanceChange }) {
             }}
             onMarkUnread={() => {
               suppressToastFor(chatMenu.chatId);
+              holdUnread(chatMenu.chatId);
               markChatUnreadMutation.mutate({ chatId: chatMenu.chatId });
               closeChatMenu();
             }}

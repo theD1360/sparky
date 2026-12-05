@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import ChatUnreadManager from './ChatUnreadManager';
+import ChatUnreadManager, { clearHolds, holdUnread } from './ChatUnreadManager';
 import { MARK_READ_DEBOUNCE_MS } from '../../utils/chatUnread';
 
 let mockChats = [];
@@ -30,6 +30,7 @@ function update(view, chats, props = {}) {
 }
 
 beforeEach(() => {
+  clearHolds();
   jest.useFakeTimers();
   mockMutate.mockClear();
   mockChats = [chat('a'), chat('b')];
@@ -121,4 +122,31 @@ test('the tab title carries the unread chat count', () => {
   expect(document.title).toBe('(2) Sparky');
   update(view, [chat('a'), chat('b')]);
   expect(document.title).toBe('Sparky');
+});
+
+test('"Mark as unread" on the open chat is not undone until the user leaves and returns, or a new message arrives', () => {
+  mockChats = [chat('a', 0), chat('b')];
+  const view = render(tree({ openChatId: 'a' }));
+  holdUnread('a');
+  update(view, [chat('a', 1), chat('b')], { openChatId: 'a' });
+  act(() => jest.advanceTimersByTime(MARK_READ_DEBOUNCE_MS * 3));
+  expect(mockMutate).not.toHaveBeenCalled();
+
+  // leave and come back: marked read as usual
+  update(view, [chat('a', 1), chat('b')], { openChatId: 'b' });
+  update(view, [chat('a', 1), chat('b')], { openChatId: 'a' });
+  act(() => jest.advanceTimersByTime(MARK_READ_DEBOUNCE_MS + 10));
+  expect(mockMutate).toHaveBeenCalledWith({ chatId: 'a' });
+});
+
+test('a new message after "Mark as unread" ends the hold', () => {
+  mockChats = [chat('a', 0)];
+  const view = render(tree({ openChatId: 'a' }));
+  holdUnread('a');
+  update(view, [chat('a', 1)], { openChatId: 'a' });
+  act(() => jest.advanceTimersByTime(MARK_READ_DEBOUNCE_MS * 2));
+  expect(mockMutate).not.toHaveBeenCalled();
+  update(view, [chat('a', 2)], { openChatId: 'a' });
+  act(() => jest.advanceTimersByTime(MARK_READ_DEBOUNCE_MS + 10));
+  expect(mockMutate).toHaveBeenCalledTimes(1);
 });

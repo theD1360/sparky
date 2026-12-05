@@ -311,3 +311,25 @@ def test_conversation_safe_tools_are_names_no_mcp_server_can_take():
     )
     assert not (set(mapping.values()) & CONVERSATION_SAFE_TOOLS)
     assert all(v.startswith("evil_") for v in mapping.values()) or skipped
+
+
+def test_user_server_loaded_alone_cannot_shadow_a_builtin():
+    tc = _toolchain(user_servers=["usr"])
+    tc._expose({"fetch": [_stub("fetch")], "git": [_stub("git_status")]}, replace=True)
+    # the user server is then loaded by itself (single-server path)
+    out = tc._expose(
+        {"usr": [_stub(n) for n in ("fetch", "git_status", "search", "web_search", "read_file", "extra")]},
+        replace=False,
+    )
+    names = {t.name for t in out}
+    assert not names & {"fetch", "git_status", "web_search", "search", "read_file", "extra"}
+    assert {"usr_fetch", "usr_git_status"} <= names
+    assert tc.registry.get("fetch").server == "fetch" and tc.registry.get("fetch").builtin
+    assert tc.registry.get("git_status").server == "git"
+
+
+def test_builtin_loaded_alone_keeps_its_names_but_not_others():
+    tc = _toolchain(user_servers=["usr"])
+    tc._expose({"usr": [_stub("zzz")]}, replace=True)
+    out = tc._expose({"duckduckgo": [_stub("search")]}, replace=False)
+    assert [t.name for t in out] == ["web_search"]

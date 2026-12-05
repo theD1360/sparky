@@ -12,10 +12,12 @@ from badmcp.config import MCPServerConfig
 from langchain_core.tools import BaseTool
 
 from sparky.tool_names import (
+    BUILTIN_ALIASES,
     ORIGIN_METADATA_KEY,
     ToolEntry,
     ToolRegistry,
     assign_tool_names,
+    reserved_names,
 )
 from sparky.gemini_schema import tools_with_gemini_safe_arg_schemas
 from sparky.mcp_toolkit import (
@@ -266,8 +268,18 @@ class LangChainToolchain:
         """
         connections = getattr(self.client, "connections", None) or {}
         builtin = [n for n in loaded if n not in self._user_servers]
+        taken = set(reserved_names())
+        if not replace:
+            # One server loaded alone: it cannot see the others, so it may not take any name
+            # the registry already holds, nor (a user server) a name that a built-in server
+            # not loaded right now would give its tool: fail closed.
+            taken |= {n for n, e in self.registry.entries.items() if e.server not in loaded}
+            for n, ts in loaded.items():
+                if n in self._user_servers:
+                    taken |= set(BUILTIN_ALIASES.values())
+                    taken |= {t.name for t in ts}  # prefixed names only
         mapping, _skipped = assign_tool_names(
-            {n: [t.name for t in ts] for n, ts in loaded.items()}, builtin
+            {n: [t.name for t in ts] for n, ts in loaded.items()}, builtin, reserved=taken
         )
         if replace:
             self.registry = ToolRegistry()
