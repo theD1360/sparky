@@ -1,0 +1,80 @@
+# Database, migrations and backups
+
+This page explains what is stored in PostgreSQL and Redis, how to run and inspect migrations, and how to back up and restore the data.
+
+## What is stored where
+
+| Store | Holds | Loss means |
+|-------|-------|------------|
+| PostgreSQL `sparky_db` | Accounts, chats and messages, scheduled tasks and runs, uploaded file records, the knowledge graph (`kg_nodes`, `kg_edges`), OAuth clients and tokens, the MCP audit log, and the chat checkpoints (the agent's saved state). | Everything. Back it up. |
+| Redis | The command queue, caches (persona, self-model, Brain map), compile bookkeeping, pending approvals, run records. | Queued work and caches. Pending agent tasks are re-dispatched from PostgreSQL. Nothing durable is lost. |
+| `agent/uploads/` on the server's disk | Files you attached to chats. | The attachments. |
+| OmniRoute volume | Provider connections and API keys of OmniRoute. | You reconnect your providers. |
+
+The knowledge graph needs the `vector` extension (pgvector). The `pgvector/pgvector:pg16` image and `agent/scripts/init-sparky-db.sql` set it up on the first start of an empty volume.
+
+## Migrations
+
+Schema changes are Alembic migrations. The server and worker do not run them. Run them yourself:
+
+```bash
+docker compose exec server sparky db migrate
+```
+
+`sparky db migrate` applies all pending migrations and then creates or updates the tables LangGraph uses for checkpoints. Run it after your first start and after every pull that adds a migration. See the [CLI reference](../reference/cli.md#sparky-db) for the other commands (`status`, `current`, `history`, `downgrade`).
+
+Two migrations deserve care:
+
+- **009** creates the knowledge graph. It reads `SPARKY_EMBEDDING_DIM` (default 768) from the environment of the process that runs it and sizes the `embedding` column from it. Set the variable before the first migration. Changing it later needs a new migration and a re-embedding of every item.
+- **010** moves old knowledge into the new tables and then deletes the old rows. Its downgrade does nothing, so the deleted rows do not come back. Take a backup first if you upgrade from a version before the knowledge graph. It copies old `Concept` and `Memory` rows as shared knowledge without embeddings; run `sparky db backfill-embeddings --all` afterwards so they become searchable.
+
+## Check the state
+
+```bash
+docker compose exec server sparky db status     # current and head revision, pending migrations
+docker compose exec server sparky db current
+```
+
+## Back up
+
+PostgreSQL is the only store that matters. Use the standard PostgreSQL tools inside the container:
+
+```bash
+docker compose exec postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc sparky_db' > sparky-backup.dump
+```
+
+Copy `agent/uploads/` as well if you want attachments. Keep the dump somewhere other than the Docker host.
+
+## Restore
+
+Stop the application services, restore into the database, and start them again:
+
+```bash
+docker compose stop server worker
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d sparky_db --clean --if-exists' < sparky-backup.dump
+docker compose start server worker
+docker compose exec server sparky db migrate
+```
+
+!!! note
+    These backup and restore commands are standard PostgreSQL usage. They are not specific to Sparky and were not run as part of writing this page. Test a restore on a copy before you rely on it.
+
+## Reset everything
+
+```bash
+docker compose down -v
+```
+
+This deletes the PostgreSQL, Redis and OmniRoute volumes. Nothing can be recovered afterwards.
+
+## Maintenance commands
+
+| Command | Use it to |
+|---------|-----------|
+| `sparky db backfill-embeddings [--limit N] [--all]` | Embed knowledge items that have no embedding yet (migrated rows). |
+| `sparky db merge-persona-duplicates --user-id <id> [--dry-run]` | Merge duplicate persona items for one user. |
+| `sparky db compile-history [--user-id <id>] [--limit N] [--dry-run]` | Compile existing chats into memory. Safe to repeat: chats already compiled are skipped. |
+
+## Growth
+
+Nothing prunes the checkpoint rows of a live chat; they are removed only when the chat is deleted. Finished scheduled runs are kept for 90 days (`SPARKY_SCHED_RETENTION_DAYS`) and MCP audit rows for 90 days (`SPARKY_MCP_AUDIT_RETENTION_DAYS`).

@@ -1,248 +1,74 @@
-# LangChain Toolchain Management
+# MCP servers and tool loading
 
-## Overview
+This page explains how Sparky gets its tools: the system catalog in `agent/mcp.json`, personal servers, how tools are loaded and named, the outbound URL guard, and how to reload and troubleshoot.
 
-The toolchain management system provides per-user LangChain toolchain instances with lazy loading. This ensures:
+Sparky's tools come from three places: the built-in file, shell and planning tools of Deep Agents, in-process memory and schedule tools, and [MCP](https://modelcontextprotocol.io) servers. This page is about the MCP servers. The full tool list is in [Agent capabilities and tools](../reference/capabilities.md).
 
-1. **Lazy Loading**: Tools are loaded only when the first web client connects for a user, not at server startup
-2. **Real Progress**: The splash screen shows actual tool loading progress
-3. **Per-User Isolation**: Each user gets their own toolchain instance for stateful sessions
-4. **Automatic Cleanup**: Toolchains are cleaned up when users disconnect
+## The system catalog: `agent/mcp.json`
 
-## Architecture
+`agent/mcp.json` lists the MCP servers every user gets. The file is not in git (it may hold keys). Without it only the `knowledge` server is loaded, because Sparky always adds that one. Start from the template:
 
-### Components
-
-- **`LangChainToolchain`**: Wrapper around `MultiServerMCPClient` for LangChain integration
-- **`ConnectionManager`**: Manages per-user toolchain instances and WebSocket connections
-- **`create_langchain_toolchain()`**: Factory function to create toolchain instances from MCP config
-
-### Flow
-
-```
-1. First WebSocket Connection for a User
-   ├─> ConnectionManager.initialize_tools_for_user()
-   ├─> create_langchain_toolchain()
-   │   ├─> Load MCP server configurations
-   │   ├─> Create MultiServerMCPClient with all servers
-   │   └─> Return LangChainToolchain instance
-   ├─> Store in ConnectionManager.langchain_toolchains[user_id]
-   └─> Send 'ready' message to client
-
-2. Subsequent Connections (Same User)
-   ├─> Check if toolchain exists for user_id
-   ├─> If yes: Reuse existing toolchain
-   └─> If no: Create new toolchain (user reconnected)
-
-3. User Disconnection
-   ├─> Cleanup toolchain via cleanup() method
-   └─> Remove from ConnectionManager.langchain_toolchains
-```
-
-## Key Differences from Previous System
-
-### Previous System (Deprecated)
-- Global singleton cache with TTL-based invalidation
-- Shared toolchain across all users
-- Staggered cache expiration
-- `ToolChainCache` and `ToolServerCache` classes
-
-### Current System
-- **Per-user toolchains**: Each user gets their own `LangChainToolchain` instance
-- **No caching**: Toolchains are created fresh per user connection
-- **Stateful sessions**: Each toolchain maintains its own MCP session state
-- **Simpler architecture**: Direct creation, no TTL management
-
-## Usage
-
-### Creating a Toolchain
-
-```python
-from sparky.initialization import create_langchain_toolchain
-
-# Create toolchain with all configured servers
-toolchain, error = await create_langchain_toolchain()
-
-# Create toolchain with specific servers
-toolchain, error = await create_langchain_toolchain(
-    tools=["filesystem", "github"],
-    log_prefix="[user:123]"
-)
-```
-
-### Using Toolchain in Agent
-
-```python
-from sparky.agent_orchestrator import AgentOrchestrator
-
-# Toolchain is passed to AgentOrchestrator
-bot = AgentOrchestrator(
-    provider=provider,
-    langchain_toolchain=toolchain,  # Per-user toolchain
-    # ... other services
-)
-```
-
-### Getting Tools
-
-```python
-# Get all LangChain tools from the toolchain
-tools = await toolchain.get_langchain_tools()
-
-# Get tools from a specific server
-tools = await toolchain.get_langchain_tools(server_name="filesystem")
-```
-
-### Calling Tools Directly
-
-```python
-# Execute a tool by name
-result = await toolchain.call_tool("git_branch", {})
-```
-
-### Listing Prompts and Resources
-
-```python
-# List all prompts (returns (server_name, prompt_name) tuples)
-prompts = await toolchain.list_prompts()
-
-# Get a prompt
-prompt_text = await toolchain.get_prompt("server_name", "prompt_name", arguments={})
-
-# List all resources (returns (server_name, resource_uri) tuples)
-resources = await toolchain.list_resources()
-
-# Read a resource
-content = await toolchain.read_resource("resource://uri")
-```
-
-## Connection Manager Integration
-
-The `ConnectionManager` in `chat_server.py` manages toolchains per user:
-
-```python
-class ConnectionManager:
-    def __init__(self):
-        # user_id -> LangChainToolchain instance
-        self.langchain_toolchains: Dict[str, LangChainToolchain] = {}
-        self.tools_initialized: Dict[str, bool] = {}
-    
-    async def initialize_tools_for_user(self, user_id: str, websocket: WebSocket):
-        """Initialize tools for a user with progress updates."""
-        # Check if already initialized
-        if user_id in self.langchain_toolchains:
-            return self.langchain_toolchains[user_id], None
-        
-        # Create new toolchain
-        toolchain, error = await create_langchain_toolchain(
-            log_prefix=f"[{user_id}]"
-        )
-        
-        if toolchain:
-            self.langchain_toolchains[user_id] = toolchain
-            self.tools_initialized[user_id] = True
-        
-        return toolchain, error
-```
-
-## Benefits
-
-### Performance
-- **Fast startup**: Server starts immediately without waiting for tools
-- **Lazy loading**: Tools loaded only when needed
-- **Parallel loading**: Multiple users can load tools concurrently
-
-### User Experience
-- **True progress**: Splash screen shows actual loading status
-- **Isolated sessions**: Each user's toolchain is independent
-- **Stateful**: MCP sessions maintain state per user
-
-### Reliability
-- **Per-user isolation**: One user's toolchain issues don't affect others
-- **Automatic cleanup**: Toolchains cleaned up on disconnect
-- **Error handling**: Failed toolchain creation doesn't block server
-
-## Configuration
-
-### MCP Server Configuration
-
-Toolchains are created from MCP configuration files. See MCP documentation for server setup.
-
-### Environment Variables
-
-No specific environment variables for toolchain management. Uses standard MCP configuration.
-
-## Monitoring
-
-### Log Messages
-
-Key log messages to monitor:
-```
-INFO: [user:123] Creating LangChain toolchain...
-INFO: [user:123] Creating toolchain with 3 server(s): filesystem, github, database
-INFO: [user:123] LangChain toolchain created successfully
-INFO: [user:123] Tools initialized successfully: 45 tool(s) from 3 server(s)
-```
-
-### Connection Manager Status
-
-Check active toolchains via admin endpoints:
 ```bash
-curl http://localhost:8000/api/admin/toolchain_status
+cp agent/mcp.example.json agent/mcp.json
 ```
+
+The template defines five servers.
+
+| Server | How it runs | Gives the agent |
+|--------|-------------|-----------------|
+| `git` | `uvx mcp-server-git` on `SPARKY_WORKSPACE` | git status, diff, log, commit, branch and more. Changing tools need [approval](../user-guide/approvals.md). |
+| `fetch` | `uvx mcp-server-fetch` | Read a URL as markdown. |
+| `time` | `uvx mcp-server-time` | Current time and time zone conversion. |
+| `duckduckgo` | `uvx ... ddg-search-mcp` | Web search. |
+| `knowledge` | `python src/tools/knowledge/server.py` | Workflow tools and the slash-command prompts. |
+
+The format is the same as Claude Desktop's `mcpServers`: a `command` and `args` for a local process, or a `url` for a remote server, optionally with `bearerToken`, `headers`, `env`, `description` and `disabled`. `${VAR}` and `${VAR:-default}` placeholders are filled from the environment. The Docker image installs `uv` and warms the template's packages so the first start is fast.
+
+Administrators edit the catalog on the admin page, MCP servers tab (see [Accounts, roles and the admin page](../user-guide/accounts-and-admin.md#mcp-servers)), which writes `agent/mcp.json`. You can also edit the file and reload.
+
+## Personal servers
+
+Each user can add remote servers of their own in **Settings, Tools**. Personal servers are remote URLs only. They cannot start a local command, and they cannot reuse the name of a system server. Their tools are loaded only into that user's chats. Bearer tokens are stored masked in the UI; a stored secret never follows a changed URL to a different host. See [Settings](../user-guide/settings.md#tools).
+
+## How tools load
+
+- **Lazily.** When a user opens a chat for the first time, Sparky builds that user's toolchain: the system catalog plus their personal servers. The server itself starts without waiting for tools. Set `SPARKY_MCP_PRELOAD_AT_STARTUP=true` to load at startup instead.
+- **Per user.** Each user has their own toolchain and MCP sessions. It is cleaned up when the user disconnects.
+- **With limits.** Discovery of one server times out after `SPARKY_MCP_SERVER_LOAD_TIMEOUT_SECONDS` (120), and at most `SPARKY_MCP_SERVER_LOAD_CONCURRENCY` (2) servers start at once. A server that fails is retried after `SPARKY_MCP_LOAD_RETRY_TTL_SECONDS` (300). One failing server does not stop the rest.
+- **Prompts and resources** (slash commands and `@` references) are listed in the background with their own timeout and concurrency (`SPARKY_MCP_CATALOG_TIMEOUT_SECONDS`, 5, and `SPARKY_MCP_CATALOG_CONCURRENCY`, 2).
+- **Names.** With `SPARKY_MCP_TOOL_NAME_PREFIX=true` (the Compose default), tool names get their server name as a prefix, so `git_status` of the `git` server becomes `git_git_status`. This avoids clashes with the built-in `read_file`, `execute` and others. The code default when the variable is unset is off.
+- **Allowlist.** `SPARKY_MCP_TOOL_ALLOWLIST` limits the agent to the tool names you list. Empty means all tools.
+
+## Reload
+
+After you change `agent/mcp.json` or a personal server:
+
+- the admin page and **Settings, Tools** reload the tools when you save,
+- the admin MCP servers tab has a reload action for one server,
+- the API routes are `POST /api/admin/mcp/reload`, `POST /api/admin/servers/{name}/reload` and `POST /api/user/{user_id}/mcp/reload`.
+
+## The outbound URL guard
+
+Every remote MCP server URL, from a user, an admin or an MCP client, is checked before it is stored and again when tools load. A URL that points to a private or internal address is refused with "URL is not allowed: the host must be a publicly reachable http(s) address".
+
+To use a server that really is local, for example another container, allow it by exact `host:port`:
+
+```text
+SPARKY_MCP_ALLOWED_HOSTS=my-mcp:8080,localhost:9000
+```
+
+Then apply it with `docker compose up -d server worker`. A plain `restart` does not pick up the change. The rules, the gaps and the reasons are in [Production and hardening](hardening.md#the-mcp-outbound-url-guard).
+
+## Check what is loaded
+
+On the admin page, **Cache management** shows whether the toolchain is initialized and the total server count. The API route is `GET /api/admin/tool_cache_status` (admin only). Ask Sparky in chat: "Which tools do you have right now?" The Help dialog lists commands and resources.
 
 ## Troubleshooting
 
-### Issue: Tools not loading
-**Symptom**: Splash screen stuck on "Connecting to server..."
-
-**Solution**:
-1. Check server logs for errors (look for `[user:xxx]` prefix)
-2. Verify MCP config files are valid
-3. Check WebSocket connection status
-4. Verify user_id is being passed correctly
-
-### Issue: Toolchain not found for user
-**Symptom**: Error "LangChainToolchain not initialized for user"
-
-**Solution**:
-1. Ensure `initialize_tools_for_user()` is called before creating AgentOrchestrator
-2. Check that user_id matches between initialization and usage
-3. Verify toolchain was created successfully (check logs)
-
-### Issue: Tools not working
-**Symptom**: Tool calls fail or return errors
-
-**Solution**:
-1. Check MCP server logs
-2. Verify server configurations are correct
-3. Check network connectivity for HTTP/SSE servers
-4. Verify stdio server commands are correct
-
-## Cleanup
-
-Toolchains are automatically cleaned up when:
-- User disconnects from WebSocket
-- Server shuts down
-- Explicit cleanup is called
-
-```python
-# Manual cleanup
-await toolchain.cleanup()
-```
-
-## Migration Notes
-
-If migrating from the old `ToolChainCache` system:
-
-1. **No global cache**: Each user gets their own toolchain
-2. **No TTL**: Toolchains exist for the lifetime of the user connection
-3. **Different API**: Use `LangChainToolchain` methods instead of `ToolChain` methods
-4. **LangChain integration**: Tools are LangChain `BaseTool` instances, not MCP tools directly
-
-## Related Files
-
-- `agent/src/sparky/langchain_toolchain.py` - LangChainToolchain implementation
-- `agent/src/sparky/initialization.py` - Toolchain creation functions
-- `agent/src/servers/chat/chat_server.py` - ConnectionManager integration
-- `agent/src/sparky/agent_orchestrator.py` - Agent integration
+| Symptom | What to check |
+|---------|---------------|
+| No search, fetch or git tools | `agent/mcp.json` does not exist. Copy the template and reload. |
+| A server never loads | Look for its name in `docker compose logs server`. For `uvx` servers check network access. Raise `SPARKY_MCP_SERVER_LOAD_TIMEOUT_SECONDS` for slow first starts. |
+| "URL is not allowed" | The host resolves to a private address. Use a public URL or add `host:port` to `SPARKY_MCP_ALLOWED_HOSTS`. |
+| A new `.env` value has no effect | Use `docker compose up -d server worker`, not `restart`. |
+| Tools missing for one user only | That user's personal servers. Check **Settings, Tools** and reload. |

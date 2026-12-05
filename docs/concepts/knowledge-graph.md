@@ -1,14 +1,11 @@
-# Knowledge MCP Server
+# The knowledge graph
 
-`src/tools/knowledge/server.py` is the `knowledge` MCP server. It exposes
-tasks and workflows. Read-only search over the compiled knowledge graph
-(`search_knowledge`, `get_knowledge_node`) is provided in-process.
+This page is the reference for what Sparky's knowledge graph contains: the three namespaces, every node type and relation, the rules that decide what is stored and shown, the Brain map API and how connection strength is computed. For how a conversation becomes graph content see [How Sparky remembers](memory.md).
 
-The agent cannot write to the shared graph directly. Its contents are compiled in
-the background from past conversations and research. Items of type `proposal` are
-generated hypotheses, not verified facts. The two in-process tools `remember` and
-`forget_memory` only touch the caller's own persona and, with `about="self"`, the
-self-model described below.
+The graph lives in the tables `kg_nodes` and `kg_edges`. The agent cannot write to the shared graph directly. Its contents are compiled in the background from past conversations and research. Items of type `proposal` are generated hypotheses, not verified facts. The in-process tools `remember` and `forget_memory` only touch the caller's own persona and private notes and, with `about="self"`, the self-model described below.
+
+!!! note "Terms"
+    In the web UI the namespaces are labelled **Knowledge** (`domain`), **About you** (`persona`) and **About Sparky** (`self`). See the [glossary](../glossary.md).
 
 ## Namespaces
 
@@ -415,36 +412,18 @@ later, and the idle sweeper drops its marker. What was already learned stays (de
 from the Brain); the agent's explicit `remember` tool still works.
 
 Every graph mutation emits a content-free `knowledge` resource event after commit (see
-`docs/core/ws_models.md`), at most one per compile, from the worker through Redis to the
+[WebSocket protocol](../reference/websocket.md#resource-events)), at most one per compile, from the worker through Redis to the
 server's WebSockets; the open Brain page refetches and merges the result in place.
 
 ## Tools
 
-| Group | Tools |
-|-------|-------|
-| Knowledge (read-only) | `search_knowledge`, `get_knowledge_node` |
-| Workflows | `save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow` |
+The agent reads and edits memory through four in-process tools (`knowledge_graph/recall.py`). They are given to the main agent only, never to sub-agents.
 
-- `search_knowledge(query, top_k=5)` embeds the query and returns the closest
-  items in the shared (domain) knowledge, each with label, type, summary,
-  similarity, source URLs, whether it is a generated proposal, and its
-  neighbouring items. The caller's own conversation-derived notes are listed
-  separately under "From earlier conversations (not independently verified)".
-- `get_knowledge_node(node_id)` returns one item by UUID. Per-user (persona)
-  data is never returned by this server.
-- The in-process memory tools also search the caller's own persona and the global
-  self-model (labelled).
+| Tool | What it does |
+|------|--------------|
+| `search_knowledge(query, top_k=5, recent=False)` | Searches by meaning across the caller's own facts and preferences, summaries of past conversations (with dates), shared knowledge and the self-model. Each shared item shows label, type, summary, similarity, source URLs, whether it is a generated proposal and its neighbours with their connection strength. The caller's conversation-derived notes are listed separately under "From earlier conversations (not independently verified)". `recent=true` lists the latest conversations. |
+| `get_knowledge_node(node_id)` | Reads one item in full by id, with the same labels and visibility rules. |
+| `remember(fact, kind="fact", about="user", subject_name="")` | Saves a fact, preference, goal, style or trait about the user right now. Only what the user typed in their own message this turn is accepted. See [Teaching and forgetting](../user-guide/teaching-and-forgetting.md). |
+| `forget_memory(query_or_id, about="user")` | Removes the user's own saved facts and private notes, found by description or id. `about="self"` edits the self-model and is for admins only. |
 
-## Prompts
-
-`ask`, `deep_dive`, `solve_problem`, `make_plan`, `execute_plan`,
-`execute_workflow`, `report_issue`, `request_feature`.
-
-## Resources
-
-- `knowledge://workflows`
-- `knowledge://workflow/{workflow_name}`
-- `knowledge://thinking-patterns`
-- `knowledge://plans`
-
-For how the knowledge is produced, stored and used, see [two_tier_memory.md](../architecture/two_tier_memory.md).
+The `knowledge` MCP server (`src/tools/knowledge/server.py`, stdio) is separate. It exposes the workflow tools (`save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow`), the prompts listed in [Message middleware and slash commands](message-middleware.md#prompts-bundled-with-sparky) and the resources `knowledge://workflows`, `knowledge://workflow/{workflow_name}` and `knowledge://plans`. It does not search the graph.

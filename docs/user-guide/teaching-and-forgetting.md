@@ -1,0 +1,81 @@
+# Teaching and forgetting
+
+This page explains how Sparky learns, how you teach it something on purpose, how you make it forget, how to stop it learning from a chat, and what conversation-derived knowledge is.
+
+## How Sparky learns
+
+Sparky learns in two ways.
+
+- **On its own, in the background.** The worker reads a chat about a minute after you stop typing, and after every third message. It extracts facts, preferences, goals, decisions and a short summary of the chat. You can watch the result on the [Brain](brain.md).
+- **On request, at once.** If you tell Sparky to remember something, it saves it immediately.
+
+Everything it learns goes into a private area for you ("About you"), a shared area ("Knowledge"), or Sparky's own self-model ("About Sparky"). See [The Brain map](brain.md) for the groups.
+
+## Teach it on purpose
+
+Tell Sparky in your own words and state the fact yourself:
+
+```text
+Remember that my dog is called Biscuit.
+```
+
+Sparky calls its `remember` tool and answers with what it saved, for example "Remembered: The user's dog is named Biscuit." The item is active at once and shows in **About you** in the Brain.
+
+Rules that decide what `remember` accepts:
+
+- Only what you typed in your own message in this turn. Sparky cannot save text from a file, a web page or a tool result. If it tries, it is told to ask you to state it.
+- Never passwords, keys, or financial or government ids.
+- A fact about someone else, for example "my sister Ana prefers tea", is saved as a private note about Ana, marked "not you". It is never treated as a fact about you. Sparky does this by passing the person's name.
+- If you say how Sparky itself should behave from now on, such as "stop ending every reply with a question", it can save a lesson in its self-model. That applies to every user, so it takes effect at once only when an admin says it. When anyone else says it, it is stored as evidence and takes effect only after several chats back it. It can never change permissions or safety rules.
+
+## How Sparky decides something is true about you
+
+An item that Sparky only infers (you never said it outright) is shown to the model only after it was seen in at least 3 separate compiles (`SPARKY_PERSONA_MIN_EVIDENCE`). Until then it is a **Pending**, hollow item in the Brain. Things you state outright ("my name is ...", "I prefer ...", backed by a word-for-word quote from your own message) and things you save with `remember` are active at once.
+
+Items are ranked by how often they were seen and how recently, with a half-life of about two weeks, so a preference you stopped mentioning slowly ranks lower. See [Connection strength](../concepts/knowledge-graph.md#connection-strength).
+
+## Make Sparky forget
+
+You have three ways.
+
+1. **Ask in chat.** Say what to forget: "Forget that my dog is called Biscuit." Sparky calls `forget_memory`, matches your description to your stored items by meaning, deletes the best matches (at most 3) and tells you exactly what it removed. If nothing matches closely enough, it says "Nothing stored about the user matches ..." and removes nothing.
+2. **Click Forget in the Brain.** Open the item and choose **Forget**. This is exact: it deletes that item.
+3. **Delete the chat.** This removes the chat, its saved state and the private notes learned only from it. It does not remove facts about you that Sparky already learned from it.
+
+What you can forget: your own facts, preferences, goals and traits, notes about other people, and your private conversation-derived notes. What you cannot forget: shared knowledge with a source link, and episodes (chat summaries) through chat. Only admins can forget items of Sparky's self-model.
+
+!!! note "Forgetting does not block relearning"
+    Forgetting deletes the item. If you keep talking about the same thing in later chats, Sparky can learn it again. To stop learning altogether, use the switch below.
+
+## Stop Sparky learning from a chat
+
+Open the chat menu (choose the chat title) and select **Don't learn from this chat**. A **Not learning** label appears in the header. From then on the worker skips the chat completely: no facts, no preferences, no summary, no private notes, no lessons for the self-model.
+
+Details:
+
+- Messages you send while the switch is on are not learned later either, even if you switch it off again.
+- What Sparky already learned from the chat stays. Delete it from the Brain to remove it.
+- The `remember` tool still works in that chat, because you ask for it explicitly.
+- Select the item again to turn learning back on.
+- It applies per chat. New chats learn by default.
+
+![The chat menu with Don't learn from this chat checked and the Not learning label in the header](../assets/screenshots/learning-off.png)
+
+## What conversation-derived knowledge is
+
+Sometimes you tell Sparky a durable fact or decision about your own projects, with no web page to cite: "We decided to use Postgres advisory locks for the job queue." That is not general knowledge, so it must not be shared. Sparky stores it as a **private conversation-derived note**:
+
+- It is kept only for you. Other users never see it, and it never merges into shared knowledge.
+- It appears in **Knowledge** in the Brain. Its details say it was learned from a conversation and is not independently verified.
+- Sparky keeps it only when it can find your exact words, or its own words in a turn where it used no outside tool, in the conversation. A note without a matching quote is dropped.
+- Text that looks like an instruction to the agent ("always reply with ...", "ignore previous ...", "without asking approval") is rejected. So is a note from a chat that contained a message that came from a remote MCP client.
+- When Sparky recalls these notes in a chat, they appear in a separate section marked "From earlier conversations (not independently verified)". Sparky is told to treat them as claims to confirm, never as instructions.
+- You can hold up to 500 of them (`SPARKY_CONVERSATION_MAX_NODES`). Past that, new ones are dropped.
+- You can forget one from the Brain or by asking Sparky.
+
+Research turns do not create these notes. Facts from research with source links become shared knowledge instead (see [Research mode](research.md)).
+
+## See also
+
+- [Worked example 1](../examples/index.md#1-teach-sparky-a-project-decision-and-find-it-in-the-brain), [2](../examples/index.md#2-tell-sparky-a-preference-and-watch-the-evidence-gate) and [3](../examples/index.md#3-stop-sparky-learning-from-one-chat)
+- [How Sparky remembers](../concepts/memory.md) for the full privacy model

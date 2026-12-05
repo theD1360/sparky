@@ -125,14 +125,14 @@ Code: `src/sparky/agent_orchestrator.py`, `src/sparky/context_assembler.py`,
    `SummarizationMiddleware` (trigger at a fraction of the context window,
    keeping the newest 10 percent). Deep Agents adds file-system tools and a
    `task` tool that delegates to sub-agents.
-6. **Research sub-agent.** The graph registers a `researcher` sub-agent. If the
-   agent has tools whose names contain `fetch`, `search`, `duckduckgo` or
-   `http_get`, the sub-agent gets only those; if none match it inherits every
-   tool. The research prompt tells the main agent to delegate searching and
-   reading to `researcher` with the `task` tool, cite a source URL for every
-   finding and finish with `Summary`, `Findings` and `Open questions` sections.
-   The code wires this up; whether a given model follows the prompt and
-   delegates is not enforced anywhere.
+6. **Research sub-agent.** The graph registers a `researcher` sub-agent when the
+   agent has at least one tool whose name contains `fetch`, `search` or `duckduckgo`.
+   The sub-agent gets only those tools and never the memory or scheduling tools.
+   With no such tool the sub-agent is not registered. The research prompt tells the
+   main agent to delegate searching and reading to `researcher` with the `task`
+   tool, cite a source URL for every finding and finish with `Summary`, `Findings`
+   and `Open questions` sections. The code wires this up; whether a given model
+   follows the prompt and delegates is not enforced anywhere.
 7. **Store UI history.** Event handlers write `ChatMessage` rows (user message,
    model message, and background-written tool use, tool result and thought rows)
    into `nodes`/`edges`. These rows only feed the UI history and the one-time
@@ -527,10 +527,8 @@ Tests that do not need Postgres run with plain `poetry run pytest`.
   Privacy model).
 - **Checkpoints grow without bound.** Nothing prunes the checkpoint rows of a live chat; they are deleted only when the chat is deleted.
 - **Turn counter** is per thread and expires after 30 days of inactivity.
-- **Deep Agents defaults.** The `researcher` sub-agent selects tools by name
-  substring; any tool whose name contains `search`, such as `search_knowledge`
-  (possibly with a server prefix), matches. Research delegation and the default
-  LLM extractor have not been exercised against a live model in tests.
+- **Deep Agents defaults.** Research delegation and the default LLM extractor have
+  not been exercised against a live model in tests.
 - **Gap proposals** are model-generated hypotheses and can be wrong; they are
   labelled as such in prompts and tool results, but they share a table with
   cited knowledge.

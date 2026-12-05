@@ -1,289 +1,100 @@
-# Admin Dashboard
+# Accounts, roles and the admin page
 
-## Overview
+This page covers how accounts work (registration, the first user, login, roles, passwords), how admins manage users from the web UI and the command line, and what each tab of the admin page does.
 
-The Admin Dashboard is a hidden administrative interface for managing MCP servers, environment variables, and monitoring system health.
+## Accounts
 
-## Access
+### Registration is open
 
-### Hidden Access Methods
+Anyone who can reach the server can register at `/register` with a username, an email address and a password of at least 8 characters. There is no invitation, approval step or domain check. New accounts have the `user` role.
 
-1. **Keyboard Shortcut**: `Ctrl+Shift+A` (from anywhere in the app)
-2. **Settings Modal**: Click the tiny "Ctrl+Shift+A" text at bottom
-3. **Direct URL**: Navigate to `/admin`
+!!! important "The first account is the administrator"
+    When no user exists yet, the account that registers gets the `admin` role. Create your own account before you give anyone else the address.
 
-**Note**: This is intentionally hidden from normal UI - no visible links in navigation.
+A new account is created unverified. Sparky does not send verification email, and unverified accounts can log in, so the flag has no effect today.
 
-## Features
+If you do not want strangers to register, do not expose the server to them. There is no setting to close registration. See [Production and hardening](../operations/hardening.md).
 
-### 1. MCP Servers Tab 🔧
+### Login and sessions
 
-**Display:**
-- Server name
-- Status (active/expired)
-- Age (how long cached)
-- TTL (time-to-live in minutes)
-- Load count (number of times loaded)
+Log in with your username or email and your password. The server returns two signed tokens:
 
-**Actions:**
-- **Refresh Status** - Reload cache status from backend
-- **Reload Server** - Force reload a specific server
-- **Stop Server** - Stop a running server (placeholder)
+| Token | Lifetime | Setting |
+|-------|----------|---------|
+| Access token | 30 minutes | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` |
+| Refresh token | 7 days | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` |
 
-**Use Cases:**
-- Monitor which servers are cached vs expired
-- See cache age distribution
-- Force reload a problematic server
-- Verify staggered TTL is working
+The web UI refreshes the access token with the refresh token. Passwords are hashed with bcrypt (12 rounds by default, `BCRYPT_ROUNDS`). Tokens are signed with `JWT_SECRET_KEY`. Set it to a long random value; see [Production and hardening](../operations/hardening.md).
 
-### 2. Environment Variables Tab ⚙️
+Logging out removes the tokens from your browser. The server does not keep a revocation list, so a token you copied elsewhere stays valid until it expires. Disabling or deleting an account stops it from working at once, because every request checks that the user is active.
 
-**Features:**
-- View all environment variables
-- Edit variable values (runtime only)
-- Add new variables
-- Delete variables
+### Change or reset a password
 
-**Variables Include:**
-- `AGENT_MODEL` - LLM model name
-- `SPARKY_ENABLE_AGENT_LOOP` - Deprecated; use the `worker` Compose service / `sparky agent worker`
-- `REDIS_URL` - Redis for command bus and task event pub/sub
-- `REDIS_QUEUE_NAME` - Command bus queue list key
-- `SPARKY_TOOL_CACHE_TTL` - Cache duration
-- And more...
+- **Change** your own password in the user dialog (your name in the sidebar, then **Change password**). It asks for the current password. The API route is `POST /api/auth/change-password`.
+- **Forgot password** is a stub. `POST /api/auth/forgot-password` always answers "If the email exists, a password reset link has been sent" and sends nothing.
+- **An admin can reset any password** from the admin page (Users, Edit) or the command line (below).
 
-**Important Notes:**
-- Changes are **runtime-only**
-- Won't persist across server restarts
-- Requires backend API implementation (currently placeholder)
+### Roles
 
-### 3. System Info Tab 📊
+Two roles are used: `admin` and `user`. An admin can use the admin page, manage users, change the system MCP servers and edit Sparky's self-model (see [Brain: Forget](brain.md#forget)). A user can use everything else. A user's data is private to them: other users, admins included, cannot read their chats through the API.
 
-**Metrics (Planned):**
-- Memory usage
-- Disk storage
-- Server uptime
-- Active sessions
-- Python version
-- FastAPI version
-- Database status
+## Manage users in the web UI
 
-**Current Status:** Placeholder UI ready for backend integration
+Admins open **Admin** in the sidebar, or press **Ctrl+Shift+A**, then choose the **Users** tab. Admin pages need the `admin` role; a non-admin who opens them is sent away.
 
-### 4. Cache Management Tab 💾
+The table lists each user with email, roles, status (Active or Inactive) and creation date. You can:
 
-**Display:**
-- Cache initialization status
-- Total servers cached
-- Expired server count
-- Full JSON cache status
+- **Add user**: username, email, password, **Active**, **Verified**.
+- **Edit** a user: change username, email, active and verified, or set a **New password** (leave it empty to keep the current one).
+- **Add role** (the plus on a row) with a role name, and remove a role from its chip.
+- **Delete** a user. This removes the account, cancels their running turns and deletes their chats' saved state, their persona and their private notes.
 
-**Features:**
-- Real-time cache status from `/api/admin/tool_cache_status`
-- Detailed view of cache internals
-- Useful for debugging cache issues
+## Manage users on the command line
 
-## UI Design
+These commands talk to the database directly and need `SPARKY_DB_URL`. Inside Docker, prefix them with `docker compose exec server`.
 
-### Layout
-```
-┌─────────────────────────────────────────┐
-│  🔧 Admin Dashboard        [Back to Home]│
-├─────────────────────────────────────────┤
-│ ⚠️ Administrator Access Warning          │
-├─────────────────────────────────────────┤
-│ [MCP Servers] [Env Vars] [System] [Cache]│
-├─────────────────────────────────────────┤
-│                                          │
-│  [Tab Content]                           │
-│                                          │
-└─────────────────────────────────────────┘
+```bash
+sparky user list                      # --limit/-n N, --active-only
+sparky user info <username-or-email>
+sparky user set-password <username-or-email>   # prompts; or --password/-p (min 8 characters)
+sparky user assign-role <username-or-email> admin
 ```
 
-### Color Coding
-- 🟢 **Active/Success** - Green chips
-- 🟡 **Warning/Expired** - Yellow chips
-- 🔴 **Error/Stopped** - Red chips
-- 🔵 **Info** - Blue highlights
+`set-password` does not ask for the old password. Use it to recover an account.
 
-## Backend Integration
+## The admin page
 
-### Existing APIs
+The admin page has five tabs. It is for administrators only.
 
-1. **Tool Cache Status**
-   ```
-   GET /api/admin/tool_cache_status
-   ```
-   Returns cache status for all MCP servers.
+### MCP servers
 
-### Needed APIs (Placeholders)
+The system catalog of tool servers. It lists each server's name, transport (stdio or remote), target and status (Enabled or Disabled). You can add, edit, delete, enable or disable a server and reload the tools of a server. A form field set depends on the transport:
 
-2. **Reload Server**
-   ```
-   POST /api/admin/servers/{server_name}/reload
-   ```
-   Force reload a specific MCP server.
+| Transport | Fields |
+|-----------|--------|
+| Local command (stdio) | **Command**, **Arguments, one per line**, **Environment variables, one KEY=value per line** |
+| Remote URL | **URL**, **Transport type**, **Bearer token** |
 
-3. **Environment Variables**
-   ```
-   GET /api/admin/env
-   POST /api/admin/env
-   PUT /api/admin/env/{key}
-   DELETE /api/admin/env/{key}
-   ```
-   Manage environment variables.
+Both have **Name**, **Description** and **Enabled**. Changes are written to `agent/mcp.json` and applied by reloading the tools; the page announces "Tools reloaded". Remote server URLs go through the [URL guard](../operations/mcp-servers.md#the-outbound-url-guard). Secrets are shown masked.
 
-4. **System Info**
-   ```
-   GET /api/admin/system
-   ```
-   Get system metrics and information.
+### Environment variables
 
-## Security Considerations
+A list of the documented settings with their current values. Secrets show only the last four characters. You can edit a value; it applies to the running server process only and is lost on restart. Variables whose name contains `API_KEY`, `SECRET`, `PASSWORD` or `TOKEN`, and `GEMINI_API_KEY` and `DATABASE_URL`, cannot be changed here. For lasting changes edit `.env` and run `docker compose up -d server worker`.
 
-### Current Implementation
-- ⚠️ **No authentication** - Anyone with URL can access
-- ⚠️ **Hidden but not secure** - Relies on obscurity
+### System info
 
-### Recommended Future Additions
+Python version, platform, server uptime, memory and disk use, active sessions and connections.
 
-1. **Authentication**
-   - Admin password/token
-   - Session-based auth
-   - Role-based access control
+### Cache management
 
-2. **Rate Limiting**
-   - Limit API calls
-   - Prevent abuse
+The state of the per-user tool loading: whether it is initialized and the total number of servers. See [MCP servers and tool loading](../operations/mcp-servers.md).
 
-3. **Audit Logging**
-   - Log all admin actions
-   - Track who changed what
+### Users
 
-4. **Read-Only Mode**
-   - View-only for non-admins
-   - Require elevated permissions for changes
+Described above.
 
-## Usage Examples
+![The admin page with the MCP servers tab and the Add MCP server dialog](../assets/screenshots/admin-mcp.png)
 
-### Monitoring Cache Health
+## The same actions through the API
 
-1. Navigate to `/admin`
-2. Click "MCP Servers" tab
-3. Check server ages and TTLs
-4. Verify staggered expiration working
-
-### Forcing Server Reload
-
-1. Find problematic server in table
-2. Click refresh icon
-3. Wait for reload
-4. Verify status updated
-
-### Viewing Cache Details
-
-1. Click "Cache Management" tab
-2. View JSON dump of cache state
-3. Check for issues or anomalies
-
-### Editing Environment Variables
-
-1. Click "Environment Variables" tab
-2. Find variable to edit
-3. Click edit icon
-4. Change value
-5. Press Enter to save
-
-## Development
-
-### Adding New Features
-
-**Add new metric:**
-1. Add to System Info tab
-2. Fetch from backend API
-3. Display in grid card
-
-**Add new server action:**
-1. Add button to MCP Servers table
-2. Create backend API endpoint
-3. Call API on button click
-4. Refresh status
-
-### Testing
-
-```javascript
-// Manual test
-1. Press Ctrl+Shift+A → should navigate to /admin
-2. Click each tab → should show content
-3. Click "Back to Home" → should return to /
-```
-
-## Troubleshooting
-
-### Can't access admin page
-
-**Solution**: Use keyboard shortcut `Ctrl+Shift+A` or navigate to `/admin`
-
-### No servers showing
-
-**Solution**: Connect to chat first to initialize toolchain cache
-
-### Cache status shows empty
-
-**Solution**: Backend not running or API endpoint failing
-
-## Future Enhancements
-
-1. **Real-time Updates**
-   - WebSocket for live cache updates
-   - Auto-refresh cache status
-
-2. **Server Logs**
-   - View MCP server logs
-   - Filter and search logs
-
-3. **Performance Metrics**
-   - Request latency
-   - Cache hit/miss rates
-   - Tool usage statistics
-
-4. **Configuration Management**
-   - Edit MCP config files
-   - Validate configurations
-   - Apply changes without restart
-
-5. **Database Management**
-   - View database stats
-   - Run maintenance tasks
-   - Backup/restore
-
-6. **User Management**
-   - View active users
-   - Session management
-   - Usage quotas
-
-## Files
-
-### Created
-- `src/pages/Admin.js` - Main admin component
-- `docs/ADMIN_PAGE.md` - This documentation
-
-### Modified
-- `src/pages/index.js` - Export Admin
-- `src/index.js` - Add /admin route
-- `src/App.js` - Add Ctrl+Shift+A shortcut
-- `src/components/modals/SettingsModal.js` - Add hidden access link
-- `src/components/modals/HelpModal.js` - Document shortcut
-
-## Summary
-
-✅ **Hidden Admin Page** - Accessible via Ctrl+Shift+A or /admin  
-✅ **MCP Server Management** - View status, reload servers  
-✅ **Environment Variables** - Edit runtime configuration  
-✅ **System Monitoring** - View system metrics (wireframe)  
-✅ **Cache Management** - Detailed cache status view  
-✅ **Professional UI** - Material-UI components, responsive  
-✅ **Ready for Backend** - API integration points defined  
-
-The admin dashboard is wireframed and ready for full backend integration! 🔒
-
+Admin routes live under `/api/admin`. They are listed in the [HTTP API reference](../reference/http-api.md#admin).

@@ -1,35 +1,53 @@
-# Logging Configuration (`logging_config.py`)
+# Logging and monitoring
 
-This module is responsible for setting up the entire logging framework for the Sparky application. It uses Python's built-in `logging` module and integrates with the `rich` library to provide clear, colorized console output.
+This page explains where Sparky writes logs, how to change the level, which loggers carry audit information, and how to check that the system is healthy.
 
-## Key Features
+## Where logs go
 
-*   **Centralized Setup:** The `setup_logging()` function is the single entry point for configuring all logging behavior.
-*   **Environment-Driven Configuration:** Logging behavior can be controlled via environment variables, which is ideal for deploying the application in different environments (e.g., development vs. production) without code changes.
-*   **Dual Output:** Logs are sent to both a rotating file and the console.
-    *   **File Logging:** Provides a persistent record of events, which is critical for debugging and auditing. The logs are rotated to prevent them from growing indefinitely.
-    *   **Console Logging:** Uses the `rich` library to provide an enhanced, human-readable view of logs in real-time.
-*   **Graceful Defaults:** If environment variables are not set, the system defaults to sensible values (`INFO` level, `logs` directory).
+Every Sparky process logs to two places:
 
-## The `setup_logging()` Function
+- **The console**, in colour, through the `rich` library. In Docker, read it with `docker compose logs`.
+- **A rotating file** `sparky.log` in the log directory. Each file holds up to 5 MB and 5 old files are kept.
 
-This is the main function in the module. When called at application startup, it performs the following steps:
+```bash
+docker compose logs -f server
+docker compose logs -f worker
+docker compose exec server tail -n 100 /app/agent/logs/sparky.log
+```
 
-1.  **Loads Environment Variables:** It uses `dotenv` to load variables from a `.env` file.
-2.  **Reads `LOG_DIR`:** It checks for the `LOG_DIR` environment variable. If not found, it defaults to a directory named `logs/`. It then creates this directory if it doesn't already exist.
-3.  **Reads `LOG_LEVEL`:** It checks for the `LOG_LEVEL` environment variable and maps it to a Python `logging` constant (e.g., "INFO" -> `logging.INFO`). It defaults to `INFO` and warns the user if an invalid level is provided.
-4.  **Defines Configuration Dictionary:** It constructs a dictionary that defines formatters, handlers, and the root logger.
-    *   **`formatters`**: Defines how log messages are structured. `default` is a simple format for the console, while `detailed` includes a timestamp and log level for the file.
-    *   **`handlers`**: Defines where logs are sent.
-        *   `file`: A `RotatingFileHandler` that writes to `sparky.log` within the `LOG_DIR`, with a max size of 5 MB and up to 5 backup files.
-        *   `rich`: A `RichHandler` that prints formatted logs to the standard error console.
-    *   **`root`**: The root logger is configured to use both the `file` and `rich` handlers and to process all messages at or above the configured `log_level`.
-5.  **Applies Configuration:** Finally, it applies this entire configuration using `logging.config.dictConfig()`.
+Because the repository is mounted into the containers, the files are also in `agent/logs/` on the host.
 
-## Environment Variables
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `LOG_DIR` | `logs` (Compose: `/app/agent/logs`) | Directory of `sparky.log`. It is created if missing. |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. An invalid value falls back to `INFO` with a warning. |
 
-*   `LOG_DIR`: The directory where log files will be stored.
-    *   **Default:** `logs`
-*   `LOG_LEVEL`: The minimum level of log messages to capture.
-    *   **Default:** `INFO`
-    *   **Valid Values:** `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` (case-insensitive)
+Apply a change with `docker compose up -d server worker`.
+
+## Audit loggers
+
+| Logger | What it records |
+|--------|-----------------|
+| `sparky.approvals` | One line for every approval request and decision: user, chat, run, decision, who decided, a SHA-256 prefix and the first 200 characters of the command. |
+| `sparky.mcp.audit` | One line for every remote MCP tool call. The same calls are stored in the `mcp_audit` table with arguments redacted. |
+
+Turns log the length of messages, not their text.
+
+## Health
+
+```bash
+curl http://localhost:8000/health
+```
+
+The answer includes `startup_error`. If it is not `null`, the server could not initialize and the message says why. Docker Compose runs the same check every 30 seconds.
+
+On the admin page, **System info** shows uptime, memory, disk and active connections, and **Cache management** shows how many tool servers are loaded (see [Accounts, roles and the admin page](../user-guide/accounts-and-admin.md#the-admin-page)).
+
+With admin MCP tools enabled (`SPARKY_MCP_ADMIN_TOOLS=true`), an admin client can read scrubbed log lines through the `get_logs` tool.
+
+## What to watch
+
+- Repeated `startup_error` or database errors in the server log: run `sparky db migrate` and check PostgreSQL.
+- Worker log lines about compile failures: the model or the embedding provider is failing. See [How Sparky remembers](../concepts/memory.md#failure-behaviour).
+- Scheduled runs that fail five times are paused. The Tasks page shows them.
+- Disk use of `postgres_data` and `agent/logs`.

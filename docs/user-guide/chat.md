@@ -1,0 +1,101 @@
+# Chatting with Sparky
+
+This page describes the chat screen: the sidebar, the message box, slash commands, resource references, attachments, the model picker, the Stop button and the chat menu.
+
+![The chat screen with the sidebar, a reply that used tools, and the message box](../assets/screenshots/chat-turn-tools.png)
+
+## The sidebar
+
+The sidebar lists your chats, newest first, grouped by when you last used them. At the top is **New chat**. Below the list are **Tasks** (see [Scheduled tasks](scheduled-tasks.md)), **Brain** (see [The Brain map](brain.md)), **Archived**, and your account row with **Help** and **Settings**. Admins also see an **Admin** entry.
+
+A chat is created when you send its first message. Its name is taken from that message until the server names it.
+
+## The message box
+
+| Control | What it does |
+|---------|--------------|
+| Text area | Type your message. **Enter** sends it. **Shift+Enter** starts a new line. **Ctrl+S** also sends. |
+| **+** (Attach files) | Attach files to the message. You can also drag files onto the box. |
+| **Research** | Turns research mode on for the next messages. See [Research mode](research.md). |
+| Model picker | Chooses the model for this chat. |
+| Microphone | Dictates a message. See [Voice input and output](voice.md). |
+| Send / **Stop** | The send button becomes **Stop** while Sparky is working. |
+
+A small status line near the box reads **Reconnecting** or **Disconnected** when the connection to the server is down.
+
+## What you see while Sparky works
+
+Sparky shows its work. Tool calls appear grouped in one card that reads "Used 3 tools" when finished. Open it to see each tool, the arguments and the result. A group with a failure reads "3 steps, 1 failed".
+
+If a step needs your permission, an approval card appears. See [Approvals](approvals.md).
+
+The header shows how much of the model's context is in use, as "12% of context". Hover it for the exact input, output and cached token counts. When a chat gets long, Sparky summarizes older messages automatically (see [Token budget](../concepts/token-budget.md)).
+
+## Slash commands
+
+Type `/` at the start of a message to see the prompts that Sparky's tool servers offer. The list shows only their names and filters as you type. Use the arrow keys to move through it and **Enter** to insert the choice. With the list open, **Enter** inserts the choice instead of sending, and **Esc** closes it.
+
+Sparky ships these prompts (from the `knowledge` server):
+
+`ask`, `deep_dive`, `solve_problem`, `make_plan`, `execute_plan`, `execute_workflow`, `report_issue`, `request_feature`
+
+Give a prompt its arguments as `name=value` pairs. For example:
+
+```text
+/deep_dive concept_name=Python
+```
+
+The argument names are the ones in the table on [Message middleware and slash commands](../concepts/message-middleware.md#prompts-bundled-with-sparky). If you type plain text after the command instead, it is sent as one argument named `input`, which the bundled prompts do not accept. Sparky then tells you the command failed and answers your text as a normal message.
+
+`/research <question>` is separate: it is built into Sparky and is not in the list. See [Research mode](research.md).
+
+## Resource references
+
+Type `@` to see resources your tool servers offer, for example `@knowledge://workflows`. Pick one with the arrow keys and **Enter**. When you send the message, Sparky reads the resource and appends its content to your message. An `@` that does not match any resource is left as ordinary text.
+
+## Attachments
+
+Choose **+** or drag files onto the box. Each file is uploaded when you add it and shows as a chip; remove it with the **x** on the chip. A chip that reads "(failed)" shows the reason when you hover it.
+
+| Limit | Value |
+|-------|-------|
+| Largest file | 10 MB |
+| Allowed types | `txt`, `pdf`, `doc`, `docx`, `xls`, `xlsx`, `csv`, `jpg`, `jpeg`, `png`, `gif`, `bmp`, `webp`, `mp3`, `wav`, `mp4`, `avi`, `mov`, `zip`, `tar`, `gz`, `json`, `xml`, `yaml`, `yml`, `py`, `js`, `ts`, `java`, `c`, `cpp`, `h`, `hpp`, `html`, `css`, `md`, `rst` |
+
+Sparky adds the content of text and code files (up to 10 MB) to your message. For other files, such as images, it receives the file's name, size, type and location on the server. It cannot look at images by itself.
+
+## Model picker
+
+The picker in the message box lists the models available to this server and has a search field. Your choice applies to the current chat. Your browser remembers it so new chats start with it. Models come from the providers you configured, see [Choosing a model](../getting-started/choosing-a-model.md).
+
+## The chat menu
+
+Choose the chat title in the header to open the chat menu.
+
+| Item | Effect |
+|------|--------|
+| **Rename** | Gives the chat a name. |
+| **Archive** / **Unarchive** | Moves the chat out of the main list. Archived chats appear under **Archived** in the sidebar. |
+| **Don't learn from this chat** | Stops Sparky learning from this chat. A checked item and a **Not learning** label in the header show that it is on. See [Teaching and forgetting](teaching-and-forgetting.md). |
+| **Delete** | Deletes the chat, its saved state and the private notes learned only from it. Facts about you that Sparky already learned stay until you forget them. |
+
+## Stop
+
+**Stop** cancels the running turn. It works from any tab you have open. Tool calls that already finished stay in the history, because they did run. Sparky keeps a note in its own history that the turn was cancelled. If a turn waits for an approval, Stop closes it and rejects the action.
+
+Sending a new message while Sparky is still working cancels the running turn and starts the new one.
+
+If you close the browser, the running turn is not cancelled. It finishes and the reply is there when you return.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|------|--------|
+| **Enter** or **Ctrl+S** | Send the message. |
+| **Shift+Enter** | New line. |
+| **Ctrl+H** | Open Help. |
+| **Ctrl+Shift+A** | Open the admin page (admins). |
+| **Esc** | Close a dialog, menu or suggestion list. |
+| **Up** and **Down** | Move through suggestions. |
+
+The **Help** dialog also lists the commands and resources available to you and your last tool calls.

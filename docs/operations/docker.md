@@ -1,230 +1,89 @@
-# Docker Development Setup
+# Docker Compose services and ports
 
-This guide explains how to run Sparky using Docker Compose for development.
+This page describes each service in `docker-compose.yml`, the ports and volumes it uses, and the everyday commands for running the stack. For first-time setup see the [quick start](../getting-started/quick-start.md).
 
-## Prerequisites
-
-- Docker and Docker Compose installed
-- Google API Key from [Google AI Studio](https://makersuite.google.com/app/apikey)
-
-## Quick Start
-
-1. **Create environment file**
-
-   Create a `.env` file in the project root with your configuration:
-
-   ```env
-   # Required: Google API Key for Gemini AI
-   GOOGLE_API_KEY=your_api_key_here
-
-   # Required by docker compose (see .env.example for how to generate them)
-   OMNIROUTE_JWT_SECRET=
-   OMNIROUTE_API_KEY_SECRET=
-   OMNIROUTE_INITIAL_PASSWORD=
-
-   # Optional: Model configuration
-   AGENT_MODEL=gemini-2.0-flash
-
-   # Optional: Memory settings (see agent/docs/architecture/two_tier_memory.md)
-   SPARKY_COMPILE_EVERY_TURNS=8
-   SPARKY_COMPILER_MODEL=
-
-   # Optional: Logging
-   LOG_DIR=logs
-   ```
-
-2. **Start the services**
-
-   ```bash
-   docker-compose up
-   ```
-
-   Or run in detached mode:
-
-   ```bash
-   docker-compose up -d
-   ```
-
-3. **Run the database migrations**
-
-   Migrations are not run automatically. Once the `server` container is up, run:
-
-   ```bash
-   docker-compose exec server sparky db migrate
-   ```
-
-   This applies the Alembic migrations and creates the LangGraph checkpoint tables.
-   Run it again after pulling a change that adds a migration. Migration 009 reads
-   `SPARKY_EMBEDDING_DIM` (default 768) once to size the `kg_nodes.embedding` column,
-   so set it before the first run. Migration 010 permanently moves legacy
-   knowledge and deletes legacy memory rows; back up the database first if you
-   have data you care about. See
-   [Two-tier memory](agent/docs/architecture/two_tier_memory.md).
-
-4. **Access the server**
-
-   The server will be available at `ws://localhost:8000/ws/chat`
+The Compose file is a development setup. It mounts the source tree into the containers and runs the web UI as a development server. See [Production and hardening](hardening.md) for what to change before you expose it.
 
 ## Services
 
-### Server Service
+| Service | Container | Host port | Image or build | Role |
+|---------|-----------|-----------|----------------|------|
+| `ui` | `sparky-ui-dev` | `3000` | built from `web_ui/Dockerfile.dev` (Node 20) | React development server with hot reload. |
+| `server` | `sparky-server` | `8000` (`SERVER_EXTERNAL_PORT`) | built from `Dockerfile` (Python 3.13) | Runs `uvicorn servers.chat:app --host 0.0.0.0 --port 8000`: REST API, WebSocket `/ws/chat`, remote MCP server `/mcp`. |
+| `worker` | none (scalable) | none | same image as `server` | Runs `python -m commands.worker -n ${WORKER_PROCESSES:-1}`: compile jobs, scheduled tasks, agent tasks. |
+| `omniroute` | `sparky-omniroute` | `127.0.0.1:20128` (`OMNIROUTE_EXTERNAL_PORT`) | `diegosouzapw/omniroute` | OpenAI-compatible gateway to many model providers. Optional to use, but required to start because of its secrets. |
+| `redis` | `sparky-redis` | `6379` (`REDIS_EXTERNAL_PORT`) | `redis:8-alpine`, `--appendonly yes` | Command queue, caches, live events. |
+| `postgres` | `sparky-pg` | `9433` (`POSTGRES_EXTERNAL_PORT`) | `pgvector/pgvector:pg16` | The database. |
 
-- **Container**: `sparky-server`
-- **Port**: 8000
-- **Features**: WebSocket chat API + Redis subscriber for live task updates
-- **Command**: `uvicorn servers.chat:app --host 0.0.0.0 --port 8000`
+Startup order: `postgres` and `redis` must be healthy before `server` and `worker` start; `server` must be healthy before `ui` starts. The server health check calls `GET /health` every 30 seconds.
 
-### Worker Service
+!!! warning "Published ports"
+    Only OmniRoute is bound to `127.0.0.1`. PostgreSQL (`9433`), Redis (`6379`), the API (`8000`) and the UI (`3000`) are published on all network interfaces. Redis has no password. See [Production and hardening](hardening.md).
 
-- **Service**: `worker` (scalable; no fixed container name)
-- **Features**: Consumes `RunAgentTask` and `CompileGraph` commands from Redis (the latter compiles chat checkpoints into the knowledge graph); runs scheduled tasks
-- **Command**: `python -m commands.worker -n ${WORKER_PROCESSES:-1}`
+## Volumes
 
-### OmniRoute Service
-- **Image**: `diegosouzapw/omniroute` — an OpenAI-compatible AI gateway
-- **Port**: 20128 (dashboard and `/v1` API, published on `127.0.0.1` only)
-- **Volume**: `omniroute_data` (provider connections and API keys)
-- **Required `.env` values**: `OMNIROUTE_JWT_SECRET`, `OMNIROUTE_API_KEY_SECRET`,
-  `OMNIROUTE_INITIAL_PASSWORD` (`docker compose` refuses to start without them)
+| Volume | Holds |
+|--------|-------|
+| `postgres_data` | The databases `sparky_db` (and the legacy `metamcp_db`). **Do not rename or remove it.** |
+| `redis_data` | Redis append-only file. |
+| `omniroute_data` | OmniRoute provider connections and API keys. |
+| `ui_node_modules` | Linux `node_modules` for the UI container. |
 
-To route the agent through it:
-1. Open http://localhost:20128, sign in with `OMNIROUTE_INITIAL_PASSWORD`, and connect a provider.
-2. Copy an API key from Dashboard → Endpoints into `OMNIROUTE_API_KEY` in `.env`.
-3. Set `AGENT_MODEL=openai:auto` (or `openai:<provider>/<model>`) and restart `server` and `worker`.
+`./` (the repository) is mounted at `/app` in `server` and `worker`, with working directory `/app/agent`. That is why code changes need only a restart, why `agent/mcp.json` is read from the host, and why the agent's file tools operate on your checkout (see [Safety](../concepts/safety.md)).
 
-The server and worker reach it at `http://omniroute:20128/v1` (`OPENAI_BASE_URL`).
-With a `gemini-*` `AGENT_MODEL` the agent still calls Google directly. Embeddings
-use Google (`GOOGLE_API_KEY`) unless `SPARKY_EMBEDDING_MODEL` is changed.
-
-### Redis Service
-
-- **Container**: `sparky-redis` (image `redis:8-alpine`, started with `--appendonly yes`)
-- **Port**: 6379 (host `${REDIS_EXTERNAL_PORT:-6379}`)
-- **Volume**: `redis_data` mounted at `/data`
-- **Role**: Command bus queue, task event pub/sub, and memory bookkeeping (persona cache, compile cursors and idempotency keys)
-- **Upgrading from Redis 7**: the old service had no volume, so the new container starts with an empty Redis. Queued commands are lost (pending tasks are re-dispatched by the worker from Postgres) and compile cursors and idempotency keys start fresh.
-
-## Development Workflow
-
-### Live Reload
-
-Changes to Python files under the mounted project tree are picked up after container restart (or uvicorn reload if enabled).
-
-### Viewing Logs
+## Everyday commands
 
 ```bash
-# View all logs
-docker-compose logs -f
-
-# View server logs only
-docker-compose logs -f server
-
-# View worker logs only
-docker-compose logs -f worker
+docker compose up -d                  # start everything
+docker compose ps                     # status and health
+docker compose logs -f server         # follow one service (also: worker, ui, postgres)
+docker compose restart server worker  # after a code change
+docker compose up -d server worker    # after a .env change (restart keeps the old environment)
+docker compose build                  # after a dependency change in pyproject.toml
+docker compose down                   # stop, keep data
 ```
 
-### Restarting Services
+!!! danger
+    `docker compose down -v` also deletes `postgres_data`, `redis_data` and `omniroute_data`. That erases every chat, account and memory. Use it only to start from nothing.
+
+To run a command in the stack, for example the CLI:
 
 ```bash
-# Restart both services
-docker-compose restart
-
-# Restart server only
-docker-compose restart server
-
-# Restart worker only
-docker-compose restart worker
+docker compose exec server sparky --help
+docker compose exec server sparky db migrate
 ```
 
-### Stopping Services
+To give the worker more capacity, raise `WORKER_PROCESSES` in `.env` or scale the service (`docker compose up -d --scale worker=2`).
 
-```bash
-# Stop all services
-docker-compose down
+## Change the API port
 
-# Stop and remove volumes (this also deletes postgres_data, including sparky_db,
-# and redis_data)
-docker-compose down -v
-```
+Set `SERVER_EXTERNAL_PORT` in `.env`, and set `REACT_APP_API_URL` to the same port (for example `http://localhost:8001`). The container always listens on 8000. Add the UI origin to `API_CORS_ORIGINS` if you serve the UI from another address.
 
-## Agent tools and workspace
-
-The server and worker mount the repository at `/app` (`SPARKY_WORKSPACE`). The
-agent's built-in file tools and `execute` operate on that directory, so it can read
-and edit the code in the bind mount and run commands in the container.
-`SPARKY_AGENT_BACKEND` (set it in `.env`) changes this: `shell` (default),
-`filesystem` (file tools only, no `execute`) or `state` (virtual files). The file
-tools cannot write `.env*`, `.git`, `agent/mcp.json` or database/migration files
-(`execute` is not covered by those rules). Tool/model call limits and the other
-variables are listed in `.env.example` and `agent/docs/core/agent_runtime.md`.
-Environment changes need `docker compose up -d server worker` (a plain `restart`
-keeps the old environment); code changes need only `docker compose restart server worker`.
-
-## Shared Data
-
-The following directories and files are shared between services:
-
-- `./src` - Source code (mounted for live reload)
-- `./prompts` - Prompt templates
-- `./logs` - Application logs
-- `./mcp.json` - MCP configuration (read-only)
-
-## Troubleshooting
-
-### Permission Issues
-
-If you encounter permission issues with the logs:
-
-```bash
-sudo chown -R $USER:$USER logs/
-```
-
-### Port Already in Use
-
-If port 8000 is already in use, modify the port mapping in `docker-compose.yml`:
-
-```yaml
-ports:
-  - "8001:8000"  # Change 8001 to your preferred port
-```
-
-### Rebuilding After Dependency Changes
-
-After updating `pyproject.toml` or `poetry.lock`:
-
-```bash
-docker-compose build
-docker-compose up
-```
-
-### Connecting Client
-
-To connect a client to the Docker server:
-
-```bash
-# From host machine
-poetry run sparky client start-client --host localhost --port 8000
-
-# Or use the example client
-poetry run python examples/simple_chat.py
-```
-
-## Health Check
-
-The server includes a health check endpoint. Verify it's running:
+## Health check
 
 ```bash
 curl http://localhost:8000/health
 ```
 
-## Production Considerations
+The answer is `{"status":"healthy","service":"sparky-server","startup_error":...}`. The status stays `healthy` even if startup failed. Read `startup_error`: it holds the reason when the server could not initialize.
 
-This setup is optimized for **development only**. For production:
+## Serve a built UI instead of the development server
 
-1. Remove the `--reload` flag from uvicorn
-2. Use production-grade WSGI server
-3. Set up proper secrets management
-4. Configure proper logging and monitoring
-5. Use Docker secrets instead of environment variables
-6. Set up proper database backups
+The chat server serves a built UI at `/` when one exists in `agent/src/client/web_ui`. Build and copy it with:
 
+```bash
+make build-ui
+make deploy-ui
+```
+
+The Compose `ui` service always runs the development server. For a deployment, build the UI as above, start only the other services with `docker compose up -d server worker`, and open the API address (`http://localhost:8000`) instead of port 3000.
+
+## Redis 7 to 8
+
+Redis moved from 7 (no volume) to 8 with append-only persistence in `redis_data`. A container started from the old setup begins with an empty Redis: queued commands are lost (pending agent tasks are re-dispatched from Postgres), and compile cursors and idempotency keys restart. A chat's next compile then reads its whole checkpoint (up to the last 60000 characters), and an already compiled checkpoint may reinforce its links a second time.
+
+## Compose file notes
+
+- The file still starts with `version: '3.8'`. Compose v2 ignores it and prints a warning. The warning is harmless.
+- The `ui_node_modules` comment mentions an old volume name (`badrobot_ui_node_modules`). To reset the UI's modules, run `docker compose down`, then `docker volume ls`, and remove the volume that ends in `ui_node_modules`.
+- The Compose project sets the container names listed above, so only one stack can run per Docker host.
