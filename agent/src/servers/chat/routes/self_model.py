@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from middleware.auth_middleware import get_current_active_user, get_db, require_admin
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from knowledge_graph import brain as brain_module
 from knowledge_graph.brain import invalidate_brain_cache
 from knowledge_graph.self_model import SELF_CACHE_KEY
 from knowledge_graph.store import KGStore
@@ -88,6 +89,7 @@ async def delete_self_node(
         parsed = uuid.UUID(node_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="Self-model item not found")
+    shared = await brain_module.self_node_is_active(_store(), parsed)  # before it is gone
     deleted = await _store().delete_self_node(parsed)
     if not deleted:
         raise HTTPException(status_code=404, detail="Self-model item not found")
@@ -98,5 +100,5 @@ async def delete_self_node(
     except Exception:
         logger.warning("Failed to invalidate the self-model cache", exc_info=True)
     await asyncio.to_thread(invalidate_brain_cache)  # the Brain map shows self nodes
-    await emit_resource_event("knowledge", "deleted", id=str(parsed), scope="admin")
+    await emit_resource_event("knowledge", "deleted", id=str(parsed), scope="all" if shared else "admin")
     return {"ok": True}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, Button, Chip, FormControlLabel, InputAdornment, Switch, TextField, Typography } from '@mui/material';
+import { Box, Button, Chip, FormControlLabel, InputAdornment, Slider, Switch, TextField, Typography } from '@mui/material';
 import { Search as SearchIcon } from '@mui/icons-material';
 import { NAMESPACES, namespaceColor, typeLabel } from '../../utils/brain';
 
@@ -18,6 +18,10 @@ function BrainControls({
   canUseGraph,
   onToggleList,
   onResetView,
+  showEpisodes,
+  onShowEpisodesChange,
+  minRelevance,
+  onMinRelevanceChange,
 }) {
   const toggleNs = (id) =>
     onFiltersChange({ ...filters, namespaces: { ...filters.namespaces, [id]: filters.namespaces[id] === false } });
@@ -68,6 +72,31 @@ function BrainControls({
           }
           label={<Typography sx={{ fontSize: 13 }}>Similar links</Typography>}
         />
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch
+              checked={showEpisodes}
+              onChange={(e) => onShowEpisodesChange(e.target.checked)}
+              slotProps={{ input: { 'aria-label': 'Show episodes' } }}
+            />
+          }
+          label={<Typography sx={{ fontSize: 13 }}>Show episodes</Typography>}
+        />
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, width: 320 }}>
+          <Typography id="brain-min-strength" sx={{ fontSize: 13, whiteSpace: 'nowrap' }}>Minimum connection strength</Typography>
+          <Slider
+            size="small"
+            min={0}
+            max={1}
+            step={0.05}
+            value={minRelevance}
+            onChange={(_, v) => onMinRelevanceChange(v)}
+            valueLabelDisplay="auto"
+            aria-labelledby="brain-min-strength"
+            getAriaValueText={(v) => `Minimum connection strength ${v.toFixed(2)}`}
+          />
+        </Box>
         {!listView && (
           <Button variant="outlined" size="small" onClick={onResetView}>
             Reset view

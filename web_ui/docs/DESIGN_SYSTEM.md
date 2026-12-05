@@ -40,6 +40,7 @@ Single source of truth: `src/styles/tokens.js`. The MUI theme is built in `src/s
 | switchOffTrack / switchOffKnob | #353535 / #a3a3a0 | #8f8f8a / #ffffff | --sp-switch-off-track / --sp-switch-off-knob |
 | tooltipBg / tooltipText | #2e2e2e / #ececea | #1a1a1a / #fafaf9 | --sp-tooltip-bg / --sp-tooltip-text |
 | brainDomain / brainPersona / brainSelf | #7aa2ff / #c084fc / #2dd4bf | #2f5fd0 / #8e3fd1 / #0f766e | --sp-brain-domain / --sp-brain-persona / --sp-brain-self |
+| brainEpisode | #fb923c | #c2410c | --sp-brain-episode (conversation episodes on the Brain map) |
 
 Text on a `contained` `color="error"` button uses `textOnDanger` (4.5:1 against `danger`, checked in `tokens.test.js`).
 

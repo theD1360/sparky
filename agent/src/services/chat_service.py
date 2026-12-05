@@ -216,6 +216,14 @@ class ChatService:
             )
             return None
 
+    async def set_chat_learning(self, chat_id: str, enabled: bool) -> Optional[Node]:
+        """Set the chat's ``learning_enabled`` flag; None if the chat is not found."""
+        try:
+            return await self.repository.set_chat_learning(chat_id, enabled)
+        except Exception as e:
+            logger.error(f"Failed to set learning for chat {chat_id}: {e}", exc_info=True)
+            return None
+
     async def archive_chat(self, chat_id: str) -> Optional[Node]:
         """Archive a chat (soft delete - hides from main list but preserves data).
 

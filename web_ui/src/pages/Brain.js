@@ -4,25 +4,33 @@ import { useTheme } from '@mui/material/styles';
 import BrainGraph3D, { GraphBoundary } from '../components/brain/BrainGraph3D';
 import BrainControls from '../components/brain/BrainControls';
 import BrainLegend from '../components/brain/BrainLegend';
+import { ChangeToast, LiveIndicator } from '../components/brain/BrainLive';
 import BrainListView from '../components/brain/BrainListView';
 import BrainDetailPanel from '../components/brain/BrainDetailPanel';
 import { BrainEmpty, BrainError, BrainSkeleton, TruncatedNotice } from '../components/brain/BrainStates';
 import { useBrainGraph } from '../query/hooks/useBrain';
 import {
+  GONE_MS,
   buildAdjacency,
+  deltaMessage,
   filterGraph,
+  filterLinksByMinRelevance,
   highlightSet,
   isWebGLAvailable,
+  mergeGraph,
+  selectionAfterMerge,
   namespaceCounts,
   paletteEqual,
   readBrainPalette,
   readFilters,
+  readShowEpisodes,
   reconcileGraph,
   searchNodes,
   shapeGraph,
   topLabelIds,
   typeCounts,
   writeFilters,
+  writeShowEpisodes,
   KNOWN_TYPES,
 } from '../utils/brain';
 
@@ -32,16 +40,22 @@ import {
  */
 /** Width the detail panel covers on wide screens (360px plus its 12px margin). */
 const PANEL_WIDTH = 372;
+/** How long the "+3 new" notice stays (ms). */
+const TOAST_MS = 4000;
 
-function Brain() {
+function Brain({ socketUp = true }) {
   const theme = useTheme();
   const isNarrow = useMediaQuery(theme.breakpoints.down('sm'));
   const mode = theme.palette.mode;
-  const { data, isPending, isError, error, refetch } = useBrainGraph();
+  const [showEpisodes, setShowEpisodes] = useState(readShowEpisodes);
+  useEffect(() => writeShowEpisodes(showEpisodes), [showEpisodes]);
+  const { data, isPending, isError, error, refetch } = useBrainGraph({ includeEpisodes: showEpisodes, socketUp });
 
   const graph = useMemo(() => shapeGraph(data), [data]);
   const [filters, setFilters] = useState(readFilters);
   useEffect(() => writeFilters(filters), [filters]);
+  // Hiding weak links is client-side only: nothing is refetched and no node moves.
+  const [minRelevance, setMinRelevance] = useState(0);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState(null);
   const [hoverId, setHoverId] = useState(null);
@@ -58,7 +72,10 @@ function Brain() {
     setPalette((prev) => (paletteEqual(prev, next) ? prev : next));
   }, [mode, theme.palette.primary.main]);
 
-  const filtered = useMemo(() => filterGraph(graph, filters), [graph, filters]);
+  const filtered = useMemo(() => {
+    const f = filterGraph(graph, filters);
+    return { nodes: f.nodes, links: filterLinksByMinRelevance(f.links, minRelevance) };
+  }, [graph, filters, minRelevance]);
   // Node objects persist across refetches and filter changes so the simulation does not restart.
   // Reconciling mutates the reused node objects, so it happens in an effect, never while rendering; the
   // first value is built from nothing (pure) and the effect keeps it current. `visualVersion` changes when
@@ -66,12 +83,33 @@ function Brain() {
   const [graphData, setGraphData] = useState(() => reconcileGraph(null, filtered));
   const [visualVersion, setVisualVersion] = useState(0);
   const graphDataRef = useRef(graphData);
+  const lastDataRef = useRef({ graph: null, episodes: undefined });
+  const [sweep, setSweep] = useState(0);
+  const [toast, setToast] = useState('');
+  const episodesOfData = data ? data.include_episodes : undefined;
+  // A refetch of the same data (a live update) marks new and removed nodes and merges them into the scene;
+  // a filter change, the episodes switch or the first load only reconciles. `sweep` re-runs the merge once the
+  // removed nodes have faded, to drop them.
   useEffect(() => {
-    const next = reconcileGraph(graphDataRef.current, filtered);
+    const last = lastDataRef.current;
+    const live = last.graph !== null && last.graph !== graph && last.episodes === episodesOfData;
+    lastDataRef.current = { graph, episodes: episodesOfData };
+    const next = mergeGraph(graphDataRef.current, filtered, Date.now(), { live });
     graphDataRef.current = next;
     setGraphData(next);
     setVisualVersion(next.visualVersion);
-  }, [filtered]);
+    setSelectedId((id) => selectionAfterMerge(id, next.nodes));
+    const message = deltaMessage(next.delta);
+    if (message) setToast(message);
+    if (!next.nodes.some((n) => n.goneAt)) return undefined;
+    const t = setTimeout(() => setSweep((n) => n + 1), GONE_MS + 50);
+    return () => clearTimeout(t);
+  }, [filtered, graph, episodesOfData, sweep]);
+  useEffect(() => {
+    if (!toast) return undefined;
+    const t = setTimeout(() => setToast(''), TOAST_MS);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const adjacency = useMemo(() => buildAdjacency(filtered.links), [filtered.links]);
   const matches = useMemo(() => searchNodes(filtered.nodes, query), [filtered.nodes, query]);
@@ -150,6 +188,10 @@ function Brain() {
           canUseGraph={webglOk && !renderFailed}
           onToggleList={() => setFilters((f) => ({ ...f, listView: !f.listView }))}
           onResetView={() => graphRef.current && graphRef.current.resetView()}
+          showEpisodes={showEpisodes}
+          onShowEpisodesChange={setShowEpisodes}
+          minRelevance={minRelevance}
+          onMinRelevanceChange={setMinRelevance}
         />
       )}
       {hasData && !webglOk && (
@@ -160,6 +202,12 @@ function Brain() {
       {hasData && graph.stats.truncated && <TruncatedNotice shown={shownCount} total={graph.stats.total_in_scope} />}
 
       <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
+        {hasData && (
+          <Box sx={{ position: 'absolute', top: 12, left: 12, zIndex: 3, display: 'flex', alignItems: 'center', gap: 1, pointerEvents: 'none' }}>
+            <LiveIndicator socketUp={socketUp} />
+            <ChangeToast message={toast} />
+          </Box>
+        )}
         {isPending && <BrainSkeleton />}
         {isError && <BrainError error={error} onRetry={() => refetch()} />}
         {empty && <BrainEmpty />}
@@ -200,6 +248,7 @@ function Brain() {
           <BrainDetailPanel
             key={selectedId}
             id={selectedId}
+            includeEpisodes={showEpisodes}
             palette={palette}
             sx={panelSx}
             onClose={() => setSelectedId(null)}

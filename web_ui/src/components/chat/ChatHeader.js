@@ -1,8 +1,10 @@
 import React from 'react';
 import { Box, ButtonBase, IconButton, Tooltip } from '@mui/material';
+import { LEARNING_OFF_HELP } from '../../query/chatCache';
 import {
   ExpandMore as ExpandMoreIcon,
   HelpOutline as HelpIcon,
+  PsychologyAltOutlined as LearningIcon,
   ViewSidebarOutlined as SidebarIcon,
 } from '@mui/icons-material';
 
@@ -48,6 +50,7 @@ function ChatHeader({
   estimatedTokens,
   maxTokens,
   isSmallMobile,
+  learningEnabled = true,
 }) {
   const used = Math.max(tokenUsage.total_tokens, estimatedTokens);
   return (
@@ -99,6 +102,19 @@ function ChatHeader({
         ) : null}
       </Box>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+        {!learningEnabled && (
+          <Tooltip title={LEARNING_OFF_HELP}>
+            <Box
+              tabIndex={0}
+              role="img"
+              aria-label={LEARNING_OFF_HELP}
+              sx={{ display: 'flex', alignItems: 'center', gap: 0.5, fontSize: 12, color: 'text.muted', px: 0.5, borderRadius: '6px' }}
+            >
+              <LearningIcon sx={{ fontSize: 16 }} />
+              {!isSmallMobile && 'Not learning'}
+            </Box>
+          </Tooltip>
+        )}
         <ContextIndicator
           used={used}
           max={maxTokens}

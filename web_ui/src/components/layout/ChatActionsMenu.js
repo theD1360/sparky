@@ -5,10 +5,12 @@ import {
   EditOutlined as EditIcon,
   ArchiveOutlined as ArchiveIcon,
   UnarchiveOutlined as UnarchiveIcon,
+  Check as CheckIcon,
+  PsychologyAltOutlined as LearningIcon,
 } from '@mui/icons-material';
 
-/** Rename / archive / delete menu for a chat (unarchive / delete for archived chats). */
-function ChatActionsMenu({ anchorEl, archived, onClose, onExited, onRename, onArchive, onUnarchive, onDelete }) {
+/** Rename / archive / don't-learn toggle / delete menu for a chat (unarchive / delete for archived chats). */
+function ChatActionsMenu({ anchorEl, archived, learningEnabled = true, onToggleLearning, onClose, onExited, onRename, onArchive, onUnarchive, onDelete }) {
   const items = archived
     ? [
         <MenuItem key="unarchive" onClick={onUnarchive}>
@@ -30,6 +32,13 @@ function ChatActionsMenu({ anchorEl, archived, onClose, onExited, onRename, onAr
   return (
     <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={onClose} slotProps={{ transition: { onExited } }}>
       {items}
+      {onToggleLearning && (
+        <MenuItem key="learning" role="menuitemcheckbox" aria-checked={!learningEnabled} onClick={onToggleLearning}>
+          <ListItemIcon><LearningIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>Don&apos;t learn from this chat</ListItemText>
+          {!learningEnabled && <CheckIcon fontSize="small" sx={{ ml: 1.5 }} />}
+        </MenuItem>
+      )}
       <Divider key="divider" />
       <MenuItem key="delete" onClick={onDelete} sx={{ color: 'error.main' }}>
         <ListItemIcon sx={{ color: 'inherit' }}><DeleteIcon fontSize="small" /></ListItemIcon>

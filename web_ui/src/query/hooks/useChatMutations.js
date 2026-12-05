@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { updateChatName, archiveChat, unarchiveChat, deleteChat, updateChatModel } from '../../services/api';
+import { updateChatName, archiveChat, unarchiveChat, deleteChat, updateChatModel, setChatLearning } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
 import { findRow, insertRow, patchRow, removeFromList } from '../chatCache';
@@ -112,4 +112,11 @@ export const useSetChatModel = () =>
   useOptimisticChatMutation({
     request: (userId, { chatId, model }) => updateChatModel(userId, chatId, model),
     patch: ({ model }) => ({ model }),
+  });
+
+/** mutate({ chatId, enabled }): turn learning from this chat on or off. */
+export const useSetChatLearning = () =>
+  useOptimisticChatMutation({
+    request: (userId, { chatId, enabled }) => setChatLearning(userId, chatId, enabled),
+    patch: ({ enabled }) => ({ learning_enabled: enabled }),
   });

@@ -1,6 +1,7 @@
 """The Brain map API (JWT, scoped to the calling user).
 
-``GET /api/brain/graph``: nodes, links and layout for the knowledge map.
+``GET /api/brain/graph``: nodes, links and layout for the knowledge map
+(``include_episodes=true`` adds the user's per-chat episode summaries).
 ``GET /api/brain/node/{id}``: one node with neighbours and ``can_forget``.
 ``DELETE /api/brain/node/{id}``: forget one of the caller's persona nodes or
 private conversation-derived domain nodes (or, for admins, a self node). Anything the caller may not see is a 404, never a 403.
@@ -54,24 +55,29 @@ def _parse_namespaces(raw: Optional[str]) -> list:
 async def get_graph(
     namespaces: Optional[str] = Query(None),
     limit: int = Query(brain.DEFAULT_LIMIT),
+    include_episodes: bool = Query(False),
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     wanted = _parse_namespaces(namespaces)
     admin = await _is_admin(current_user, db)
     return await brain.get_graph(
-        _store(), str(current_user.id), admin, wanted, max(1, min(brain.MAX_LIMIT, limit))
+        _store(), str(current_user.id), admin, wanted,
+        max(1, min(brain.MAX_LIMIT, limit)), include_episodes=include_episodes,
     )
 
 
 @router.get("/node/{node_id}")
 async def get_node(
     node_id: str,
+    include_episodes: bool = Query(False),
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     admin = await _is_admin(current_user, db)
-    body = await brain.get_node_detail(_store(), str(current_user.id), admin, node_id)
+    body = await brain.get_node_detail(
+        _store(), str(current_user.id), admin, node_id, include_episodes
+    )
     if body is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return body
@@ -111,9 +117,10 @@ async def forget_node(
             raise HTTPException(status_code=404, detail=NOT_FOUND)
         await _persona_changed(uid)
     elif ns == "self" and admin:
+        shared = await brain.self_node_is_active(store, parsed)  # before it is gone
         if not await store.delete_self_node(parsed):
             raise HTTPException(status_code=404, detail=NOT_FOUND)
-        await _self_changed(str(parsed))
+        await _self_changed(str(parsed), shared)
     else:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return Response(status_code=204)
@@ -134,7 +141,7 @@ async def _persona_changed(user_id: str) -> None:
     await emit_resource_event("knowledge", "deleted", user_id=user_id)
 
 
-async def _self_changed(node_id: str) -> None:
+async def _self_changed(node_id: str, shared: bool = True) -> None:
     """Same as ``DELETE /api/self-model/{id}``: drop the self cache, tell admins."""
     try:
         from commands.bus_config import get_redis_client
@@ -143,4 +150,7 @@ async def _self_changed(node_id: str) -> None:
     except Exception:
         logger.warning("Failed to invalidate the self-model cache", exc_info=True)
     await asyncio.to_thread(brain.invalidate_brain_cache)
-    await emit_resource_event("knowledge", "deleted", id=node_id, scope="admin")
+    # An active self node is on everybody's map; a pending one only on admins'.
+    await emit_resource_event(
+        "knowledge", "deleted", id=node_id, scope="all" if shared else "admin"
+    )

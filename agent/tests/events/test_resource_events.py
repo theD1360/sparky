@@ -209,6 +209,19 @@ async def test_admin_scope_reaches_only_admin_sockets():
     assert root[0].sent[0]["data"]["scope"] == "admin"
 
 
+async def test_all_scope_reaches_every_authenticated_user_and_not_legacy_sockets():
+    m = ConnectionManager()
+    (alice,) = _connect(m, "alice")
+    (root,) = _connect(m, "root", roles=["admin"])
+    legacy = FakeSocket()
+    m.connect("old", legacy)
+    event = ResourceEvent(resource="knowledge", action="updated", scope="all")
+    assert event.to_frame("alice")["data"]["scope"] == "all"
+    reached = await deliver_resource_event(m, event.to_wire())
+    assert reached == 2
+    assert len(alice.sent) == 1 and len(root.sent) == 1 and legacy.sent == []
+
+
 async def test_roles_are_forgotten_on_last_disconnect():
     m = ConnectionManager()
     a, b = _connect(m, "root", roles=["admin"], n=2)
@@ -574,11 +587,13 @@ async def test_resync_clients_sends_reload_frames_to_authenticated_users_and_adm
     await resync_clients(m)
     assert sorted(_frames(alice)) == [
         ("chat_list", "reloaded", None, "user"),
+        ("knowledge", "reloaded", None, "user"),
         ("mcp_server", "reloaded", None, "user"),
     ]
     assert sorted(_frames(root)) == sorted(
         [
             ("chat_list", "reloaded", None, "user"),
+            ("knowledge", "reloaded", None, "user"),
             ("mcp_server", "reloaded", None, "user"),
             ("mcp_server", "reloaded", None, "admin"),
             ("user", "reloaded", None, "admin"),

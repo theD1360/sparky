@@ -353,7 +353,8 @@ async def test_node_detail_endpoint_and_404s(api, world):
     kinds = {(n["id"], n["kind"], n["direction"]) for n in body["neighbors"]}
     assert (world.d2, "edge", "out") in kinds
     assert (world.a_goal, "similar", "none") in kinds
-    assert all(set(n) == {"id", "label", "namespace", "type", "kind", "relation", "direction", "weight"}
+    assert all(set(n) == {"id", "label", "namespace", "type", "kind", "relation", "direction", "weight",
+                                 "relevance", "similarity"}
                for n in body["neighbors"]) and len(body["neighbors"]) <= 30
     goal = (await api.get(f"/api/brain/node/{world.a_goal}")).json()
     assert goal["can_forget"] is True and goal["node"]["sources"] == []
@@ -403,6 +404,12 @@ async def test_admin_forgets_self_nodes_and_emits_an_admin_event(api, world, sto
     assert world.s_pending not in ids_of((await api.get("/api/brain/graph")).json())
     assert (await api.delete(f"/api/brain/node/{world.d1}")).status_code == 404
     assert (await api.delete(f"/api/brain/node/{world.b_goal}")).status_code == 404
+
+
+async def test_forgetting_an_active_self_node_reaches_everyone(api, world):
+    api.as_user(ADM)
+    assert (await api.delete(f"/api/brain/node/{world.s_active}")).status_code == 204
+    api.events.assert_awaited_once_with("knowledge", "deleted", id=world.s_active, scope="all")
 
 
 # -- cache ------------------------------------------------------------------------------------------

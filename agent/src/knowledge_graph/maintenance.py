@@ -31,4 +31,8 @@ async def merge_persona_duplicates(
 
             compiler = GraphCompiler(store)
         await compiler.persona_changed(user_id)
+        # One-shot CLI loop: make sure the event reached Redis before it ends.
+        from events.resource_events import flush_resource_events
+
+        await flush_resource_events()
     return report

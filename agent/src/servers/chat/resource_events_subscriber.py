@@ -32,7 +32,9 @@ async def _send_event(connection_manager: Any, event: ResourceEvent) -> int:
     Sockets are written concurrently, each with a timeout (a timeout counts as a failed
     send and the manager drops the socket), so a stalled socket cannot block the loop.
     """
-    if event.scope == "admin":
+    if event.scope == "all":
+        recipients = list(connection_manager.active_connections.keys())
+    elif event.scope == "admin":
         recipients = [
             uid
             for uid in list(connection_manager.active_connections.keys())
@@ -61,6 +63,7 @@ async def deliver_resource_event(connection_manager: Any, raw: Any) -> int:
     """Parse one published payload and send it to its recipients.
 
     ``scope == "user"`` goes to the authenticated sockets of ``user_id``;
+    ``scope == "all"`` goes to every connected user's authenticated sockets;
     ``scope == "admin"`` goes to the authenticated sockets of every connected user whose
     roles (recorded at authenticated connect time) include admin. Returns the number of
     sockets reached. Invalid payloads are ignored.
@@ -79,8 +82,8 @@ async def resync_clients(connection_manager: Any) -> None:
     """Tell connected clients to refetch after a gap in event delivery.
 
     Pub/sub is at-most-once, so events published while the subscriber was disconnected
-    are lost. Every authenticated user gets ``chat_list/reloaded`` and
-    ``mcp_server/reloaded`` (user scope); admins get ``mcp_server/reloaded``,
+    are lost. Every authenticated user gets ``chat_list/reloaded``,
+    ``mcp_server/reloaded`` and ``knowledge/reloaded`` (user scope); admins get ``mcp_server/reloaded``,
     ``user/reloaded`` and ``env/reloaded`` (admin scope). All with a null id.
     """
     try:
@@ -88,7 +91,7 @@ async def resync_clients(connection_manager: Any) -> None:
         for uid in list(connection_manager.active_connections.keys()):
             if not connection_manager.authenticated_sockets_for(uid):
                 continue
-            for resource in ("chat_list", "mcp_server"):
+            for resource in ("chat_list", "mcp_server", "knowledge"):
                 events.append(
                     ResourceEvent(
                         resource=resource, action="reloaded", scope="user", user_id=uid

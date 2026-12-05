@@ -3,7 +3,7 @@ import { qk } from './keys';
 /**
  * Server push, see the `resource_event` frame:
  *   { type: 'resource_event',
- *     data: { resource, action, id, scope: 'user' | 'admin' },
+ *     data: { resource, action, id, scope: 'user' | 'admin' | 'all' },
  *     user_id, chat_id: null }
  * Events carry no content, they only say what to refetch. Delivery is at-most-once, so the client also
  * invalidates everything after each WebSocket reconnect (see App.js).
@@ -11,6 +11,26 @@ import { qk } from './keys';
 
 export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run'];
 export const ACTIONS = ['created', 'updated', 'deleted', 'archived', 'unarchived', 'reloaded'];
+
+/** A burst of `knowledge` events (one chat can write many facts) refetches the brain map once. */
+export const BRAIN_REFETCH_DEBOUNCE_MS = 1000;
+const brainTimers = new WeakMap();
+function invalidateBrainSoon(queryClient, queryKey) {
+  clearTimeout(brainTimers.get(queryClient));
+  brainTimers.set(
+    queryClient,
+    setTimeout(() => {
+      brainTimers.delete(queryClient);
+      queryClient.invalidateQueries({ queryKey });
+    }, BRAIN_REFETCH_DEBOUNCE_MS)
+  );
+}
+
+/** Drop a debounced brain refetch that has not fired yet (the cache was cleared: sign-out or account change). */
+export function cancelBrainInvalidation(queryClient) {
+  clearTimeout(brainTimers.get(queryClient));
+  brainTimers.delete(queryClient);
+}
 
 /** Pull the payload out of a frame (or a bare payload); null when it is not a usable event. */
 function payloadOf(event) {
@@ -96,7 +116,8 @@ export function applyResourceEvent(queryClient, event, ctx = {}) {
         )
       );
     }
-    keys.forEach((queryKey) => queryClient.invalidateQueries({ queryKey }));
+    const brain = data && data.resource === 'knowledge';
+    keys.forEach((queryKey) => (brain ? invalidateBrainSoon(queryClient, queryKey) : queryClient.invalidateQueries({ queryKey })));
     return keys;
   } catch (error) {
     return [];

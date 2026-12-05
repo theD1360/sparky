@@ -293,6 +293,17 @@ export const updateChatModel = async (userId, chatId, model) =>
   });
 
 /**
+ * Turn "learn from this chat" on or off.
+ * @returns {Promise<{chat_id: string, learning_enabled: boolean}>}
+ */
+export const setChatLearning = async (userId, chatId, enabled) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/chats/${encodeURIComponent(chatId)}/learning`, {
+    method: 'PATCH',
+    body: { enabled },
+    fallback: 'Failed to update learning for this chat',
+  });
+
+/**
  * List system + personal MCP servers for the user
  * @param {string} userId
  * @returns {Promise<{system: Array, extra: Array}>}
@@ -426,13 +437,15 @@ export const previewSchedule = async (schedule, signal) =>
  * links: [{ id, source, target, kind: 'edge'|'similar', relation, weight }], stats, generated_at }.
  * Node detail: { node, neighbors: [...], can_forget } (404 when not visible).
  */
-export const fetchBrainGraph = async ({ namespaces = 'domain,persona,self', limit = 1500 } = {}) =>
-  apiRequest(`/api/brain/graph?namespaces=${encodeURIComponent(namespaces)}&limit=${limit}`, {
+export const fetchBrainGraph = async ({ namespaces = 'domain,persona,self', limit = 1500, include_episodes: episodes = false } = {}) =>
+  apiRequest(`/api/brain/graph?namespaces=${encodeURIComponent(namespaces)}&limit=${limit}&include_episodes=${episodes ? 'true' : 'false'}`, {
     fallback: 'Failed to load the brain',
   });
 
-export const fetchBrainNode = async (id) =>
-  apiRequest(`/api/brain/node/${encodeURIComponent(id)}`, { fallback: 'Failed to load this memory' });
+export const fetchBrainNode = async (id, includeEpisodes = false) =>
+  apiRequest(`/api/brain/node/${encodeURIComponent(id)}?include_episodes=${includeEpisodes ? 'true' : 'false'}`, {
+    fallback: 'Failed to load this memory',
+  });
 
 export const deleteBrainNode = async (id) =>
   apiRequest(`/api/brain/node/${encodeURIComponent(id)}`, { method: 'DELETE', fallback: 'Could not forget this' });

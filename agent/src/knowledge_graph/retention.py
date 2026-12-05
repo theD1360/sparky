@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 from knowledge_graph.compiler import (
     COMPILE_CURSOR_CP_KEY_PREFIX,
@@ -70,8 +70,12 @@ async def _delete_redis_keys(keys: Iterable[str]) -> int:
     return int(await asyncio.to_thread(client.delete, *keys) or 0)
 
 
-async def purge_chat(chat_id: str) -> Dict[str, Any]:
-    """Remove a chat's checkpoints (main + task threads) and compile keys."""
+async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+    """Remove a chat's checkpoints (main + task threads) and compile keys.
+
+    With ``user_id`` (the chat's owner), a purge that removed knowledge also tells
+    that user's tabs (one ``knowledge/deleted`` event).
+    """
     result: Dict[str, Any] = {
         "threads_deleted": 0,
         "redis_keys_deleted": 0,
@@ -140,12 +144,17 @@ async def purge_chat(chat_id: str) -> Dict[str, Any]:
                 await kg.delete_conversation_for_threads(threads)
             )
             if (
-                result["third_party_notes_deleted"]
+                result["episodes_deleted"]
+                or result["third_party_notes_deleted"]
                 or result["conversation_notes_deleted"]
             ):
                 from knowledge_graph.brain import invalidate_brain_cache
 
                 await asyncio.to_thread(invalidate_brain_cache)
+                if user_id:
+                    from events.resource_events import emit_resource_event
+
+                    await emit_resource_event("knowledge", "deleted", user_id=user_id)
         except Exception:
             logger.warning(
                 "Could not delete episode of chat %s", chat_id, exc_info=True
@@ -195,7 +204,7 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
         return result
     for chat_id in chat_ids or []:
         try:
-            sub = await purge_chat(chat_id)
+            sub = await purge_chat(chat_id)  # one event for the whole user below
         except Exception:
             logger.warning("Purge of chat %s failed", chat_id, exc_info=True)
             result["errors"] += 1
@@ -233,6 +242,9 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
         from knowledge_graph.brain import invalidate_brain_cache
 
         await asyncio.to_thread(invalidate_brain_cache, user_id)
+        from events.resource_events import emit_resource_event
+
+        await emit_resource_event("knowledge", "deleted", user_id=user_id)
     except Exception:
         logger.warning("Could not invalidate brain cache of %s", user_id, exc_info=True)
     return result

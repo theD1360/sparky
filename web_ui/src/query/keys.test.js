@@ -1,3 +1,4 @@
+import { brainGraphParams } from '../utils/brain';
 import { qk, chatEntriesKey } from './keys';
 
 describe('query key factory', () => {
@@ -59,5 +60,12 @@ describe('query key factory', () => {
 
   test('the per-chat prefix matches every chat key of that user', () => {
     expect(qk.chat('u1', 'c9').slice(0, 2)).toEqual(chatEntriesKey('u1'));
+  });
+
+  test('the episodes flag is part of the brain graph and node keys', () => {
+    expect(qk.brainGraph('u', brainGraphParams(true))).not.toEqual(qk.brainGraph('u', brainGraphParams(false)));
+    expect(qk.brainNode('u', 'n', true)).not.toEqual(qk.brainNode('u', 'n', false));
+    expect(qk.brainNode('u', 'n')).toEqual(qk.brainNode('u', 'n', false));
+    expect(qk.brainGraph('u', brainGraphParams(true)).slice(0, 2)).toEqual(qk.brain('u'));
   });
 });

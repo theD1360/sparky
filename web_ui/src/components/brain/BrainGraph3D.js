@@ -15,13 +15,16 @@ import {
   DEFAULT_VIEW_DIRECTION,
   MAX_ALWAYS_LABELS,
   boundingSphere,
+  edgeVisual,
   fitCamera,
   flyToFraming,
   haloRadius,
   labelCandidates,
   labelOpacity,
   labelSpriteScale,
+  lifeScale,
   linkIsLit,
+  linkRelevance,
   nodeOpacity,
   nodeRadius,
   pickLabelIds,
@@ -29,6 +32,7 @@ import {
   truncateLabel,
   typeColor,
   visibleSetChanged,
+  withAlpha,
 } from '../../utils/brain';
 
 /**
@@ -53,7 +57,7 @@ const INTERACTION_QUIET_MS = 2500; // no automatic re-framing this soon after th
 const SHEET_FRACTION = 0.4; // share of the height the mobile detail sheet hides
 
 const nodeSig = (n) => `${n.namespace}|${n.type}|${n.active}|${n.weight}`;
-const linkWidth = (l) => (l.kind === 'edge' ? 0.4 : 0);
+const linkWidth = (l) => (l.kind === 'edge' ? edgeVisual(linkRelevance(l)).width : 0);
 const endId = (end) => (end && typeof end === 'object' ? end.id : end);
 
 /** Soft round alpha mask for the glow, built from bytes (a mask, not a colour). */
@@ -386,7 +390,8 @@ const BrainGraph3D = forwardRef(function BrainGraph3D(
       core.material = mm.core;
       halo.material = mm.halo;
       const emphasised = id === hoverId || id === selectedId;
-      halo.scale.setScalar(haloRadius(u.r, emphasised));
+      u.haloBase = haloRadius(u.r, emphasised);
+      halo.scale.setScalar(u.haloBase);
     });
     candidatesRef.current = labelCandidates({
       nodes: graphData.nodes,
@@ -398,6 +403,29 @@ const BrainGraph3D = forwardRef(function BrainGraph3D(
     });
     applyLabels();
   }, [graphData, kit, palette, highlight, searching, hoverId, selectedId, topIds, visualVersion, applyLabels]);
+
+  // New nodes pulse for a few seconds and removed ones shrink away. The loop only runs while something
+  // is animating (and the browser pauses it in a hidden tab).
+  useEffect(() => {
+    let raf = 0;
+    const step = () => {
+      const now = Date.now();
+      let any = false;
+      graphData.nodes.forEach((n) => {
+        const f = lifeScale(n, now, reduced);
+        any = any || f.active;
+        const g = objsRef.current.get(n.id);
+        const u = g && g.userData;
+        if (!u || (!f.active && !u.animated)) return;
+        u.animated = f.active;
+        u.core.scale.setScalar(u.r * f.core);
+        u.halo.scale.setScalar((u.haloBase || haloRadius(u.r, false)) * f.halo);
+      });
+      raf = any ? requestAnimationFrame(step) : 0;
+    };
+    step();
+    return () => cancelAnimationFrame(raf);
+  }, [graphData, reduced]);
 
   // Labels follow the camera.
   useEffect(() => {
@@ -412,8 +440,12 @@ const BrainGraph3D = forwardRef(function BrainGraph3D(
     (l) => linkIsLit(highlight, endId(l.source), endId(l.target), searching),
     [highlight, searching]
   );
+  // The line's strength shows as its opacity (alpha of the colour) and, for stated relations, its width.
   const linkColor = useCallback(
-    (l) => (linkLit(l) ? (l.kind === 'similar' ? palette.borderStrong : palette.muted) : palette.border),
+    (l) =>
+      linkLit(l)
+        ? withAlpha(l.kind === 'similar' ? palette.borderStrong : palette.muted, edgeVisual(linkRelevance(l)).opacity)
+        : palette.border,
     [linkLit, palette]
   );
   const linkParticles = useCallback((l) => (!reduced && l.kind === 'edge' && linkLit(l) ? 1 : 0), [linkLit, reduced]);

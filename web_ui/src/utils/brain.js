@@ -24,6 +24,7 @@ export const LABEL_MAX_CHARS = 32;
 export const DIM_OPACITY = 0.28;
 export const PENDING_DIM_OPACITY = 0.2;
 export const FILTERS_KEY = 'sparky_brain_filters';
+export const EPISODES_KEY = 'sparky_brain_show_episodes';
 export const DEFAULT_FILTERS = {
   namespaces: { domain: true, persona: true, self: true },
   hiddenTypes: [],
@@ -94,6 +95,7 @@ export function namespaceColor(namespace, palette) {
  * also for unknown types and unknown namespaces.
  */
 export function typeColor(namespace, type, palette) {
+  if (namespace === 'persona' && type === 'episode' && palette && palette.episode) return palette.episode;
   const base = namespaceColor(namespace, palette);
   const rgb = toRgb(base);
   if (!rgb) return base;
@@ -120,6 +122,7 @@ export function readBrainPalette(el, mode = 'dark') {
     domain: get('--sp-brain-domain', fallback.brainDomain),
     persona: get('--sp-brain-persona', fallback.brainPersona),
     self: get('--sp-brain-self', fallback.brainSelf),
+    episode: get('--sp-brain-episode', fallback.brainEpisode),
     muted: get('--sp-text-muted', fallback.textMuted),
     text: get('--sp-text', fallback.text),
     bg: get('--sp-bg', fallback.bg),
@@ -164,6 +167,8 @@ export function shapeGraph(data) {
       kind: l.kind === 'similar' ? 'similar' : 'edge',
       relation: typeof l.relation === 'string' ? l.relation : '',
       weight: clamp(num(l.weight, 0.3), 0, 1),
+      relevance: typeof l.relevance === 'number' && Number.isFinite(l.relevance) ? clamp(l.relevance, 0, 1) : undefined,
+      similarity: typeof l.similarity === 'number' && Number.isFinite(l.similarity) ? clamp(l.similarity, 0, 1) : undefined,
     }));
   const stats = (data && data.stats) || {};
   return { nodes, links, stats, generatedAt: (data && data.generated_at) || null };
@@ -480,19 +485,52 @@ export function paletteEqual(a, b) {
   return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
 }
 
+/** How long a new node pulses, and how long a removed node lingers to fade out (ms). */
+export const BORN_MS = 3000;
+export const GONE_MS = 600;
+const PLACE_JITTER = 8;
+
+const endOf = (end) => (end && typeof end === 'object' ? end.id : end);
+const linkKey = (l) =>
+  `${l.id}|${endOf(l.source)}|${endOf(l.target)}|${l.kind}|${typeof l.relevance === 'number' ? l.relevance.toFixed(2) : ''}`;
+
+/** Small stable offset (-1..1) per id and axis, so nodes born together do not sit on one point. */
+const jitter = (id, axis) => ((hashString(`${id}:${axis}`) % 2001) / 1000 - 1) * PLACE_JITTER;
+
 /**
- * Keep the simulation steady across refetches: reuse node objects (they hold the live x/y/z and velocity).
- * Returns the previous graphData itself when the node and link sets are unchanged; a bumped
- * `visualVersion` tells the renderer that a visual field (weight, active, label, type, ...) changed in
- * place, so it restyles without touching the simulation. Mutates the node objects it reuses, so call it
- * from an effect (or an event), never while rendering.
+ * Merge a fresh graph into the one the renderer holds, without disturbing it. Node objects are reused
+ * (they carry the live x/y/z and velocity from the layout), so existing nodes keep their positions; the
+ * previous graph object and its arrays are never changed. Returns `prev` itself when nothing changed.
+ *
+ * With `live` (a refetch of the same data, not a filter change), nodes that are new get `bornAt: now` and are
+ * placed near the average position of their already-placed neighbours (else at the server's x/y/z), and nodes
+ * that disappeared stay for GONE_MS with `goneAt: now`, then are dropped. Without `live` they are not marked.
+ * The result carries `delta: { added, removed }` (counts of this merge) and a bumped `visualVersion` whenever a node's
+ * look changed in place. Mutates the reused node objects, so call it from an effect, never while rendering.
  */
-export function reconcileGraph(prev, next) {
-  const old = new Map(((prev && prev.nodes) || []).map((n) => [n.id, n]));
+export function mergeGraph(prev, next, now = Date.now(), { live = true } = {}) {
+  const prevNodes = (prev && prev.nodes) || [];
+  const old = new Map(prevNodes.map((n) => [n.id, n]));
+  const nextIds = new Set(next.nodes.map((n) => n.id));
+  const marking = live && prevNodes.length > 0;
   let visualChanged = false;
+  let marked = false;
+  const fresh = [];
   const nodes = next.nodes.map((n) => {
     const o = old.get(n.id);
-    if (!o) return { ...n, sx: n.x, sy: n.y, sz: n.z };
+    if (!o) {
+      const c = { ...n, sx: n.x, sy: n.y, sz: n.z };
+      if (marking) {
+        c.bornAt = now;
+        fresh.push(c);
+        marked = true;
+      }
+      return c;
+    }
+    if (o.goneAt) {
+      o.goneAt = undefined;
+      visualChanged = true;
+    }
     ['namespace', 'type', 'label', 'weight', 'active'].forEach((k) => {
       if (o[k] !== n[k]) visualChanged = true;
     });
@@ -505,17 +543,131 @@ export function reconcileGraph(prev, next) {
     o.sz = n.z;
     return o;
   });
-  const linkKey = (l) => `${l.id}|${typeof l.source === 'object' ? l.source.id : l.source}|${typeof l.target === 'object' ? l.target.id : l.target}|${l.kind}`;
-  const sameNodes = prev && prev.nodes.length === nodes.length && nodes.every((n, i) => prev.nodes[i] === n);
-  const sameLinks =
-    prev && prev.links.length === next.links.length && next.links.every((l, i) => linkKey(l) === linkKey(prev.links[i]));
+  // New nodes start beside the neighbours that are already placed, so they grow out of the cluster.
+  const freshSet = new Set(fresh);
+  const placed = new Map(nodes.filter((n) => !freshSet.has(n) && typeof n.x === 'number' && typeof n.y === 'number' && typeof n.z === 'number').map((n) => [n.id, n]));
+  fresh.forEach((c) => {
+    const near = next.links
+      .map((l) => (l.source === c.id ? placed.get(l.target) : l.target === c.id ? placed.get(l.source) : null))
+      .filter(Boolean);
+    if (!near.length) return;
+    const avg = (k) => near.reduce((sum, n) => sum + n[k], 0) / near.length;
+    c.x = avg('x') + jitter(c.id, 'x');
+    c.y = avg('y') + jitter(c.id, 'y');
+    c.z = avg('z') + jitter(c.id, 'z');
+  });
+  let removed = 0;
+  const ghosts = [];
+  prevNodes.forEach((o) => {
+    if (nextIds.has(o.id)) return;
+    if (o.goneAt) {
+      if (now - o.goneAt < GONE_MS) ghosts.push(o);
+    } else if (marking) {
+      o.goneAt = now;
+      ghosts.push(o);
+      removed += 1;
+      marked = true;
+    }
+  });
+  const all = [...nodes, ...ghosts];
+  const sameNodes = prev && prevNodes.length === all.length && all.every((n, i) => prevNodes[i] === n);
+  const sameLinks = prev && prev.links.length === next.links.length && next.links.every((l, i) => linkKey(l) === linkKey(prev.links[i]));
   const version = ((prev && prev.visualVersion) || 0) + (visualChanged || !(sameNodes && sameLinks) ? 1 : 0);
-  if (sameNodes && sameLinks) {
+  if (sameNodes && sameLinks && !marked) {
     prev.visualVersion = version;
     return prev;
   }
   // The graph library rewrites link ends to node objects in place, so give it fresh link objects.
-  return { nodes, links: next.links.map((l) => ({ ...l })), visualVersion: version };
+  return { nodes: all, links: next.links.map((l) => ({ ...l })), visualVersion: version, delta: { added: fresh.length, removed } };
+}
+
+/** Keep the simulation steady across refetches and filter changes (nothing is marked as new or gone). */
+export const reconcileGraph = (prev, next) => mergeGraph(prev, next, 0, { live: false });
+
+/** Scale multipliers for a node's sphere and glow while it is new (pulse) or leaving (shrink); `active` is false at rest. */
+export function lifeScale(node, now, reduced = false) {
+  if (typeof node.goneAt === 'number') {
+    const k = reduced ? 1 : 1 - clamp((now - node.goneAt) / GONE_MS, 0, 1);
+    return { core: k, halo: k, active: true };
+  }
+  const age = typeof node.bornAt === 'number' ? now - node.bornAt : BORN_MS;
+  if (age >= BORN_MS) return { core: 1, halo: 1, active: false };
+  const fade = 1 - age / BORN_MS;
+  if (reduced) return { core: 1, halo: 1 + fade, active: true };
+  const wave = (1 + Math.sin((age / 1000) * 2 * Math.PI * 1.5)) / 2;
+  return { core: Math.max(0.05, Math.min(1, age / 400)), halo: 1 + 1.8 * fade * (0.4 + 0.6 * wave), active: true };
+}
+
+/** "+3 new, -1 removed" for a merge delta; '' when nothing changed. */
+export function deltaMessage(delta) {
+  const parts = [];
+  if (delta && delta.added > 0) parts.push(`+${delta.added} new`);
+  if (delta && delta.removed > 0) parts.push(`-${delta.removed} removed`);
+  return parts.join(', ');
+}
+
+// ---------------------------------------------------------------- connection strength
+
+// Calibrated on real edge relevance (log-scaled weight x similarity x recency): most connections sit in
+// 0.2-0.32, so these cut them into roughly a fifth Strong, three fifths Moderate and the rest Weak.
+export const STRONG_RELEVANCE = 0.3;
+export const MODERATE_RELEVANCE = 0.22;
+
+/** 'Strong' (>= 0.5), 'Moderate' (>= 0.25) or 'Weak'. */
+export function relevanceLabel(r) {
+  const v = num(r, 0);
+  if (v >= STRONG_RELEVANCE) return 'Strong';
+  if (v >= MODERATE_RELEVANCE) return 'Moderate';
+  return 'Weak';
+}
+
+/** Line look from relevance (0..1; unknown counts as middling): { opacity, width }. */
+export function edgeVisual(relevance) {
+  const r = clamp(num(relevance, 0.5), 0, 1);
+  return { opacity: 0.2 + 0.8 * r, width: 0.2 + 0.5 * r };
+}
+
+/** A link's relevance: its own, else (for similar links) its weight, else undefined (unknown). */
+export const linkRelevance = (l) => (typeof l.relevance === 'number' ? l.relevance : l.kind === 'similar' && typeof l.weight === 'number' ? l.weight : undefined);
+
+/** Hide links weaker than `min`; links with no relevance are kept. */
+export function filterLinksByMinRelevance(links, min) {
+  if (!(min > 0)) return links;
+  return links.filter((l) => {
+    const r = linkRelevance(l);
+    return r === undefined || r >= min;
+  });
+}
+
+/** `color` with an alpha (hex colours only; anything else is returned as it is). */
+export function withAlpha(color, alpha) {
+  const rgb = toRgb(color);
+  return rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${clamp(alpha, 0, 1).toFixed(2)})` : color;
+}
+
+// ---------------------------------------------------------------- episodes
+
+/** Params of the graph request; the flag is part of the query key, so each setting caches on its own. */
+export const brainGraphParams = (includeEpisodes) => ({
+  namespaces: 'domain,persona,self',
+  limit: GRAPH_LIMIT,
+  include_episodes: Boolean(includeEpisodes),
+});
+
+export function readShowEpisodes(storage = typeof window !== 'undefined' ? window.localStorage : null) {
+  try {
+    return storage.getItem(EPISODES_KEY) === 'true';
+  } catch (e) {
+    return false;
+  }
+}
+
+export function writeShowEpisodes(on, storage = typeof window !== 'undefined' ? window.localStorage : null) {
+  try {
+    storage.setItem(EPISODES_KEY, on ? 'true' : 'false');
+  } catch (e) {
+    /* storage unavailable: the choice just does not persist */
+  }
 }
 
 /** Group nodes for the accessible list: namespace -> type -> nodes (heaviest first). */
@@ -594,3 +746,16 @@ export const prefersReducedMotion = () => {
     return false;
   }
 };
+
+/**
+ * The selection after a merge: kept while its node is still on the map, cleared once a live update removed
+ * it (a removed node's detail would only 404).
+ * @param {string|null} selectedId
+ * @param {Array<{id: string, goneAt?: number}>} nodes
+ * @returns {string|null}
+ */
+export function selectionAfterMerge(selectedId, nodes) {
+  if (!selectedId) return null;
+  const node = nodes.find((n) => n.id === selectedId);
+  return node && !node.goneAt ? selectedId : null;
+}

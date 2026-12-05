@@ -45,6 +45,11 @@ class CompileGraphHandler(Handler):
             )
             if result.get("status") == "compiled":
                 await self._backfill_batch(store)
+            # Events are published from this (worker) process to Redis, where the
+            # chat server's subscriber fans them out to browsers; wait for them.
+            from events.resource_events import flush_resource_events
+
+            await flush_resource_events()
             return result
         except Exception as e:
             logger.error(

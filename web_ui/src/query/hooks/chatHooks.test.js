@@ -3,7 +3,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as api from '../../services/api';
 import { useChats } from './useChats';
-import { useRenameChat, useDeleteChat, useArchiveChat } from './useChatMutations';
+import { useRenameChat, useDeleteChat, useArchiveChat, useSetChatLearning } from './useChatMutations';
 import { useClearCacheOnUserChange } from '../QueryProvider';
 import { applyResourceEvent } from '../resourceEvents';
 import { qk } from '../keys';
@@ -232,6 +232,31 @@ describe('chat mutations', () => {
     await act(async () => {
       delC.resolve(true);
     });
+  });
+});
+
+describe('learning toggle', () => {
+  const flags = (client) => client.getQueryData(qk.chats.active('u1')).map((c) => c.learning_enabled);
+
+  test('is optimistic, then rolled back when the server refuses', async () => {
+    const client = makeClient();
+    client.setQueryData(qk.chats.active('u1'), seed());
+    const call = deferred();
+    api.setChatLearning.mockReturnValue(call.promise);
+    const { result } = renderHook(() => useSetChatLearning(), { wrapper: wrapperFor(client) });
+
+    let outcome;
+    act(() => {
+      outcome = result.current.mutateAsync({ chatId: 'a', enabled: false }).catch((e) => e);
+    });
+    await waitFor(() => expect(flags(client)).toEqual([false, undefined]));
+    expect(api.setChatLearning).toHaveBeenCalledWith('u1', 'a', false);
+
+    await act(async () => {
+      call.reject(new api.ApiError('nope', 500));
+      await outcome;
+    });
+    await waitFor(() => expect(flags(client)).toEqual([undefined, undefined]));
   });
 });
 

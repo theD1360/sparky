@@ -4,7 +4,7 @@ import { Close as CloseIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../common';
 import { announce } from '../chat/announce';
 import { useBrainNode, useForgetBrainNode } from '../../query/hooks/useBrain';
-import { namespaceColor, namespaceLabel, safeHttpUrl, typeLabel } from '../../utils/brain';
+import { namespaceColor, namespaceLabel, relevanceLabel, safeHttpUrl, typeLabel } from '../../utils/brain';
 
 const formatDate = (iso) => {
   const d = iso ? new Date(iso) : null;
@@ -12,8 +12,8 @@ const formatDate = (iso) => {
 };
 
 /** Detail of the selected node: summary, evidence, sources, neighbours, and Forget when allowed. */
-function BrainDetailPanel({ id, palette, sx, onClose, onSelectNeighbour, onForgotten }) {
-  const { data, isPending, isError, error, refetch } = useBrainNode(id);
+function BrainDetailPanel({ id, includeEpisodes = false, palette, sx, onClose, onSelectNeighbour, onForgotten }) {
+  const { data, isPending, isError, error, refetch } = useBrainNode(id, includeEpisodes);
   const forget = useForgetBrainNode();
   const [confirm, setConfirm] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -120,6 +120,11 @@ function BrainDetailPanel({ id, palette, sx, onClose, onSelectNeighbour, onForgo
                           <Typography sx={{ fontSize: 11, color: 'text.muted' }}>
                             {nb.kind === 'similar' ? 'Similar' : nb.relation || 'Related'}
                             {nb.direction === 'out' ? ' (to it)' : nb.direction === 'in' ? ' (from it)' : ''}
+                            {typeof nb.relevance === 'number' && (
+                              <Box component="span" title={`Connection strength ${nb.relevance.toFixed(2)}`}>
+                                {` · ${relevanceLabel(nb.relevance)}`}
+                              </Box>
+                            )}
                           </Typography>
                         </Box>
                       </ButtonBase>

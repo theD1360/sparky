@@ -1,4 +1,19 @@
 import {
+  BORN_MS,
+  GONE_MS,
+  EPISODES_KEY,
+  MODERATE_RELEVANCE,
+  STRONG_RELEVANCE,
+  selectionAfterMerge,
+  brainGraphParams,
+  deltaMessage,
+  edgeVisual,
+  filterLinksByMinRelevance,
+  lifeScale,
+  mergeGraph,
+  readShowEpisodes,
+  relevanceLabel,
+  writeShowEpisodes,
   DEFAULT_FILTERS,
   FILTERS_KEY,
   buildAdjacency,
@@ -436,5 +451,193 @@ describe('camera framing', () => {
     expect(paletteEqual({ a: '#fff', b: '#000' }, { a: '#fff', b: '#000' })).toBe(true);
     expect(paletteEqual({ a: '#fff' }, { a: '#eee' })).toBe(false);
     expect(paletteEqual(null, { a: 1 })).toBe(false);
+  });
+});
+
+describe('connection strength', () => {
+  test('relevanceLabel uses the exported thresholds', () => {
+    expect([STRONG_RELEVANCE, MODERATE_RELEVANCE]).toEqual([0.3, 0.22]);
+    expect(relevanceLabel(1)).toBe('Strong');
+    expect(relevanceLabel(0.3)).toBe('Strong');
+    expect(relevanceLabel(0.29)).toBe('Moderate');
+    expect(relevanceLabel(0.22)).toBe('Moderate');
+    expect(relevanceLabel(0.21)).toBe('Weak');
+    expect(relevanceLabel(undefined)).toBe('Weak');
+  });
+
+  test('edgeVisual grows with relevance and tolerates unknown values', () => {
+    expect(edgeVisual(1).opacity).toBeGreaterThan(edgeVisual(0.1).opacity);
+    expect(edgeVisual(1).width).toBeGreaterThan(edgeVisual(0.1).width);
+    expect(edgeVisual(5)).toEqual(edgeVisual(1));
+    expect(edgeVisual(undefined)).toEqual(edgeVisual(0.5));
+  });
+
+  test('filterLinksByMinRelevance keeps unknown relevance and uses weight for similar links', () => {
+    const links = [
+      { id: 'a', kind: 'edge', relevance: 0.1 },
+      { id: 'b', kind: 'edge', relevance: 0.6 },
+      { id: 'c', kind: 'edge' },
+      { id: 'd', kind: 'similar', weight: 0.2 },
+      { id: 'e', kind: 'similar', weight: 0.9, relevance: 0.9 },
+    ];
+    const ids = (min) => filterLinksByMinRelevance(links, min).map((l) => l.id);
+    expect(ids(0)).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect(ids(0.5)).toEqual(['b', 'c', 'e']);
+    expect(ids(0.95)).toEqual(['c']);
+  });
+
+  test('shapeGraph carries relevance and similarity', () => {
+    const g = shapeGraph({
+      nodes: [{ id: 'a' }, { id: 'b' }],
+      links: [{ source: 'a', target: 'b', kind: 'edge', relevance: 0.4, similarity: null }],
+    });
+    expect(g.links[0].relevance).toBe(0.4);
+    expect(g.links[0].similarity).toBeUndefined();
+  });
+});
+
+describe('mergeGraph', () => {
+  const node = (id, extra = {}) => ({ id, namespace: 'domain', type: 'fact', label: id, summary: '', weight: 0.5, evidence: 1, active: true, ...extra });
+  const g = (nodes, links = []) => ({ nodes, links: links.map(([source, target], i) => ({ id: `l${i}`, source, target, kind: 'edge' })) });
+  const base = () => {
+    const first = mergeGraph(null, g([node('a', { x: 1, y: 1, z: 1 }), node('b', { x: 2, y: 2, z: 2 })], [['a', 'b']]), 0);
+    first.nodes[0].x = 50; // the layout moved them
+    first.nodes[0].y = 60;
+    first.nodes[0].z = 70;
+    first.nodes[1].x = 52;
+    first.nodes[1].y = 62;
+    first.nodes[1].z = 72;
+    return first;
+  };
+
+  test('the first load marks nothing; existing nodes keep identity and live position', () => {
+    const first = base();
+    expect(first.nodes.some((n) => n.bornAt)).toBe(false);
+    const [a, b] = first.nodes;
+    const next = mergeGraph(first, g([node('a'), node('b'), node('c')], [['a', 'b'], ['a', 'c']]), 1000);
+    expect(next.nodes[0]).toBe(a);
+    expect(next.nodes[1]).toBe(b);
+    expect([a.x, a.y, a.z]).toEqual([50, 60, 70]);
+  });
+
+  test('a new node is marked born and placed near the average of its placed neighbours', () => {
+    const first = base();
+    const next = mergeGraph(first, g([node('a'), node('b'), node('c', { x: -900, y: -900, z: -900 })], [['a', 'b'], ['a', 'c'], ['b', 'c']]), 1000);
+    const c = next.nodes.find((n) => n.id === 'c');
+    expect(c.bornAt).toBe(1000);
+    expect(next.delta).toEqual({ added: 1, removed: 0 });
+    expect(Math.abs(c.x - 51)).toBeLessThanOrEqual(8);
+    expect(Math.abs(c.y - 61)).toBeLessThanOrEqual(8);
+    expect(Math.abs(c.z - 71)).toBeLessThanOrEqual(8);
+    expect(c.sx).toBe(-900); // the semantic anchor stays the server's
+  });
+
+  test('a new node without placed neighbours keeps the server position', () => {
+    const next = mergeGraph(base(), g([node('a'), node('b'), node('d', { x: 5, y: 6, z: 7 })], [['a', 'b']]), 1000);
+    const d = next.nodes.find((n) => n.id === 'd');
+    expect([d.x, d.y, d.z]).toEqual([5, 6, 7]);
+    expect(d.bornAt).toBe(1000);
+  });
+
+  test('a removed node lingers with goneAt, then is dropped', () => {
+    const first = base();
+    const mid = mergeGraph(first, g([node('a')]), 1000);
+    expect(mid.nodes.map((n) => n.id)).toEqual(['a', 'b']);
+    expect(mid.nodes[1].goneAt).toBe(1000);
+    expect(mid.delta).toEqual({ added: 0, removed: 1 });
+    const still = mergeGraph(mid, g([node('a')]), 1000 + GONE_MS - 1);
+    expect(still.nodes.map((n) => n.id)).toEqual(['a', 'b']);
+    const done = mergeGraph(still, g([node('a')]), 1000 + GONE_MS);
+    expect(done.nodes.map((n) => n.id)).toEqual(['a']);
+  });
+
+  test('does not mutate the previous graph object, its arrays or its links', () => {
+    const first = base();
+    const nodesBefore = [...first.nodes];
+    const linksBefore = [...first.links];
+    const link0 = { ...first.links[0] };
+    mergeGraph(first, g([node('a'), node('c')], [['a', 'c']]), 1000);
+    expect(first.nodes).toEqual(nodesBefore);
+    first.nodes.forEach((n, i) => expect(n).toBe(nodesBefore[i]));
+    expect(first.links).toEqual(linksBefore);
+    expect(first.links[0]).toEqual(link0);
+  });
+
+  test('returns prev when nothing changed, and without live nothing is marked', () => {
+    const first = base();
+    expect(mergeGraph(first, g([node('a'), node('b')], [['a', 'b']]), 5)).toBe(first);
+    const filtered = mergeGraph(first, g([node('a')]), 5, { live: false });
+    expect(filtered.nodes.map((n) => n.id)).toEqual(['a']);
+    expect(filtered.nodes[0].goneAt).toBeUndefined();
+    const shown = mergeGraph(filtered, g([node('a'), node('z')]), 6, { live: false });
+    expect(shown.nodes[1].bornAt).toBeUndefined();
+  });
+
+  test('a node that comes back while fading is revived', () => {
+    const mid = mergeGraph(base(), g([node('a')]), 1000);
+    const back = mergeGraph(mid, g([node('a'), node('b')], [['a', 'b']]), 1100);
+    expect(back.nodes[1].goneAt).toBeUndefined();
+  });
+
+  test('lifeScale pulses new nodes, shrinks removed ones, and is steady at rest', () => {
+    expect(lifeScale({}, 0).active).toBe(false);
+    expect(lifeScale({ bornAt: 0 }, 100).active).toBe(true);
+    expect(lifeScale({ bornAt: 0 }, BORN_MS).active).toBe(false);
+    expect(lifeScale({ goneAt: 0 }, GONE_MS / 2).core).toBeCloseTo(0.5);
+    expect(lifeScale({ bornAt: 0 }, 1000, true).core).toBe(1); // reduced motion: no pulse or grow
+    expect(lifeScale({ goneAt: 0 }, 100, true).core).toBe(1);
+  });
+
+  test('deltaMessage', () => {
+    expect(deltaMessage({ added: 3, removed: 1 })).toBe('+3 new, -1 removed');
+    expect(deltaMessage({ added: 0, removed: 2 })).toBe('-2 removed');
+    expect(deltaMessage({ added: 0, removed: 0 })).toBe('');
+    expect(deltaMessage(undefined)).toBe('');
+  });
+});
+
+describe('episodes preference', () => {
+  const store = (initial) => {
+    const data = { ...initial };
+    return { getItem: (k) => (k in data ? data[k] : null), setItem: (k, v) => { data[k] = String(v); }, data };
+  };
+
+  test('off by default, remembered when written', () => {
+    const s = store({});
+    expect(readShowEpisodes(s)).toBe(false);
+    writeShowEpisodes(true, s);
+    expect(s.data[EPISODES_KEY]).toBe('true');
+    expect(readShowEpisodes(s)).toBe(true);
+    writeShowEpisodes(false, s);
+    expect(readShowEpisodes(s)).toBe(false);
+  });
+
+  test('a throwing storage never throws and reads as off', () => {
+    const bad = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+    expect(readShowEpisodes(bad)).toBe(false);
+    expect(() => writeShowEpisodes(true, bad)).not.toThrow();
+    expect(readShowEpisodes(null)).toBe(false);
+  });
+
+  test('graph params carry the flag', () => {
+    expect(brainGraphParams(true).include_episodes).toBe(true);
+    expect(brainGraphParams(undefined).include_episodes).toBe(false);
+  });
+
+  test('episodes get their own colour', () => {
+    const palette = { persona: '#c084fc', episode: '#fb923c', muted: '#999999' };
+    expect(typeColor('persona', 'episode', palette)).toBe('#fb923c');
+    expect(typeColor('persona', 'trait', palette)).not.toBe('#fb923c');
+  });
+});
+
+describe('selectionAfterMerge', () => {
+  test('keeps a selection that is still on the map', () => {
+    expect(selectionAfterMerge('a', [{ id: 'a' }, { id: 'b' }])).toBe('a');
+  });
+  test('clears it when the node is gone or fading out', () => {
+    expect(selectionAfterMerge('a', [{ id: 'b' }])).toBeNull();
+    expect(selectionAfterMerge('a', [{ id: 'a', goneAt: 5 }])).toBeNull();
+    expect(selectionAfterMerge(null, [{ id: 'a' }])).toBeNull();
   });
 });
