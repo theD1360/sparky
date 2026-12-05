@@ -136,9 +136,11 @@ export function prepareTextForSpeech(text, options = {}) {
   return result;
 }
 
-export default {
+const textUtils = {
   stripMarkdown,
   truncateForSpeech,
   prepareTextForSpeech,
 };
+
+export default textUtils;
 

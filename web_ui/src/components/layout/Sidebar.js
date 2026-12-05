@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Box,
@@ -60,6 +60,7 @@ function ChatRow({
   muted,
   renaming,
   renameValue,
+  renameFocusToken,
   onRenameChange,
   onRenameSave,
   onRenameCancel,
@@ -68,6 +69,15 @@ function ChatRow({
   onOpenMenu,
 }) {
   const title = getChatTitle ? getChatTitle(chat) : chat.chat_name;
+  const nameInputRef = useRef(null);
+  // The actions menu returns focus to its trigger while it closes; the parent bumps renameFocusToken
+  // after that, and the field then takes focus with its text selected.
+  useEffect(() => {
+    if (renaming && renameFocusToken && nameInputRef.current) {
+      nameInputRef.current.focus();
+      nameInputRef.current.select();
+    }
+  }, [renaming, renameFocusToken]);
   if (renaming) {
     return (
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, minHeight: 44 }}>
@@ -76,11 +86,14 @@ function ChatRow({
           onChange={(e) => onRenameChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') onRenameSave();
-            else if (e.key === 'Escape') onRenameCancel();
+            else if (e.key === 'Escape') {
+              e.stopPropagation(); // do not also close the mobile drawer
+              onRenameCancel();
+            }
           }}
           size="small"
           fullWidth
-          autoFocus
+          inputRef={nameInputRef}
           inputProps={{ 'aria-label': 'Chat name' }}
         />
         <IconButton size="small" aria-label="Save name" onClick={onRenameSave}>
@@ -165,6 +178,7 @@ function Sidebar({
   busy,
   renamingChatId,
   renameValue,
+  renameFocusToken,
   onRenameChange,
   onRenameSave,
   onRenameCancel,
@@ -202,6 +216,7 @@ function Sidebar({
       getChatTitle={getChatTitle}
       renaming={renamingChatId === chat.chat_id}
       renameValue={renameValue}
+      renameFocusToken={renameFocusToken}
       onRenameChange={onRenameChange}
       onRenameSave={() => onRenameSave(chat.chat_id)}
       onRenameCancel={onRenameCancel}

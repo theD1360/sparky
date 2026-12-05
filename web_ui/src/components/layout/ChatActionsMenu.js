@@ -8,7 +8,7 @@ import {
 } from '@mui/icons-material';
 
 /** Rename / archive / delete menu for a chat (unarchive / delete for archived chats). */
-function ChatActionsMenu({ anchorEl, archived, onClose, onRename, onArchive, onUnarchive, onDelete }) {
+function ChatActionsMenu({ anchorEl, archived, onClose, onExited, onRename, onArchive, onUnarchive, onDelete }) {
   const items = archived
     ? [
         <MenuItem key="unarchive" onClick={onUnarchive}>
@@ -28,7 +28,7 @@ function ChatActionsMenu({ anchorEl, archived, onClose, onRename, onArchive, onU
       ];
 
   return (
-    <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={onClose}>
+    <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={onClose} slotProps={{ transition: { onExited } }}>
       {items}
       <Divider key="divider" />
       <MenuItem key="delete" onClick={onDelete} sx={{ color: 'error.main' }}>

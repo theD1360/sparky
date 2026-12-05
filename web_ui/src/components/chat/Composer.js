@@ -4,6 +4,7 @@ import { alpha } from '@mui/material/styles';
 import {
   Add as AddIcon,
   ArrowUpward as ArrowUpIcon,
+  Check as CheckIcon,
   Close as CloseIcon,
   ErrorOutline as ErrorIcon,
   InsertDriveFileOutlined as FileIcon,
@@ -235,14 +236,15 @@ function Composer({
                   gap: 1,
                   borderRadius: '999px',
                   border: '1px solid',
-                  borderColor: 'border.strong',
+                  // On: filled, primary text, muted border and a check (no accent colour). Off: outline only.
+                  borderColor: researchMode ? 'text.muted' : 'border.strong',
                   fontSize: 14,
                   color: researchMode ? 'text.primary' : 'text.secondary',
                   bgcolor: researchMode ? 'surface.selected' : 'transparent',
-                  '&:hover': { bgcolor: 'surface.hover' },
+                  '&:hover': { bgcolor: researchMode ? 'surface.selected' : 'surface.hover' },
                 }}
               >
-                <SearchIcon sx={{ fontSize: 16 }} />
+                {researchMode ? <CheckIcon sx={{ fontSize: 16 }} /> : <SearchIcon sx={{ fontSize: 16 }} />}
                 Research
               </ButtonBase>
             </Box>

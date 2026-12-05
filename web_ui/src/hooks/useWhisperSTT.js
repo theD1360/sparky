@@ -7,7 +7,6 @@ import { useState, useEffect, useCallback, useRef } from 'react';
  * @param {Object} options - Configuration options
  * @param {string} options.model - Whisper model to use (default: 'Xenova/whisper-tiny')
  * @param {string} options.language - Language code (default: 'en')
- * @param {boolean} options.continuous - Enable continuous recognition (default: true)
  * @param {Function} options.onFinalTranscript - Callback when final transcript is ready
  * @param {Function} options.onInterimTranscript - Callback for interim transcripts
  * @param {Function} options.onError - Error callback
@@ -19,7 +18,7 @@ export function useWhisperSTT(options = {}) {
   const {
     model = 'Xenova/whisper-tiny',
     language = 'en',
-    continuous = true,
+    lazy = false, // true: the model is only fetched and initialised after loadModel() is called
     onFinalTranscript,
     onInterimTranscript,
     onError,
@@ -34,6 +33,12 @@ export function useWhisperSTT(options = {}) {
   const [isModelLoading, setIsModelLoading] = useState(false);
   const [error, setError] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [loadRequested, setLoadRequested] = useState(!lazy);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const isModelLoadedRef = useRef(false);
+  const micRequestRef = useRef(null); // { token, promise }: microphone request in flight or prepared, not yet listening
+  const micTokenRef = useRef(0); // bumped to invalidate a request that is still waiting on the permission prompt
+  const startingRef = useRef(false);
 
   const workerRef = useRef(null);
   const audioContextRef = useRef(null);
@@ -55,6 +60,10 @@ export function useWhisperSTT(options = {}) {
   const minAudioDetectedRef = useRef(false); // Track if we've detected meaningful audio
   const lastBufferSendTimeRef = useRef(0);
   const BUFFER_SEND_INTERVAL_MS = 500; // Send audio chunks to worker every 500ms
+
+  useEffect(() => {
+    isModelLoadedRef.current = isModelLoaded;
+  }, [isModelLoaded]);
 
   // Check browser support and configure transformers
   useEffect(() => {
@@ -82,8 +91,6 @@ export function useWhisperSTT(options = {}) {
       // Model loading happens in worker, so this is just a performance warning
       if (typeof SharedArrayBuffer === 'undefined') {
         console.warn('SharedArrayBuffer not available - model loading may be slower. Make sure COOP/COEP headers are set.');
-      } else {
-        console.log('✓ SharedArrayBuffer available - multi-threaded WASM enabled');
       }
 
       setIsSupported(true);
@@ -94,7 +101,7 @@ export function useWhisperSTT(options = {}) {
 
   // Initialize Web Worker and load model
   useEffect(() => {
-    if (!isSupported) {
+    if (!isSupported || !loadRequested) {
       return;
     }
 
@@ -113,142 +120,83 @@ export function useWhisperSTT(options = {}) {
         worker.onmessage = (event) => {
           const { type, ...data } = event.data;
 
-          switch (type) {
-            case 'worker-ready':
-            case 'transformers-ready':
-              console.log('Speech worker ready');
-              // Initialize STT model in worker
-              worker.postMessage({
-                type: 'stt-init',
-                data: { model },
-              });
-              break;
-
-            case 'stt-status':
-              console.log('STT status:', data.message);
-              break;
-
-            case 'stt-progress':
-              console.log('STT model loading progress:', data.progress);
-              if (onModelLoading) {
-                onModelLoading({ status: 'progress', progress: data.progress });
-              }
-              break;
-
-            case 'stt-model-loaded':
-              console.log('Whisper model loaded in worker:', data.model);
+          if (type === 'worker-ready' || type === 'transformers-ready') {
+            // Initialize STT model in worker
+            worker.postMessage({
+              type: 'stt-init',
+              data: { model },
+            });
+          } else if (type === 'stt-progress') {
+            if (onModelLoading) {
+              onModelLoading({ status: 'progress', progress: data.progress });
+            }
+          } else if (type === 'stt-model-loaded') {
+            setIsModelLoaded(true);
+            setIsModelLoading(false);
+            if (onModelLoading) {
+              onModelLoading({ status: 'loaded', model: data.model });
+            }
+          } else if (type === 'stt-init-result') {
+            if (data.success) {
               setIsModelLoaded(true);
               setIsModelLoading(false);
-              if (onModelLoading) {
-                onModelLoading({ status: 'loaded', model: data.model });
-              }
-              break;
-
-            case 'stt-init-result':
-              if (data.success) {
-                console.log('STT model initialized in worker');
-                setIsModelLoaded(true);
-                setIsModelLoading(false);
-              } else {
-                console.error('Failed to initialize STT model in worker:', data.error);
-                setError(`Failed to load model: ${data.error}`);
-                setIsModelLoading(false);
-                setIsModelLoaded(false);
-              }
-              break;
-
-            case 'stt-processing':
-              console.log(`Worker processing ${data.duration}s of audio...`);
-              setIsProcessing(true);
-              if (onInterimTranscript) {
-                onInterimTranscript('...');
-              }
-              break;
-
-            case 'stt-result':
-              console.log(`✅ Transcription complete: "${data.text.substring(0, 50)}..." (${data.processTime}ms)`);
-              
-              processingRef.current = false;
-              setIsProcessing(false);
-              isProcessingBufferRef.current = false;
-              lastProcessTimeRef.current = Date.now();
-              
-              if (data.text) {
-                const transcribedText = data.text.trim();
-                if (transcribedText) {
-                  // Update transcript
-                  setTranscript(prev => {
-                    const newTranscript = prev ? `${prev} ${transcribedText}` : transcribedText;
-                    
-                    if (onFinalTranscript) {
-                      onFinalTranscript(transcribedText);
-                    }
-                    
-                    return newTranscript;
-                  });
-
-                  if (onInterimTranscript) {
-                    onInterimTranscript(transcribedText);
+            } else {
+              console.error('Failed to initialize STT model in worker:', data.error);
+              setError(`Failed to load model: ${data.error}`);
+              setIsModelLoading(false);
+              setIsModelLoaded(false);
+            }
+          } else if (type === 'stt-processing') {
+            setIsProcessing(true);
+            if (onInterimTranscript) {
+              onInterimTranscript('...');
+            }
+          } else if (type === 'stt-result') {
+            
+            processingRef.current = false;
+            setIsProcessing(false);
+            isProcessingBufferRef.current = false;
+            lastProcessTimeRef.current = Date.now();
+            
+            if (data.text) {
+              const transcribedText = data.text.trim();
+              if (transcribedText) {
+                // Update transcript
+                setTranscript(prev => {
+                  const newTranscript = prev ? `${prev} ${transcribedText}` : transcribedText;
+                  
+                  if (onFinalTranscript) {
+                    onFinalTranscript(transcribedText);
                   }
+                  
+                  return newTranscript;
+                });
+
+                if (onInterimTranscript) {
+                  onInterimTranscript(transcribedText);
                 }
               }
-              break;
+            }
+          } else if (type === 'stt-error') {
+            console.error('STT worker error:', data.error);
+            processingRef.current = false;
+            isProcessingBufferRef.current = false; // Reset buffer processing flag
+            setIsProcessing(false);
+            
+            // A failed model load is reported the same way: stop showing the model as loading.
+            if (!isModelLoadedRef.current) setIsModelLoading(false);
 
-            case 'stt-error':
-              console.error('STT worker error:', data.error);
-              processingRef.current = false;
-              isProcessingBufferRef.current = false; // Reset buffer processing flag
-              setIsProcessing(false);
-              
-              if (data.isMemoryError) {
-                setError('Memory error - please try shorter recordings or restart the browser');
-              } else {
-                setError(`Transcription failed: ${data.error}`);
-              }
-              
-              if (onError) {
-                onError('transcription-failed', data.isMemoryError 
-                  ? 'Memory error - try shorter recordings' 
-                  : `Transcription failed: ${data.error}`);
-              }
-              break;
-
-            // Legacy support
-            case 'status':
-            case 'progress':
-            case 'model-loaded':
-            case 'init-result':
-            case 'processing':
-            case 'result':
-            case 'error':
-              // Handle legacy message types for backward compatibility
-              if (type === 'result' || type === 'stt-result') {
-                console.log(`✅ Transcription complete: "${data.text?.substring(0, 50)}..." (${data.processTime}ms)`);
-                if (data.text) {
-                  const transcribedText = data.text.trim();
-                  if (transcribedText) {
-                    setTranscript(prev => {
-                      if (prev && prev.includes(transcribedText)) {
-                        return prev;
-                      }
-                      const newTranscript = prev ? `${prev} ${transcribedText}` : transcribedText;
-                      if (onFinalTranscript) {
-                        onFinalTranscript(transcribedText);
-                      }
-                      return newTranscript;
-                    });
-                    if (onInterimTranscript) {
-                      onInterimTranscript(transcribedText);
-                    }
-                  }
-                }
-                processingRef.current = false;
-                lastProcessTimeRef.current = Date.now();
-              }
-              break;
-
-            default:
-              console.log('Unknown worker message:', type, data);
+            if (data.isMemoryError) {
+              setError('Memory error - please try shorter recordings or restart the browser');
+            } else {
+              setError(`Transcription failed: ${data.error}`);
+            }
+            
+            if (onError) {
+              onError('transcription-failed', data.isMemoryError 
+                ? 'Memory error - try shorter recordings' 
+                : `Transcription failed: ${data.error}`);
+            }
           }
         };
 
@@ -259,6 +207,7 @@ export function useWhisperSTT(options = {}) {
           setIsModelLoaded(false);
         };
 
+        setIsModelLoaded(false); // a new worker has not loaded anything yet
         setIsModelLoading(true);
         setError(null);
         if (onModelLoading) {
@@ -274,15 +223,6 @@ export function useWhisperSTT(options = {}) {
           onError('worker-init-failed', `Failed to initialize worker: ${err.message}`);
         }
       }
-    } else {
-      // Worker exists, just initialize STT model if needed
-      if (!isModelLoaded) {
-        workerRef.current.postMessage({
-          type: 'stt-init',
-          data: { model },
-        });
-        setIsModelLoading(true);
-      }
     }
 
     // Cleanup worker on unmount or model change
@@ -296,9 +236,94 @@ export function useWhisperSTT(options = {}) {
         workerRef.current = null;
       }
     };
-  }, [isSupported, model, onModelLoading, onError, onInterimTranscript, onFinalTranscript, isModelLoaded]);
+  // isModelLoaded is deliberately not a dependency: it flips when loading finishes, and re-running this
+  // effect then would terminate the loaded worker and load the model a second time.
+  }, [isSupported, loadRequested, loadAttempt, model, onModelLoading, onError, onInterimTranscript, onFinalTranscript]);
+
+  /** Start fetching/initialising the model (only needed with `lazy`). Safe to call again after a failed load. */
+  const loadModel = useCallback(() => {
+    setLoadRequested(true);
+    setLoadAttempt((n) => n + 1);
+  }, []);
 
   // Note: processAudioChunk is no longer used - we buffer audio in worker and process on demand
+
+  /**
+   * Get the microphone stream and a running AudioContext. Both are created the moment this is called
+   * (call it from a click handler: that is what lets the browser show the permission prompt and start
+   * the context), so it can run in parallel with loading the model. A request that is in flight or
+   * already satisfied is shared. Resolves null when access was refused or the request was released
+   * meanwhile; a refusal is reported through `error` / `onError`.
+   */
+  const acquireAudio = useCallback(() => {
+    if (micRequestRef.current) return micRequestRef.current.promise;
+    const token = ++micTokenRef.current;
+    const promise = (async () => {
+      let stream = null;
+      let audioContext = null;
+      const discard = () => {
+        if (stream) stream.getTracks().forEach((track) => track.stop());
+        if (audioContext) audioContext.close().catch(() => {});
+      };
+      try {
+        // Create/resume the context before the first await so it is part of the user gesture.
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        audioContext = new AudioContextClass({ sampleRate: 16000 }); // Whisper requires 16kHz
+        const resumed = audioContext.state === 'suspended' ? audioContext.resume() : null;
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1, // Mono
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        if (resumed) await resumed.catch(() => {});
+        if (token !== micTokenRef.current) {
+          discard(); // released while the prompt was open
+          return null;
+        }
+        streamRef.current = stream;
+        audioContextRef.current = audioContext;
+        return { stream, audioContext };
+      } catch (err) {
+        discard();
+        if (micRequestRef.current && micRequestRef.current.token === token) micRequestRef.current = null;
+        if (token === micTokenRef.current) {
+          console.error('Microphone access failed:', err);
+          setError(`Failed to start: ${err.message}`);
+          if (onError) onError('start-failed', `Failed to start: ${err.message}`);
+        }
+        return null;
+      }
+    })();
+    micRequestRef.current = { token, promise };
+    return promise;
+  }, [onError]);
+
+  /** Ask for the microphone now (from a click) without starting to listen. Resolves true when granted. */
+  const prepareMicrophone = useCallback(async () => {
+    if (isListeningRef.current) return true;
+    if (typeof window === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return false;
+    }
+    return Boolean(await acquireAudio());
+  }, [acquireAudio]);
+
+  /** Give back a microphone obtained by prepareMicrophone that is not being used for listening. */
+  const releaseMicrophone = useCallback(() => {
+    if (isListeningRef.current) return;
+    micTokenRef.current += 1; // a request still waiting on the prompt discards its stream when it resolves
+    micRequestRef.current = null;
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+  }, []);
 
   // Start listening using Web Audio API for real-time processing
   const startListening = useCallback(async () => {
@@ -311,33 +336,22 @@ export function useWhisperSTT(options = {}) {
       return;
     }
 
-    if (isListeningRef.current) {
+    if (isListeningRef.current || startingRef.current) {
       console.warn('Already listening');
       return;
     }
+    startingRef.current = true;
 
     try {
-      // Request microphone access with optimal settings
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        audio: {
-          channelCount: 1, // Mono
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          // Note: sampleRate constraint may not be supported by all browsers
-        } 
-      });
-
-      streamRef.current = stream;
+      // Microphone + AudioContext: the ones prepared by a click if there are any, else new ones.
+      const audio = await acquireAudio();
+      if (!audio || audio.stream !== streamRef.current) {
+        return; // refused (already reported) or released while waiting
+      }
+      const { stream, audioContext } = audio;
+      micRequestRef.current = null; // the listening session owns them from here
       audioBufferRef.current = [];
       accumulatedSamplesRef.current = new Float32Array(0);
-
-      // Create AudioContext with 16kHz sample rate (Whisper requirement)
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      const audioContext = new AudioContextClass({
-        sampleRate: 16000, // Whisper requires 16kHz
-      });
-      audioContextRef.current = audioContext;
 
       // Create source from microphone stream
       const source = audioContext.createMediaStreamSource(stream);
@@ -417,7 +431,6 @@ export function useWhisperSTT(options = {}) {
           // Only start tracking if we have audio in buffer AND we've detected real audio first
           if (silenceStartTimeRef.current === null && currentSamples.length > 0 && minAudioDetectedRef.current) {
             silenceStartTimeRef.current = now;
-            console.log('Mic silent after speech detected, starting 2s timer...');
           } else if (silenceStartTimeRef.current !== null) {
             // Check if mic has been silent for 2 seconds
             const silenceDuration = now - silenceStartTimeRef.current;
@@ -425,7 +438,6 @@ export function useWhisperSTT(options = {}) {
               // Mic has been silent for 2 seconds - process the accumulated audio
               const audioDuration = currentSamples.length / 16000;
               if (audioDuration >= 1.0) {
-                console.log(`Mic silent for 2s, sending process event to worker for ${audioDuration.toFixed(2)}s of buffered audio...`);
                 
                 // Send final chunk to worker and then request processing
                 if (workerRef.current && isModelLoaded) {
@@ -462,7 +474,6 @@ export function useWhisperSTT(options = {}) {
                 }
               } else {
                 // Discard buffer if it's too short (likely just noise)
-                console.log(`Discarding short buffer (${audioDuration.toFixed(2)}s) - likely background noise`);
                 accumulatedSamplesRef.current = new Float32Array(0);
                 silenceStartTimeRef.current = null;
                 minAudioDetectedRef.current = false;
@@ -480,7 +491,6 @@ export function useWhisperSTT(options = {}) {
         } else {
           // Mic is receiving audio - reset silence timer
           if (silenceStartTimeRef.current !== null) {
-            console.log('Mic receiving audio again, canceling silence timer');
             silenceStartTimeRef.current = null;
           }
         }
@@ -568,7 +578,6 @@ export function useWhisperSTT(options = {}) {
       isProcessingBufferRef.current = false;
       minAudioDetectedRef.current = false;
 
-      console.log('Started listening with Web Audio API (16kHz, real-time)');
     } catch (err) {
       console.error('Failed to start listening:', err);
       setError(`Failed to start: ${err.message}`);
@@ -589,8 +598,10 @@ export function useWhisperSTT(options = {}) {
       if (onError) {
         onError('start-failed', `Failed to start: ${err.message}`);
       }
+    } finally {
+      startingRef.current = false;
     }
-  }, [isSupported, isModelLoaded, language, onError]);
+  }, [isSupported, isModelLoaded, language, onError, acquireAudio]);
 
   // Stop listening
   const stopListening = useCallback(() => {
@@ -655,11 +666,12 @@ export function useWhisperSTT(options = {}) {
 
     setIsListening(false);
     isListeningRef.current = false;
-    console.log('Stopped listening');
   }, []);
 
   // Abort listening (immediate stop)
   const abortListening = useCallback(() => {
+    micTokenRef.current += 1;
+    micRequestRef.current = null;
     shouldBeListeningRef.current = false;
     processingRef.current = false;
     audioBufferRef.current = [];
@@ -719,12 +731,10 @@ export function useWhisperSTT(options = {}) {
     silenceStartTimeRef.current = null;
     isProcessingBufferRef.current = false;
     minAudioDetectedRef.current = false;
-    console.log('Aborted listening');
   }, []);
 
   // Reset transcript
   const resetTranscript = useCallback(() => {
-    console.log('Resetting transcript');
     setTranscript('');
     setInterimTranscript('');
     audioBufferRef.current = [];
@@ -750,6 +760,9 @@ export function useWhisperSTT(options = {}) {
     isModelLoaded,
     isModelLoading,
     isProcessing, // True when processing/transcribing audio
+    loadModel,
+    prepareMicrophone,
+    releaseMicrophone,
     error,
     audioLevel, // Audio input level (0-1) for visual feedback
     

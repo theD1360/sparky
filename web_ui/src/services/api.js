@@ -193,7 +193,6 @@ export const uploadFile = async (file, chatId, userId) => {
     formData.append('file', file);
     
     const uploadUrl = apiUrl(`/upload_file?chat_id=${chatId}&user_id=${userId}`);
-    console.log('Upload URL:', uploadUrl);
     
     const response = await fetch(uploadUrl, {
       method: 'POST',

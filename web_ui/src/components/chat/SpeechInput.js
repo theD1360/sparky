@@ -7,7 +7,6 @@ import {
   Collapse,
   Alert,
   Snackbar,
-  CircularProgress,
 } from '@mui/material';
 import {
   Mic as MicIcon,
@@ -52,7 +51,7 @@ function SpeechInput({
   const speechOptions = useMemo(() => ({
     model: sttModel,
     language: whisperLanguage,
-    continuous: false, // Use manual mode - we control restarts ourselves
+    lazy: true, // fetch the speech model on the first click, not on every page load
     onFinalTranscript: (finalText) => {
       // Don't trigger onTranscript here - we handle it in auto-submit
       // This prevents duplicate submissions
@@ -87,6 +86,9 @@ function SpeechInput({
     startListening,
     stopListening,
     resetTranscript,
+    loadModel,
+    prepareMicrophone,
+    releaseMicrophone,
   } = useWhisperSTT(speechOptions);
 
   // Show error notification (but ignore aborted errors)
@@ -104,7 +106,34 @@ function SpeechInput({
   // Flag to indicate we want continuous conversation
   const wantsContinuousConversationRef = React.useRef(false);
 
+  // The model is fetched on the first click; the click that asked for it starts listening once it is ready.
+  // `startWhenReadyRef` is that pending intent; `pendingStart` mirrors it for the UI ("Preparing voice input…").
+  const startWhenReadyRef = React.useRef(false);
+  const [pendingStart, setPendingStart] = useState(false);
+
+  const cancelPendingStart = React.useCallback(() => {
+    startWhenReadyRef.current = false;
+    setPendingStart(false);
+  }, []);
+
   const handleToggle = () => {
+    if (pendingStart) {
+      // A second click while preparing cancels the start. The model may keep loading for next time.
+      cancelPendingStart();
+      releaseMicrophone();
+      return;
+    }
+    if (!isModelLoaded) {
+      startWhenReadyRef.current = true;
+      setPendingStart(true);
+      if (!isModelLoading) loadModel();
+      // Ask for the microphone as part of this click (a user gesture), in parallel with the model download.
+      // A refusal is reported by the hook (error state); it must not leave "Preparing…" up.
+      prepareMicrophone().then((granted) => {
+        if (!granted) cancelPendingStart();
+      });
+      return;
+    }
     if (isListening) {
       stopListening();
       resetTranscript();
@@ -119,6 +148,25 @@ function SpeechInput({
       startListening();
     }
   };
+
+  // Start once the model is ready, exactly as the normal start path would: not while Sparky is speaking
+  // and not while disabled. In those cases the intent is kept and this effect starts it as soon as it can.
+  React.useEffect(() => {
+    if (!isModelLoaded || !startWhenReadyRef.current) return;
+    if (pauseWhileAssistantSpeaks || disabled) return;
+    cancelPendingStart();
+    wantsContinuousConversationRef.current = true;
+    startListening();
+  }, [isModelLoaded, pauseWhileAssistantSpeaks, disabled, startListening, cancelPendingStart]);
+
+  // A failed load or a refused microphone cancels the pending start (the error is shown by the snackbar);
+  // the next click retries.
+  React.useEffect(() => {
+    if (error) {
+      cancelPendingStart();
+      releaseMicrophone();
+    }
+  }, [error, cancelPendingStart, releaseMicrophone]);
 
   // Track if we were listening when assistant started speaking
   const wasListeningRef = React.useRef(false);
@@ -236,6 +284,9 @@ function SpeechInput({
     setShowError(false);
   };
 
+  // "Preparing" lasts from the click until the model is ready (or the start is cancelled or fails).
+  const isPreparing = pendingStart && !isModelLoaded;
+
   // Don't render if not supported
   if (!isSupported) {
     return (
@@ -249,26 +300,13 @@ function SpeechInput({
     );
   }
 
-  // Show loading while model loads
-  if (isModelLoading) {
-    return (
-      <Tooltip title="Loading Whisper model...">
-        <span>
-          <IconButton disabled sx={sx} aria-label="Loading voice input">
-            <CircularProgress size={20} />
-          </IconButton>
-        </span>
-      </Tooltip>
-    );
-  }
-
   return (
     <Box sx={{ position: 'relative', ...sx }}>
       {/* Microphone Button */}
       <Tooltip
         title={
-          !isModelLoaded
-            ? 'Whisper model not loaded'
+          isPreparing
+            ? 'Preparing voice input… (click to cancel)'
             : pauseWhileAssistantSpeaks
               ? 'Waiting for Sparky to finish...'
               : isListening
@@ -278,15 +316,18 @@ function SpeechInput({
       >
         <span>
           <IconButton
-            aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
+            aria-label={isPreparing ? 'Cancel voice input preparation' : isListening ? 'Stop voice input' : 'Start voice input'}
+            aria-busy={isPreparing || undefined}
             onClick={handleToggle}
-            disabled={disabled || pauseWhileAssistantSpeaks || !isModelLoaded}
+            disabled={disabled || pauseWhileAssistantSpeaks}
             sx={{
               color: pauseWhileAssistantSpeaks
                 ? 'warning.main'  // Orange when assistant is speaking
                 : isListening 
                   ? 'error.main'   // Red when actively listening
-                  : 'inherit',     // Gray when not listening
+                  : isPreparing
+                    ? 'text.muted' // Muted while the start is being prepared (after a click)
+                    : 'inherit',   // Gray when not listening
               animation: isListening && !pauseWhileAssistantSpeaks 
                 ? 'pulse 1.5s ease-in-out infinite' 
                 : 'none',

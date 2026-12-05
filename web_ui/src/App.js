@@ -16,13 +16,18 @@ import { useAuth } from './components/auth/AuthProvider';
 import { stripMarkdown } from './utils/textUtils';
 import { fetchModels, updateChatModel, deleteChat } from './services/api';
 import { DEFAULT_CHAT_NAME, provisionalTitle } from './components/chat/chatTitle';
+import { createChatReadiness } from './utils/chatReadiness';
+import { readDraft, writeDraft, clearDraft, isStale, DRAFT_HEARTBEAT_MS } from './utils/draftStorage';
+import { readPreferredModel, writePreferredModel } from './utils/preferredModel';
 
 const SIDEBAR_WIDTH = 268;
 const MAX_TOKENS = 1000000; // 1M token context window
 const START_TIMEOUT_MS = 30000; // give up on a start_chat that is never acknowledged
+// start_chat is idempotent on the server (an existing bot is reused and chat_ready is sent again), so an
+// unacknowledged one is re-sent a few times before the timeout in case the first reply went astray.
+const START_RESEND_DELAYS_MS = [4000, 6000, 8000];
 const START_TIMEOUT_MESSAGE = "Couldn't start the chat. Check your connection and try again.";
 const START_ERROR_FALLBACK = "Couldn't start the chat. Please try again.";
-const DRAFT_STORAGE_KEY = 'sparky_draft_chat_id';
 const EMPTY_USAGE = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
 
 /** Client-side chat id (UUID v4 shape), generated when the first message is sent. */
@@ -100,6 +105,9 @@ function App({ onAppearanceChange }) {
   const [modelUpdating, setModelUpdating] = useState(false);
   const [renamingChatId, setRenamingChatId] = useState(null);
   const [renameValue, setRenameValue] = useState('');
+  const [renameFocusToken, setRenameFocusToken] = useState(0); // bumped once the actions menu has closed after "Rename"
+  const renameFocusPendingRef = useRef(false);
+  const [suggestionFocusToken, setSuggestionFocusToken] = useState(0); // bumped when a suggestion was picked
   const [chatMenu, setChatMenu] = useState({ anchor: null, chatId: null });
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
@@ -136,13 +144,36 @@ function App({ onAppearanceChange }) {
   const abandonedStartsRef = useRef(new Set()); // chats whose start we gave up on; deleted if the server still creates them
   const draftChatIdRef = useRef(null); // chat created by attaching a file, no message sent yet
   const draftSweepDoneRef = useRef(false);
+  // A file-first draft left behind by a previous page load: the id in sessionStorage, but only when
+  // nobody has touched it for a while ("Duplicate tab" copies sessionStorage, and the original tab's live
+  // draft must not be taken for a leftover). null if none. Read once, before the URL effect can act on it:
+  // switch_chat for a draft id would make the server create a real, empty chat. Cleared when the sweep ends.
+  const leftoverDraftRef = useRef(undefined);
+  if (leftoverDraftRef.current === undefined) {
+    const stored = readDraft();
+    leftoverDraftRef.current = stored && isStale(stored) ? stored.chatId : null;
+    // A record that is still fresh belongs to a live page (or is its copy): this load never sweeps it, and
+    // must not keep the copy around to sweep it on a later reload either.
+    if (stored && !leftoverDraftRef.current) clearDraft(stored.chatId);
+  }
   const namePendingRef = useRef(null); // chat id waiting for its server-generated title
   const listRefreshTimersRef = useRef([]);
   const failStartRef = useRef(null);
   const userIdRef = useRef(null);
   const pendingModelRef = useRef(null); // { chatId, model, promise } applied right after chat_ready
   const draftModelRef = useRef(null);
-  const readyWaitersRef = useRef([]); // [{ chatId, resolve }] for uploads waiting on a new chat
+  // Sticky model: the last model the user picked, remembered in this browser and
+  // used for every new chat until they pick another one.
+  const [preferredModel, setPreferredModel] = useState(() => readPreferredModel());
+  const preferredModelRef = useRef(preferredModel);
+  const rememberModel = useCallback((model) => {
+    preferredModelRef.current = model || null;
+    setPreferredModel(model || null);
+    writePreferredModel(model);
+  }, []);
+  const readinessRef = useRef(null); // per-chat readiness of chats created on the client (uploads wait on it)
+  if (readinessRef.current === null) readinessRef.current = createChatReadiness();
+  const startResendTimerRef = useRef(null);
   const expectedUrlChatRef = useRef(null); // chat id we just navigated to ourselves
   const chatScrollRef = useRef(null);
   const inputRef = useRef(null);
@@ -167,39 +198,60 @@ function App({ onAppearanceChange }) {
    * Send the pending start_chat if the socket is open and tools are loaded.
    * Safe to call repeatedly; each pending chat is sent at most once per connection.
    */
+  const clearStartResend = useCallback(() => {
+    if (startResendTimerRef.current) {
+      clearTimeout(startResendTimerRef.current);
+      startResendTimerRef.current = null;
+    }
+  }, []);
+
   const trySendPendingStart = useCallback(() => {
     const pending = pendingStartRef.current;
     const sock = socket.current;
     if (!pending || pending.sent || !sock || sock.readyState !== WebSocket.OPEN || !toolsReadyRef.current) {
       return false;
     }
+    const sendStart = (target) =>
+      target.send(
+        JSON.stringify({
+          type: 'start_chat',
+          data: { chat_id: pending.chatId, chat_name: pending.chatName },
+        })
+      );
     pending.sent = true;
     pending.everSent = true;
-    sock.send(
-      JSON.stringify({
-        type: 'start_chat',
-        data: { chat_id: pending.chatId, chat_name: pending.chatName },
-      })
-    );
+    sendStart(sock);
+    // Re-send while nothing acknowledges it (see START_RESEND_DELAYS_MS).
+    clearStartResend();
+    let attempt = 0;
+    const scheduleResend = () => {
+      if (attempt >= START_RESEND_DELAYS_MS.length) return;
+      startResendTimerRef.current = setTimeout(() => {
+        startResendTimerRef.current = null;
+        if (pendingStartRef.current !== pending) return; // acknowledged, failed or cancelled meanwhile
+        const current = socket.current;
+        if (current && current.readyState === WebSocket.OPEN && toolsReadyRef.current) sendStart(current);
+        attempt += 1;
+        scheduleResend();
+      }, START_RESEND_DELAYS_MS[attempt]);
+    };
+    scheduleResend();
     return true;
-  }, []);
+  }, [clearStartResend]);
 
   const clearStartTimer = useCallback(() => {
     if (pendingStartTimerRef.current) {
       clearTimeout(pendingStartTimerRef.current);
       pendingStartTimerRef.current = null;
     }
-  }, []);
+    clearStartResend();
+  }, [clearStartResend]);
 
   const setDraft = useCallback((id) => {
     draftChatIdRef.current = id;
     setDraftChatId(id);
-    try {
-      if (id) sessionStorage.setItem(DRAFT_STORAGE_KEY, id);
-      else sessionStorage.removeItem(DRAFT_STORAGE_KEY);
-    } catch (e) {
-      // sessionStorage unavailable: the draft just cannot be cleaned up after a reload
-    }
+    if (id) writeDraft(id);
+    else clearDraft();
   }, []);
 
   /**
@@ -209,7 +261,7 @@ function App({ onAppearanceChange }) {
    * its late chat_ready arrives.
    */
   const cancelPendingStart = useCallback(
-    ({ maybeCreated = true } = {}) => {
+    ({ maybeCreated = true, reason = null } = {}) => {
       const pending = pendingStartRef.current;
       if (!pending) return null;
       clearStartTimer();
@@ -219,8 +271,8 @@ function App({ onAppearanceChange }) {
       pendingStartRef.current = null;
       const pm = pendingModelRef.current;
       const model = pm && pm.chatId === pending.chatId ? pm.model : null;
-      readyWaitersRef.current.filter((w) => w.chatId === pending.chatId).forEach((w) => w.resolve(false));
-      readyWaitersRef.current = readyWaitersRef.current.filter((w) => w.chatId !== pending.chatId);
+      // Uploads waiting on this chat are rejected now, with the failure reason if there is one.
+      readinessRef.current.reject(pending.chatId, reason || 'Cancelled', reason ? 'failed' : 'cancelled');
       setLocalChats((prev) => {
         if (!prev[pending.chatId]) return prev;
         const next = { ...prev };
@@ -268,6 +320,7 @@ function App({ onAppearanceChange }) {
   const resetChatState = useCallback(() => {
     discardDraft(draftChatIdRef.current);
     clearStartTimer();
+    if (currentChatIdRef.current) readinessRef.current.forget(currentChatIdRef.current);
     currentChatIdRef.current = null;
     expectedUrlChatRef.current = null;
     pendingStartRef.current = null;
@@ -297,7 +350,7 @@ function App({ onAppearanceChange }) {
    */
   const failPendingStart = useCallback(
     (message, { maybeCreated = true } = {}) => {
-      const info = cancelPendingStart({ maybeCreated });
+      const info = cancelPendingStart({ maybeCreated, reason: message });
       if (!info) return false;
       resetChatState();
       restoreComposer(info);
@@ -321,13 +374,19 @@ function App({ onAppearanceChange }) {
       currentChatIdRef.current = chatId;
       expectedUrlChatRef.current = chatId;
       pendingStartRef.current = { chatId, chatName: DEFAULT_CHAT_NAME, sent: false, everSent: false };
+      readinessRef.current.begin(chatId);
       clearStartTimer();
       pendingStartTimerRef.current = setTimeout(() => {
         if (failStartRef.current) failStartRef.current(START_TIMEOUT_MESSAGE, { maybeCreated: true });
       }, START_TIMEOUT_MS);
-      if (draftModelRef.current) {
-        pendingModelRef.current = { chatId, model: draftModelRef.current, promise: null };
-        setCurrentModel(draftModelRef.current);
+      // The model picked in the empty state, else the sticky one from earlier chats.
+      const sticky = preferredModelRef.current;
+      const stickyUsable =
+        sticky && sticky !== defaultModel && availableModels.some((m) => m.id === sticky);
+      const startModel = draftModelRef.current || (stickyUsable ? sticky : null);
+      if (startModel) {
+        pendingModelRef.current = { chatId, model: startModel, promise: null };
+        setCurrentModel(startModel);
       }
       draftModelRef.current = null;
       setDraftModel(null);
@@ -343,22 +402,8 @@ function App({ onAppearanceChange }) {
       trySendPendingStart();
       return chatId;
     },
-    [navigate, trySendPendingStart, clearStartTimer, setDraft, setChatReadyState]
+    [navigate, trySendPendingStart, clearStartTimer, setDraft, setChatReadyState, defaultModel, availableModels]
   );
-
-  const waitForChatReady = (chatId, timeoutMs) =>
-    new Promise((resolve) => {
-      const waiter = { chatId };
-      const timer = setTimeout(() => {
-        readyWaitersRef.current = readyWaitersRef.current.filter((w) => w !== waiter);
-        resolve(false);
-      }, timeoutMs);
-      waiter.resolve = (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      };
-      readyWaitersRef.current.push(waiter);
-    });
 
   const uploadFile = async (file) => {
     // Add file to list with uploading status
@@ -387,17 +432,18 @@ function App({ onAppearanceChange }) {
         }
         chatId = startChat({ draft: true });
       }
-      const pending = pendingStartRef.current;
-      if (pending && pending.chatId === chatId) {
-        const ready = await waitForChatReady(chatId, 20000);
-        if (!ready) {
-          fail('Could not start the chat. Check your connection and try again.');
-          return;
-        }
-        if (currentChatIdRef.current !== chatId) {
-          fail('Cancelled');
-          return;
-        }
+      // A chat created by this attach (or by an earlier one still starting) is waited for: the wait settles
+      // as soon as chat_ready was handled, whether that happened before or after this point, and is
+      // rejected when the start fails, is cancelled or times out. An existing chat does not wait.
+      try {
+        await readinessRef.current.wait(chatId);
+      } catch (startError) {
+        fail(startError && startError.code === 'cancelled' ? 'Cancelled' : (startError && startError.message) || 'Could not start the chat');
+        return;
+      }
+      if (currentChatIdRef.current !== chatId) {
+        fail('Cancelled');
+        return;
       }
 
       const formData = new FormData();
@@ -549,19 +595,22 @@ function App({ onAppearanceChange }) {
           setIsLoadingChat(false); // same commit as the messages, so aria-busy covers the swap
         });
       } else {
-        setChatMessages([]);
+        console.error('Loading chat history failed:', response.status);
+        setChatMessages([{ role: 'error', text: 'Failed to load chat history. Please try again.' }]);
       }
     } catch (error) {
-      if (error.name === 'AbortError') {
-        console.error('Loading chat history timed out after 10 seconds');
-        setChatMessages(prev => [...prev, { 
-          role: 'error', 
-          text: 'Failed to load chat history (timeout). Please try again.' 
-        }]);
-      } else {
-        console.error('Error loading chat history:', error);
-      }
-      setChatMessages([]);
+      if (currentChatIdRef.current !== chatId) return; // late failure for a chat the user already left
+      const timedOut = error.name === 'AbortError';
+      console.error(timedOut ? 'Loading chat history timed out after 10 seconds' : 'Error loading chat history:', error);
+      // Replace (not append to, and never clear) the transcript so the error stays visible.
+      setChatMessages([
+        {
+          role: 'error',
+          text: timedOut
+            ? 'Failed to load chat history (timeout). Please try again.'
+            : 'Failed to load chat history. Please try again.',
+        },
+      ]);
     } finally {
       // On success the transition above clears the flag together with the messages.
       if (currentChatIdRef.current === chatId && !loaded) setIsLoadingChat(false);
@@ -582,6 +631,9 @@ function App({ onAppearanceChange }) {
     setComposerNotice(null);
     clearStartTimer();
 
+    if (currentChatIdRef.current && currentChatIdRef.current !== chatId) {
+      readinessRef.current.forget(currentChatIdRef.current);
+    }
     currentChatIdRef.current = chatId;
     expectedUrlChatRef.current = chatId;
     pendingStartRef.current = null;
@@ -591,6 +643,7 @@ function App({ onAppearanceChange }) {
     setLocalChatName('');
     setStartPending(false);
     setIsTyping(false);
+    setChatMessages([]); // don't leave the previous chat under the loader
     setChatReadyState(false); // Mark chat as NOT ready until server confirms
     setEstimatedTokens(0); // Reset estimated tokens (will be set by history estimate)
     setTokenUsage(EMPTY_USAGE);
@@ -762,6 +815,30 @@ function App({ onAppearanceChange }) {
     failStartRef.current = failPendingStart;
   }, [failPendingStart]);
 
+  // While a file-first draft is active in this page, keep its record fresh so another page (a duplicated
+  // tab) can tell it is alive. When the page goes away the record is marked abandoned at once, so a reload
+  // sweeps the draft without waiting for the record to age.
+  useEffect(() => {
+    if (!draftChatId) return undefined;
+    const touch = () => {
+      if (draftChatIdRef.current === draftChatId) writeDraft(draftChatId);
+    };
+    const onPageHide = (event) => {
+      if (!event.persisted && draftChatIdRef.current === draftChatId) writeDraft(draftChatId, 0);
+    };
+    const onPageShow = (event) => {
+      if (event.persisted) touch();
+    };
+    const timer = setInterval(touch, DRAFT_HEARTBEAT_MS);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [draftChatId]);
+
   // Unmount: drop timers; an empty file-first draft is deleted.
   useEffect(
     () => () => {
@@ -778,19 +855,15 @@ function App({ onAppearanceChange }) {
     const userId = user && user.id;
     if (!userId || draftSweepDoneRef.current) return;
     draftSweepDoneRef.current = true;
-    let stored = null;
-    try {
-      stored = sessionStorage.getItem(DRAFT_STORAGE_KEY);
-    } catch (e) {
+    const stored = leftoverDraftRef.current;
+    if (!stored || stored === draftChatIdRef.current) {
+      leftoverDraftRef.current = null;
       return;
     }
-    if (!stored || stored === draftChatIdRef.current) return;
     const forget = () => {
-      try {
-        if (sessionStorage.getItem(DRAFT_STORAGE_KEY) === stored) sessionStorage.removeItem(DRAFT_STORAGE_KEY);
-      } catch (e) {
-        // ignore
-      }
+      clearDraft(stored);
+      // Done: a later visit to this id in the same page load is an ordinary navigation again.
+      if (leftoverDraftRef.current === stored) leftoverDraftRef.current = null;
     };
     if (urlChatId === stored) navigate('/chat', { replace: true });
     (async () => {
@@ -804,6 +877,7 @@ function App({ onAppearanceChange }) {
         forget();
       } catch (error) {
         console.warn('Could not check the leftover draft chat:', error);
+        if (leftoverDraftRef.current === stored) leftoverDraftRef.current = null;
       }
     })();
   }, [user]); // eslint-disable-line react-hooks/exhaustive-deps -- runs once per page load
@@ -1015,6 +1089,9 @@ function App({ onAppearanceChange }) {
             if (abandonedUserId) deleteChat(abandonedUserId, readyChatId).catch(() => {});
             break;
           }
+          // The chat exists on the server: anything waiting on it (uploads) can go, even if the user has
+          // already moved on (that upload then sees the chat changed and stops).
+          if (readyChatId) readinessRef.current.markReady(readyChatId);
           // Only act on the chat we are in (or are starting). A late chat_ready for a chat we have
           // left, or one that arrives when there is no current chat, is ignored.
           if (!readyChatId || readyChatId !== currentChatIdRef.current) {
@@ -1041,10 +1118,6 @@ function App({ onAppearanceChange }) {
           // Refresh chat list to show the new/updated chat
           const userId = getUserId();
           setTimeout(() => fetchUserChats(userId), 1000);
-
-          // Uploads waiting for a freshly created chat can proceed.
-          readyWaitersRef.current.filter((w) => w.chatId === readyChatId).forEach((w) => w.resolve(true));
-          readyWaitersRef.current = readyWaitersRef.current.filter((w) => w.chatId !== readyChatId);
 
           // Apply the model picked before the chat existed, then flush queued messages.
           // The queue is a ref and entries are removed before sending, so a duplicate chat_ready
@@ -1339,6 +1412,7 @@ function App({ onAppearanceChange }) {
     const chatId = currentChatIdRef.current;
     // New-chat state: remember the pick; it is applied right after the chat is created.
     if (!chatId) {
+      rememberModel(nextModel);
       const value = nextModel === defaultModel ? null : nextModel;
       draftModelRef.current = value;
       setDraftModel(value);
@@ -1349,6 +1423,7 @@ function App({ onAppearanceChange }) {
     }
     // Chat created but start_chat not acknowledged yet: apply after chat_ready.
     if (pendingStartRef.current && pendingStartRef.current.chatId === chatId) {
+      rememberModel(nextModel);
       pendingModelRef.current = { chatId, model: nextModel, promise: null };
       setCurrentModel(nextModel);
       return;
@@ -1359,6 +1434,7 @@ function App({ onAppearanceChange }) {
     try {
       const userId = getUserId();
       await updateChatModel(userId, chatId, nextModel);
+      rememberModel(nextModel);
       setUserChats((prev) =>
         prev.map((chat) =>
           chat.chat_id === chatId ? { ...chat, model: nextModel } : chat
@@ -1373,13 +1449,18 @@ function App({ onAppearanceChange }) {
     } finally {
       setModelUpdating(false);
     }
-  }, [currentModel, defaultModel, playSound]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentModel, defaultModel, playSound, rememberModel]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Handle URL changes: load the chat in the URL, or reset to the new-chat state on /chat.
   // expectedUrlChatRef marks ids we navigated to ourselves (startChat / handleSwitchChat)
   // so the state change and the URL change landing in different renders cannot clash.
   useEffect(() => {
     if (urlChatId) {
+      if (leftoverDraftRef.current && urlChatId === leftoverDraftRef.current && draftChatIdRef.current !== urlChatId) {
+        // The URL is the leftover draft of the previous page load: never open (switch_chat to) it.
+        navigate('/chat', { replace: true });
+        return;
+      }
       if (expectedUrlChatRef.current === urlChatId) {
         expectedUrlChatRef.current = null;
       }
@@ -1390,6 +1471,25 @@ function App({ onAppearanceChange }) {
       handleNewChat({ skipNavigate: true });
     }
   }, [urlChatId, currentChatId, toolsReady]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A picked suggestion leaves the caret at the end of the composer text (all four, including the one
+  // that only turns Research on).
+  useEffect(() => {
+    if (!suggestionFocusToken) return;
+    const el = inputRef.current;
+    if (!el) return;
+    const focusAtEnd = () => {
+      el.focus();
+      const end = el.value.length;
+      if (el.setSelectionRange) el.setSelectionRange(end, end);
+    };
+    focusAtEnd();
+    // The clicked button can take focus back after the click finishes; assert it once more next frame.
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement !== el) focusAtEnd();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [suggestionFocusToken]);
 
   // Autocomplete logic - memoized to prevent re-creation
   const updateAutocomplete = useCallback((text, cursorPos) => {
@@ -1663,7 +1763,9 @@ function App({ onAppearanceChange }) {
     chat.chat_name === DEFAULT_CHAT_NAME
       ? (localChats[chat.chat_id] && localChats[chat.chat_id].title) || 'New chat'
       : chat.chat_name;
-  const headerTitle = currentChatId
+  // A chat that exists only because a file was attached has nothing to rename, archive or delete yet.
+  const isDraftChat = Boolean(currentChatId) && currentChatId === draftChatId;
+  const headerTitle = currentChatId && !isDraftChat
     ? titleChat
       ? displayChatName(titleChat)
       : displayChatName({ chat_id: currentChatId, chat_name: localChatName || DEFAULT_CHAT_NAME })
@@ -1692,7 +1794,10 @@ function App({ onAppearanceChange }) {
   const showLoader =
     isLoadingChat || (Boolean(currentChatId) && !chatReady && chatMessages.length === 0);
 
-  const activeModel = currentChatId ? currentModel : draftModel || defaultModel;
+  // Empty state: an explicit pick, else the sticky model if the server still offers it.
+  const stickyModel =
+    preferredModel && availableModels.some((m) => m.id === preferredModel) ? preferredModel : null;
+  const activeModel = currentChatId ? currentModel : draftModel || stickyModel || defaultModel;
   const modelOptions = availableModels.length
     ? availableModels
     : activeModel
@@ -1712,14 +1817,8 @@ function App({ onAppearanceChange }) {
       setInputValue(suggestion.text);
       setCursorPosition(suggestion.text.length);
     }
-    setTimeout(() => {
-      const el = inputRef.current;
-      if (el) {
-        el.focus();
-        const end = el.value.length;
-        if (el.setSelectionRange) el.setSelectionRange(end, end);
-      }
-    }, 0);
+    // Focus after React has committed the new text / toggle, so the caret lands at the end of it.
+    setSuggestionFocusToken((t) => t + 1);
   };
 
   const sidebar = (
@@ -1732,6 +1831,7 @@ function App({ onAppearanceChange }) {
       busy={isLoadingChat}
       renamingChatId={renamingChatId}
       renameValue={renameValue}
+      renameFocusToken={renameFocusToken}
       onRenameChange={setRenameValue}
       onRenameSave={(chatId) => handleRenameChat(chatId, renameValue)}
       onRenameCancel={() => {
@@ -1817,7 +1917,7 @@ function App({ onAppearanceChange }) {
               showSidebarToggle={isMobile || !leftSidebarOpen}
               onToggleSidebar={openSidebar}
               onOpenTitleMenu={
-                titleChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
+                titleChat && !isDraftChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
               }
               onOpenHelp={() => setShowHelpModal(true)}
               tokenUsage={tokenUsage}
@@ -1936,12 +2036,21 @@ function App({ onAppearanceChange }) {
             anchorEl={chatMenu.anchor}
             archived={menuChatArchived}
             onClose={closeChatMenu}
+            onExited={() => {
+              // The menu hands focus back to its trigger while it closes; the rename field takes it only
+              // after that, so typing goes straight into the field.
+              if (renameFocusPendingRef.current) {
+                renameFocusPendingRef.current = false;
+                setRenameFocusToken((t) => t + 1);
+              }
+            }}
             onRename={() => {
               const chat = userChats.find((c) => c.chat_id === chatMenu.chatId);
               if (chat) {
                 setRenamingChatId(chat.chat_id);
                 setRenameValue(chat.chat_name);
-                openSidebar();
+                renameFocusPendingRef.current = true;
+                openSidebar(); // desktop: expand the sidebar; mobile: open the drawer
               }
               closeChatMenu();
             }}

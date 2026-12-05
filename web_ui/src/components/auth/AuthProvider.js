@@ -54,7 +54,7 @@ const isTokenExpiringSoon = (token, bufferMinutes = 5) => {
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
-  const [refreshToken, setRefreshToken] = useState(null);
+  const [, setRefreshToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const refreshIntervalRef = useRef(null);
 
@@ -79,7 +79,7 @@ export const AuthProvider = ({ children }) => {
           });
         } catch (error) {
           // Ignore logout API errors - still clear local state
-          console.debug('Logout API call failed (non-critical):', error);
+          // non-critical: ignore
         }
       }
     } finally {
@@ -270,7 +270,6 @@ export const AuthProvider = ({ children }) => {
 
       // Refresh if token is expiring soon (within 5 minutes)
       if (isTokenExpiringSoon(currentToken, 5)) {
-        console.log('Token expiring soon, refreshing...');
         await refreshAccessToken();
       }
     };
@@ -296,7 +295,6 @@ export const AuthProvider = ({ children }) => {
         // Page became visible, check if token needs refresh
         const currentToken = localStorage.getItem('access_token');
         if (currentToken && isTokenExpiringSoon(currentToken, 0)) {
-          console.log('Page visible and token expired/expiring, refreshing...');
           await refreshAccessToken();
         }
       }
@@ -315,7 +313,6 @@ export const AuthProvider = ({ children }) => {
       if (token) {
         const currentToken = localStorage.getItem('access_token');
         if (currentToken && isTokenExpiringSoon(currentToken, 0)) {
-          console.log('Window focused and token expired/expiring, refreshing...');
           await refreshAccessToken();
         }
       }
