@@ -420,6 +420,23 @@ export const previewSchedule = async (schedule, signal) =>
     fallback: 'That schedule is not valid',
   });
 
+/**
+ * Brain: the map of what Sparky knows.
+ * Graph: { nodes: [{ id, namespace, type, label, summary, weight, evidence, active, updated_at, x, y, z }],
+ * links: [{ id, source, target, kind: 'edge'|'similar', relation, weight }], stats, generated_at }.
+ * Node detail: { node, neighbors: [...], can_forget } (404 when not visible).
+ */
+export const fetchBrainGraph = async ({ namespaces = 'domain,persona,self', limit = 1500 } = {}) =>
+  apiRequest(`/api/brain/graph?namespaces=${encodeURIComponent(namespaces)}&limit=${limit}`, {
+    fallback: 'Failed to load the brain',
+  });
+
+export const fetchBrainNode = async (id) =>
+  apiRequest(`/api/brain/node/${encodeURIComponent(id)}`, { fallback: 'Failed to load this memory' });
+
+export const deleteBrainNode = async (id) =>
+  apiRequest(`/api/brain/node/${encodeURIComponent(id)}`, { method: 'DELETE', fallback: 'Could not forget this' });
+
 /** The signed-in account (same payload AuthProvider keeps as `user`). */
 export const fetchMe = async () => apiRequest('/api/auth/me', { fallback: 'Failed to load account' });
 

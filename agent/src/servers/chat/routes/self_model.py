@@ -9,6 +9,7 @@ ids and evidence COUNTS. Nobody gets provenance, user ids, thread ids or quotes.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from typing import Any, Dict, List
@@ -20,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from middleware.auth_middleware import get_current_active_user, get_db, require_admin
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from knowledge_graph.brain import invalidate_brain_cache
 from knowledge_graph.self_model import SELF_CACHE_KEY
 from knowledge_graph.store import KGStore
 
@@ -90,12 +92,11 @@ async def delete_self_node(
     if not deleted:
         raise HTTPException(status_code=404, detail="Self-model item not found")
     try:
-        import asyncio
-
         from commands.bus_config import get_redis_client
 
         await asyncio.to_thread(get_redis_client().delete, SELF_CACHE_KEY)
     except Exception:
         logger.warning("Failed to invalidate the self-model cache", exc_info=True)
+    await asyncio.to_thread(invalidate_brain_cache)  # the Brain map shows self nodes
     await emit_resource_event("knowledge", "deleted", id=str(parsed), scope="admin")
     return {"ok": True}

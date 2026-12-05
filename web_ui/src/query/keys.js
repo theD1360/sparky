@@ -29,6 +29,10 @@ export const qk = {
     taskId === undefined ? ['scheduled-task-runs', userId] : ['scheduled-task-runs', userId, taskId],
   scheduledTaskRunFeed: (userId) => ['scheduled-task-feed', userId],
   scheduledTaskPreview: (schedule) => ['scheduled-task-preview', schedule],
+  /** The brain map. `brain(userId)` is the prefix of the graph and every node detail. */
+  brain: (userId) => ['brain', userId],
+  brainGraph: (userId, params) => ['brain', userId, 'graph', params],
+  brainNode: (userId, id) => ['brain', userId, 'node', id],
   admin: {
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],

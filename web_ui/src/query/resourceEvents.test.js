@@ -48,8 +48,18 @@ describe('invalidationsFor', () => {
     expect(invalidationsFor(frame('oauth_app', action), {})).toEqual([]);
   });
 
-  test.each(ACTIONS)('knowledge/%s invalidates nothing yet', (action) => {
-    expect(invalidationsFor(frame('knowledge', action), ctx)).toEqual([]);
+  test.each(ACTIONS)('knowledge/%s refetches the brain map (graph and node details)', (action) => {
+    expect(invalidationsFor(frame('knowledge', action), ctx)).toEqual([qk.brain('u1')]);
+    expect(invalidationsFor(frame('knowledge', action), {})).toEqual([]);
+  });
+
+  test('a knowledge event invalidates the brain graph and node queries', () => {
+    const client = new QueryClient();
+    client.setQueryData(qk.brainGraph('u1', { limit: 1 }), { nodes: [] });
+    client.setQueryData(qk.brainNode('u1', 'n1'), { node: {} });
+    applyResourceEvent(client, frame('knowledge', 'updated'), ctx);
+    expect(client.getQueryState(qk.brainGraph('u1', { limit: 1 })).isInvalidated).toBe(true);
+    expect(client.getQueryState(qk.brainNode('u1', 'n1')).isInvalidated).toBe(true);
   });
 
   test.each(ACTIONS)('scheduled_task/%s refetches tasks and the run feed', (action) => {

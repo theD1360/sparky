@@ -400,6 +400,7 @@ def invalidate_self_cache(redis_client: Any = None) -> bool:
 
             redis_client = get_redis_client()
         redis_client.delete(SELF_CACHE_KEY)
+        redis_client.incr("sparky:brain:ver:global")  # brain map (knowledge_graph.brain)
         return True
     except Exception:
         return False

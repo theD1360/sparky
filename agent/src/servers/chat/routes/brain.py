@@ -1,0 +1,134 @@
+"""The Brain map API (JWT, scoped to the calling user).
+
+``GET /api/brain/graph``: nodes, links and layout for the knowledge map.
+``GET /api/brain/node/{id}``: one node with neighbours and ``can_forget``.
+``DELETE /api/brain/node/{id}``: forget one of the caller's persona nodes (or,
+for admins, a self node). Anything the caller may not see is a 404, never a 403.
+See ``knowledge_graph/brain.py`` for the visibility rules and the math.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from typing import Any, Dict, Optional
+
+from database.auth_models import User
+from database.database import get_database_manager
+from events.resource_events import emit_resource_event
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from middleware.auth_middleware import get_current_active_user, get_db
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from knowledge_graph import brain
+from knowledge_graph.compiler import PERSONA_CACHE_KEY_PREFIX
+from knowledge_graph.self_model import SELF_CACHE_KEY
+from knowledge_graph.store import KGStore
+
+from .self_model import _is_admin
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/brain", tags=["brain"])
+
+NOT_FOUND = "Node not found"
+
+
+def _store() -> KGStore:
+    return KGStore(get_database_manager())
+
+
+def _parse_namespaces(raw: Optional[str]) -> list:
+    if raw is None or not raw.strip():
+        return list(brain.NAMESPACES)
+    wanted = [p.strip() for p in raw.split(",") if p.strip()]
+    bad = [p for p in wanted if p not in brain.NAMESPACES]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Unknown namespace: {bad[0]}")
+    return [ns for ns in brain.NAMESPACES if ns in set(wanted)]
+
+
+@router.get("/graph")
+async def get_graph(
+    namespaces: Optional[str] = Query(None),
+    limit: int = Query(brain.DEFAULT_LIMIT),
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    wanted = _parse_namespaces(namespaces)
+    admin = await _is_admin(current_user, db)
+    return await brain.get_graph(
+        _store(), str(current_user.id), admin, wanted, max(1, min(brain.MAX_LIMIT, limit))
+    )
+
+
+@router.get("/node/{node_id}")
+async def get_node(
+    node_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    admin = await _is_admin(current_user, db)
+    body = await brain.get_node_detail(_store(), str(current_user.id), admin, node_id)
+    if body is None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return body
+
+
+@router.delete("/node/{node_id}", status_code=204)
+async def forget_node(
+    node_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    try:
+        parsed = uuid.UUID(node_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    uid = str(current_user.id)
+    store = _store()
+    admin = await _is_admin(current_user, db)
+    node = await store.get_node(parsed)
+    if node is None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    ns = str(getattr(node["namespace"], "value", node["namespace"]))
+    if ns == "persona" and node.get("user_id") == uid:
+        removed = await store.delete_persona_nodes(uid, [parsed])  # same path as forget_memory
+        if not removed:
+            raise HTTPException(status_code=404, detail=NOT_FOUND)
+        await _persona_changed(uid)
+    elif ns == "self" and admin:
+        if not await store.delete_self_node(parsed):
+            raise HTTPException(status_code=404, detail=NOT_FOUND)
+        await _self_changed(str(parsed))
+    else:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return Response(status_code=204)
+
+
+async def _persona_changed(user_id: str) -> None:
+    """Mirror ``GraphCompiler.persona_changed``: drop the persona cache and the
+    brain cache, then tell the user's tabs."""
+    try:
+        from commands.bus_config import get_redis_client
+
+        await asyncio.to_thread(
+            get_redis_client().delete, f"{PERSONA_CACHE_KEY_PREFIX}{user_id}"
+        )
+    except Exception:
+        logger.warning("Failed to invalidate the persona cache", exc_info=True)
+    await asyncio.to_thread(brain.invalidate_brain_cache, user_id)
+    await emit_resource_event("knowledge", "deleted", user_id=user_id)
+
+
+async def _self_changed(node_id: str) -> None:
+    """Same as ``DELETE /api/self-model/{id}``: drop the self cache, tell admins."""
+    try:
+        from commands.bus_config import get_redis_client
+
+        await asyncio.to_thread(get_redis_client().delete, SELF_CACHE_KEY)
+    except Exception:
+        logger.warning("Failed to invalidate the self-model cache", exc_info=True)
+    await asyncio.to_thread(brain.invalidate_brain_cache)
+    await emit_resource_event("knowledge", "deleted", id=node_id, scope="admin")

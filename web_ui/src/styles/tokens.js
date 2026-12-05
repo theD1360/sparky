@@ -33,6 +33,9 @@ export const palettes = {
     switchOffKnob: '#a3a3a0',
     tooltipBg: '#2e2e2e',
     tooltipText: '#ececea',
+    brainDomain: '#7aa2ff',
+    brainPersona: '#c084fc',
+    brainSelf: '#2dd4bf',
   },
   light: {
     bg: '#fafaf9',
@@ -63,6 +66,9 @@ export const palettes = {
     switchOffKnob: '#ffffff',
     tooltipBg: '#1a1a1a',
     tooltipText: '#fafaf9',
+    brainDomain: '#2f5fd0',
+    brainPersona: '#8e3fd1',
+    brainSelf: '#0f766e',
   },
 };
 
