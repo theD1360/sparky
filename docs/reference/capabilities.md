@@ -37,7 +37,7 @@ Each MCP tool is exposed to the model under its bare name: `fetch`, `git_status`
 
 **Collisions.** The order of precedence is: the stock Deep Agents tools and Sparky's in-process tools (`remember`, `search_knowledge`, the schedule tools), then built-in servers, then servers a user added (each in server-name order). The loser is exposed as `<server>_<tool>`, never doubled (`git_status` stays `git_status`). If that name is taken too, the tool is skipped with a warning. A user-added server can never take one of the git read-only names, so a user tool called `git_status` is exposed as `<server>_git_status` and is gated.
 
-`SPARKY_MCP_TOOL_ALLOWLIST` matches the exposed names. `SPARKY_MCP_TOOL_NAME_PREFIX` no longer exists; remove it from your `.env`.
+`SPARKY_MCP_TOOL_ALLOWLIST` matches the exposed names. The setting that added a server prefix to every name was removed (see the last row of the table); delete it from your `.env`.
 
 | Server | Tool as the server names it | Old exposed name | New exposed name |
 |--------|-----------------------------|------------------|------------------|
@@ -46,6 +46,7 @@ Each MCP tool is exposed to the model under its bare name: `fetch`, `git_status`
 | `time` | `get_current_time`, `convert_time`, `get_time_ago` | `time_get_current_time`, ... | unchanged by the server: `get_current_time`, ... |
 | `duckduckgo` | `search` | `duckduckgo_search` | `web_search` |
 | `knowledge` | `save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow` | `knowledge_save_workflow`, ... | `save_workflow`, ... |
+| setting | `SPARKY_MCP_TOOL_NAME_PREFIX` | `true` in Compose and `.env.example` | removed: no replacement |
 
 Old chats keep the old names in their history, and the web UI maps them to readable labels. An approval that was pending under an old name is rejected when the chat resumes, never approved against a different tool. The remote MCP server that Sparky offers to other clients keeps its own tool names.
 

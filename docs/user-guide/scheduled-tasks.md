@@ -2,7 +2,7 @@
 
 This page explains how to make Sparky run a prompt later or on a repeat, using the Tasks page or by asking in chat, how runs are recorded, and what limits and safety rules apply.
 
-![The Tasks page with a task list, the New task dialog and the run history](../assets/screenshots/tasks-overview.png)
+![The Tasks page with one scheduled task: its schedule, next run and last status](../assets/screenshots/tasks-overview.png)
 
 A scheduled task is a prompt, a schedule and a place for the result. At each due time the worker runs the prompt as you, with nobody watching, and leaves the answer in a chat. For the API and internals see [Scheduled tasks API](../reference/scheduled-tasks-api.md).
 

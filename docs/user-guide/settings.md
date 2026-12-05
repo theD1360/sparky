@@ -27,6 +27,8 @@ Open **Settings** from the account menu: choose your name at the bottom of the s
 
 The accent colors buttons, the active item and highlights. In light mode, Mono uses black text color instead of a pale grey. The older color themes (Ocean Blue and others) no longer exist. A browser that still has one stored is switched to Dark.
 
+![The Brain map in the dark theme](../assets/screenshots/brain-overview-dark.png)
+
 ## Tools
 
 This section lists the MCP servers Sparky can use.

@@ -56,8 +56,7 @@ docker compose start server worker
 docker compose exec server sparky db migrate
 ```
 
-!!! warning "Not verified"
-    These backup and restore commands are standard PostgreSQL usage. They were not run against a Sparky database for this documentation, and the `--clean` option may report errors about the `vector` extension. Test a restore on a copy before you rely on it.
+The backup command and a restore into a fresh, empty database (`pg_restore ... --clean --if-exists`) were run against a Sparky database of this version. The restore printed no errors, brought back the knowledge graph tables and recreated the `vector` extension. Restoring over a database that is in use was not tried. Try it on a copy first, and keep the application services stopped while you do it.
 
 ## Reset everything
 
@@ -72,7 +71,9 @@ This deletes the PostgreSQL, Redis and OmniRoute volumes. Nothing can be recover
 | Command | Use it to |
 |---------|-----------|
 | `sparky db backfill-embeddings [--limit N] [--all]` | Embed knowledge items that have no embedding yet (migrated rows). |
-| `sparky db merge-persona-duplicates --user-id <id> [--dry-run]` | Merge duplicate persona items for one user. |
+| `sparky db merge-persona-duplicates --user-id <id> [--dry-run]` | Merge exact-label duplicate persona items for one user. |
+| `sparky db merge-duplicates --user-id <id> [--dry-run]` | Merge duplicate notes and entities, including notes that restate the same claim. See [Duplicates](../concepts/knowledge-graph.md#duplicates-same-claim-merge). |
+| `sparky db backfill-entities --user-id <id> [--dry-run]` | Link a user's existing notes to the people, projects and things they are about. |
 | `sparky db compile-history [--user-id <id>] [--limit N] [--dry-run]` | Compile existing chats into memory. Safe to repeat: chats already compiled are skipped. |
 
 ## Growth

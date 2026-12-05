@@ -2,8 +2,8 @@
 
 This page describes the terminal chat client, `sparky client start`, and what to expect from it.
 
-!!! warning "Probably does not work with the current server"
-    The client connects with the deprecated, unauthenticated `user_id` handshake and waits for a `session_info` message. The server code never sends that message, and the client never sends `start_chat`. Reading the code, the client cannot start a chat. Not verified by running it. The web UI is the supported interface.
+!!! warning "It connects, but it cannot chat with the current server"
+    The client connects with the deprecated, unauthenticated `user_id` handshake. The server accepts it and answers `ready`, then loads tools. The client never sends `start_chat`, so a message gets the error "No active chat. Start a chat first." (checked by sending the client's handshake and a message to a running server). The terminal user interface itself was not run. The web UI is the supported interface.
 
 ## Start it
 

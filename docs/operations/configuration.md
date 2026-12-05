@@ -142,7 +142,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `SPARKY_MCP_TOOL_ALLOWLIST` | none | Comma-separated tool names to expose, matched against the exposed names (`fetch`, `git_status`). Empty exposes all. The old `SPARKY_MCP_TOOL_NAME_PREFIX` was removed. |
+| `SPARKY_MCP_TOOL_ALLOWLIST` | none | Comma-separated tool names to expose, matched against the exposed names (`fetch`, `git_status`). Empty exposes all. The server-prefix setting was removed; see [Tool names](../reference/capabilities.md#tool-names). |
 | `SPARKY_MCP_PRELOAD_AT_STARTUP` | `false` | Load tools when the server starts instead of at the first chat. |
 | `SPARKY_MCP_LOAD_RETRY_TTL_SECONDS` | `300` | Seconds before retrying a failed server load. |
 | `SPARKY_MCP_SERVER_LOAD_TIMEOUT_SECONDS` | `120` | Seconds to wait for one MCP server to list its tools. |

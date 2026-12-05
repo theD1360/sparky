@@ -2,8 +2,8 @@
 
 This page explains how to run the backend and frontend tests, what the integration tests need, and what is and is not covered by continuous integration.
 
-!!! warning "Not verified"
-    The commands below come from the project configuration (`agent/pytest.ini`, `agent/pyproject.toml`, `web_ui/package.json`). Nobody ran the full suites to write this page, so a failing test may exist that this page does not mention.
+!!! note "What was run"
+    The integration command with `SPARKY_TEST_DB_URL`, the entity integration tests (59 passed), the registry and approval-gate tests, a Jest file inside the `ui` container and ESLint were run for this page. The full suites were not, so a failing test may exist that this page does not mention.
 
 ## Backend (pytest)
 
@@ -40,7 +40,7 @@ cd agent
 poetry run pytest tests/knowledge_graph tests/sparky/test_checkpoint_postgres.py
 ```
 
-The tests assume the default embedding size of 768. The database setup commands above were not run for this documentation. Tests that do not need PostgreSQL run with a plain `poetry run pytest`.
+The tests assume the default embedding size of 768. With the Compose stack running, the user and password are the `POSTGRES_USER` and `POSTGRES_PASSWORD` of your `.env`. Drop the database when you are done (`DROP DATABASE sparky_test`). The suite signs tokens with a fixed test key, so no `JWT_SECRET_KEY` is needed. Tests that do not need PostgreSQL run with a plain `poetry run pytest`.
 
 ## Frontend (Jest)
 
@@ -52,7 +52,14 @@ npm install
 CI=true npm test -- --watchAll=false
 ```
 
-The tests use React Testing Library and live next to the code as `*.test.js`. The Brain tests replace the three.js scene with a mock. There is no lint script; see [Web UI architecture](web-ui-architecture.md#commands).
+The tests use React Testing Library and live next to the code as `*.test.js`. The Brain tests replace the three.js scene with a mock. There is no lint script. With the Compose stack running you can use the `ui` container instead of a local Node.js:
+
+```bash
+docker compose exec -T ui sh -c 'CI=true npm test -- --watchAll=false src/utils/chatUnread.test.js'
+docker compose exec -T ui npx eslint src/utils/chatUnread.js
+```
+
+Plain `npx jest` does not work, because the project uses the `react-scripts` test runner. See [Web UI architecture](web-ui-architecture.md#commands).
 
 ## Documentation
 

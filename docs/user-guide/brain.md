@@ -2,7 +2,7 @@
 
 This page explains the Brain: the page at `/brain` that shows what Sparky has learned, how to read it, how to search and filter it, how live updates work, and how to delete items from it.
 
-![The Brain map with three colored groups of items](../assets/screenshots/brain-overview.png)
+![The Brain map: dots for notes and diamonds for the people, projects and things they are about](../assets/screenshots/brain-overview.png)
 
 Open it from **Brain** in the sidebar. It is empty until Sparky has learned something. The empty page reads "Sparky hasn't learned anything yet". Learning happens in the background about a minute after you stop chatting, so give it time (see [How Sparky remembers](../concepts/memory.md#triggers)).
 
@@ -24,7 +24,7 @@ Lines are of two kinds. A solid line is a relation Sparky recorded, such as "sup
 
 Private notes appear in the Knowledge group. They are the items there with no **Sources** list in the details panel, because they came from a conversation rather than a web page. The API marks them `origin: "conversation"`, but the page does not show that label.
 
-![The details panel for one item, with Forget and its connections](../assets/screenshots/brain-detail.png)
+![The details panel for a note about a person, with Pending, its connections and Forget](../assets/screenshots/brain-detail.png)
 
 ## Move around
 
@@ -35,7 +35,7 @@ Private notes appear in the Knowledge group. They are the items there with no **
 
 ## Search and filter
 
-![The controls: search, Similar links, Show episodes, minimum connection strength and group chips](../assets/screenshots/brain-controls.png)
+![The controls: search, Similar links, Show episodes, minimum connection strength, and the group and type chips](../assets/screenshots/brain-controls.png)
 
 - **Search what Sparky knows** matches the title first, then the summary. Matches stay bright and the rest dims. The counter shows how many matched. Press **Enter** to fly to the best match. **Esc** clears the search.
 - The group chips (**Knowledge**, **About you**, **About Sparky**) with their counts hide or show a whole group. The type chips below hide single types. Each kind of thing (person, project, and so on) has its own chip. Both choices are remembered in your browser.
@@ -65,7 +65,7 @@ Click a diamond to open it. Its panel is headed with the kind, for example **Ent
 
 The list follows the **Minimum connection strength** slider. Notes below it are hidden, and the panel says how many ("2 weaker connections are hidden by the strength slider").
 
-![The details panel of a person, with Everything known about them](../assets/screenshots/brain-entity.png)
+![The details panel of a person: Everything known about them, grouped by type](../assets/screenshots/brain-entity.png)
 
 A thing appears when a note mentions it by name and the name occurs word for word in the conversation. Sparky matches names carefully. A bare first name ("Priya") joins a person only when exactly one person has that first name. "Python 2" and "Python 3" stay separate things.
 
