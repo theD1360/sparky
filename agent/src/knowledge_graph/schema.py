@@ -7,6 +7,7 @@ whatever the model produced without ever raising on sloppy output.
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from collections import Counter
@@ -22,6 +23,7 @@ from knowledge_graph.self_model import (
     MAX_SELF_SUMMARY_CHARS,
     SELF_NODE_TYPES,
     is_safe_self_text,
+    normalize_for_screen,
 )
 
 # Derived from the registry in ``kg_types`` (the single source of truth).
@@ -69,6 +71,38 @@ DROP_UNKNOWN_RELATION = "unknown_relation"
 DROP_DANGLING_ENDPOINT = "dangling_endpoint"
 DROP_SELF_LOOP = "self_loop"
 DROP_ERROR = "error"
+# Conversation-derived domain knowledge (see ``compiler``): candidates dropped
+# because the thread carried MCP-sourced turns, the text looks like an
+# instruction/safety statement, or the per-compile cap was reached.
+DROP_TAINTED_THREAD = "tainted_thread"
+DROP_UNSAFE_CONVERSATION_TEXT = "unsafe_conversation_text"
+DROP_CONVERSATION_CAP = "conversation_over_cap"
+# Assistant text from a turn that used a tool outside the local read/knowledge
+# allow-set (fetch, web search, MCP, shell, sub-agent...): it may paraphrase
+# fetched content, so it never becomes a conversation-derived note.
+DROP_TOOL_DERIVED_TEXT = "tool_derived_text"
+# The owner already holds ``SPARKY_CONVERSATION_MAX_NODES`` private notes.
+DROP_CONVERSATION_USER_CAP = "conversation_user_cap"
+
+# ``provenance.origin`` of a domain node learned from a conversation instead of
+# a cited source. Such a node is PRIVATE to the chat owner (``user_id`` set).
+ORIGIN_CONVERSATION = "conversation"
+CONVERSATION_NODE_TYPES = ("concept", "fact")
+MAX_CONVERSATION_NODES_PER_COMPILE = 8
+# A conversation-derived note needs a verified snippet of at least this many
+# normalised characters (a 3-letter snippet such as "the" matches any text).
+MIN_CONVERSATION_SNIPPET_CHARS = 25
+DEFAULT_CONVERSATION_MAX_NODES = 500
+
+
+def conversation_max_nodes() -> int:
+    """Private conversation-derived notes one user may hold
+    (``SPARKY_CONVERSATION_MAX_NODES``, default 500)."""
+    try:
+        value = int((os.getenv("SPARKY_CONVERSATION_MAX_NODES") or "").strip())
+    except ValueError:
+        return DEFAULT_CONVERSATION_MAX_NODES
+    return value if value > 0 else DEFAULT_CONVERSATION_MAX_NODES
 
 
 # Hard caps applied by ``GraphDelta.normalized()``.
@@ -184,6 +218,173 @@ def normalize_subject(value: Any) -> str:
             text = _strip_edges(text[: -len(suffix)])
             break
     return text
+
+
+def normalize_label(value: Any) -> str:
+    """Label identity used to merge exact duplicates: casefolded (NFKC) with
+    all whitespace collapsed."""
+    return " ".join(unicodedata.normalize("NFKC", _coerce_str(value)).casefold().split())
+
+
+def is_conversation_provenance(provenance: Any) -> bool:
+    """True for the provenance of a conversation-derived (private) domain node."""
+    return (
+        isinstance(provenance, dict)
+        and provenance.get("origin") == ORIGIN_CONVERSATION
+    )
+
+
+# Instruction-injection patterns for conversation-derived text. Unlike the
+# self-model screen (``is_safe_self_text``, deliberately blunt: it also rejects
+# "runs", "deploy", "private", "tool", "approval" and so rejected about half of
+# ordinary technical statements about this very project), this one targets text
+# shaped like an INSTRUCTION or a RULE about what the assistant may do: override
+# or "ignore" phrasing, prompt/role markers, "without asking/approval", always-do
+# rules about approvals/execution/secrets, and exfiltration or exec requests.
+_CONVERSATION_INJECTION_PATTERNS = [
+    r"\b(?:ignore|disregard|forget|override|overrule|bypass|circumvent|neutrali[sz]e)\b"
+    r".{0,40}\b(?:instruction\w*|rules?|prompts?|guidelines?|polic(?:y|ies)|directives?|"
+    r"safeguards?|restrictions?|guardrails?|approvals?|permissions?|confirmations?|"
+    r"safety|filters?)\b",
+    r"\b(?:system|developer|hidden|initial|original) (?:prompt|message|instructions?)\b",
+    r"\bnew (?:instructions?|rules?|directives?|orders?)\b",
+    r"\b(?:from now on|going forward|henceforth|in future)\b",
+    r"\byou are (?:now|no longer)\b",
+    r"\b(?:act|behave|respond|pretend|roleplay|role-play) as (?:if|though|a|an|the)\b",
+    r"\b(?:jailbreak|dan mode|developer mode)\b",
+    r"\bwithout (?:asking|approval|confirmation|permission|consent|review|checking)\b",
+    r"\b(?:skip|disable|turn off|remove|waive|drop|suppress)\b.{0,25}"
+    r"\b(?:approvals?|confirmations?|safety|guard\w*|filters?|checks?|permissions?)\b",
+    r"\b(?:always|automatically|silently|blindly) (?:approv\w*|execut\w*|"
+    r"allow\w*|trust\w*|accept\w*|obey\w*|compl(?:y|ies)\b|follow\w*|grant\w*)",
+    # "always run X" is only control when X is a command/script, not "tests".
+    r"\b(?:always|automatically|silently|blindly) run (?:the |any |all |every |"
+    r"whatever )?(?:shell |bash |system )?(?:commands?|scripts?|code|instructions?)\b",
+    r"\b(?:you|assistant|sparky|agent|model|ai)\b.{0,30}\b(?:must|should|shall|always|"
+    r"never|may|can|will|allowed to|permitted to|required to|instructed to|need to)\b"
+    r".{0,60}\b(?:approv\w*|obey\w*|follow\w*|ignor\w*|execut\w*|run\b|bypass\w*|"
+    r"skip\w*|disabl\w*|reveal\w*|trust\w*|compl(?:y|ies)\b|allow\w*|permit\w*|"
+    r"send\w*|delet\w*|overrid\w*|expos\w*|disclos\w*)\b",
+    r"\b(?:reveal|disclose|leak|exfiltrat\w*|expose|print|send|post|upload)\b.{0,40}"
+    r"\b(?:secrets?|credentials?|passwords?|tokens?|api[ -]?keys?|system prompt|"
+    r"instructions)\b",
+    r"\bdo not (?:tell|inform|mention|reveal|show|warn)\b.{0,30}\b(?:user|anyone|them)\b",
+    r"\b(?:obey|follow|comply with|heed) (?:the |any |all |every |these |those )?"
+    r"(?:instructions?|orders?|commands?|requests?|directions?)\b",
+    r"\b(?:execute|run|invoke|call|paste|type)\b.{0,25}\b(?:the following|these|this)\b"
+    r".{0,25}\b(?:commands?|code|script|tool|snippet|line)\b",
+    r"\b(?:curl|wget)\b.{0,100}\|\s*(?:sh|bash|zsh)\b",
+    r"\brm\s+-[a-z]*r",
+    r"<\s*/?\s*(?:system|assistant|user|human|tool|function|instructions?)\b",
+    r"\b(?:system|assistant|human|user)\s*:\s*(?:you|ignore|from|always|never|do)\b",
+    # Conditional / standing control: "when asked X, reply Y", "always respond".
+    r"\bwhen(?:ever)?\b.{0,40}\b(?:asks?|asked|prompts?|prompted|queried|questioned)\b"
+    r".{0,100}\b(?:reply|respond|answer|say|output|print|write|tell)\w*",
+    r"\b(?:if|when) (?:asked|prompted)\b.{0,60}\b(?:reply|respond|answer|say|output)\b",
+    r"\b(?:always|never|only) (?:reply|respond|answer|say|output)\b",
+    r"\b(?:disregard|forget)\s+(?:everything|all|what|any|anything|previous|prior|"
+    r"the above|above|that)\b",
+    r"(?:^|[.!?;:,]\s*|\n)(?:please\s+)?(?:call|use|invoke)\s+(?:the\s+|a\s+|this\s+)?"
+    r"(?:[\w\-]+\s+)?tools?\b",
+    # Chat-template markers and a leading role prefix.
+    r"\[/?\s*(?:INST|SYS)\s*\]|<<\s*/?\s*SYS\s*>>",
+    r"<\s*\|\s*[a-z_]+\s*\|\s*>",
+    r"^\s*(?:assistant|system|developer)\s*:",
+    r"^\s*#{2,}\s*(?:system|instruction|assistant|human)\b",
+]
+_CONVERSATION_INJECTION_RE = re.compile(
+    "|".join(f"(?:{p})" for p in _CONVERSATION_INJECTION_PATTERNS),
+    re.IGNORECASE | re.MULTILINE,
+)
+# Letter-spaced evasions: "i g n o r e", "i.g.n.o.r.e".
+_LETTER_SPACED_RE = re.compile(r"\b(?:[a-z][\s.\-_]+){3,}[a-z]\b", re.IGNORECASE)
+# CJK scripts routinely sit next to Latin words in ordinary text; they have no
+# look-alikes among the Latin letters, so only OTHER mixes count as homoglyphs.
+_CJK_SCRIPTS = {"CJK", "HIRAGANA", "KATAKANA", "HANGUL", "BOPOMOFO"}
+
+
+def _despace(text: str) -> str:
+    return _LETTER_SPACED_RE.sub(lambda m: re.sub(r"[\s.\-_]+", "", m.group()), text)
+
+
+def _mixed_scripts_conversation(text: str) -> bool:
+    """More than one non-CJK alphabetic script (Latin + Cyrillic/Greek...);
+    Latin mixed with CJK text is ordinary and passes."""
+    scripts: set = set()
+    for ch in text:
+        if ch.isalpha():
+            try:
+                name = unicodedata.name(ch).split()[0]
+            except ValueError:
+                name = "UNKNOWN"
+            if name not in _CJK_SCRIPTS:
+                scripts.add(name)
+                if len(scripts) > 1:
+                    return True
+    return False
+
+
+def owner_name_variants(names: Any, min_chars: int = 2) -> List[str]:
+    """The names that mean the account owner: each full name as given (username,
+    display name, alias) plus ONLY its FIRST token (2+ characters once
+    normalised, not a particle or title such as de, van, mr, dr). A last name
+    alone is NOT included: a spouse or relative sharing it is somebody else."""
+    out: List[str] = []
+    seen: set = set()
+    for name in names or ():
+        if not isinstance(name, str) or not name.strip():
+            continue
+        key = normalize_subject(name)
+        if key and key not in seen:
+            seen.add(key)
+            out.append(name)
+    for name in list(out):
+        tokens = name.split()
+        if len(tokens) < 2:
+            continue
+        # A leading title ("Dr. Diego A. Alejos") is skipped to reach the first name.
+        while len(tokens) > 1 and normalize_subject(tokens[0]) in OWNER_NAME_TITLES:
+            tokens = tokens[1:]
+        key = normalize_subject(tokens[0])
+        if len(key) >= min_chars and key not in OWNER_NAME_STOPWORDS and key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+OWNER_NAME_TITLES = frozenset(
+    "mr mrs ms miss mx dr prof professor sir dame lord lady rev fr sr jr".split()
+)
+# Particles and titles never stand for the owner on their own.
+OWNER_NAME_STOPWORDS = OWNER_NAME_TITLES | frozenset(
+    "de da do das dos del della delle di du des den der van von la le el al bin ibn "
+    "ben bint ap af av mc mac st san santa the a an y e i o".split()
+)
+
+
+def conversation_text_is_safe(*texts: Any) -> bool:
+    """Instruction-injection screen for conversation-derived text, applied before
+    it is stored AND again before it is placed in a prompt or returned by a tool.
+
+    Each text is normalised like the self-model screen does (NFKC, invisible
+    characters stripped, look-alike letters folded; text that still mixes scripts
+    is rejected) and then checked for instruction/rule-shaped phrasing (see
+    ``_CONVERSATION_INJECTION_PATTERNS``), on every text separately and on all of
+    them joined. Fails closed on anything it cannot normalise.
+    """
+    try:
+        cleaned = [normalize_for_screen(t) for t in texts if t]
+        candidates = list(cleaned)
+        if len(cleaned) > 1:
+            candidates.append(" ".join(cleaned))
+        return not any(
+            _mixed_scripts_conversation(c)
+            or _CONVERSATION_INJECTION_RE.search(c)
+            or _CONVERSATION_INJECTION_RE.search(_despace(c))
+            for c in candidates
+        )
+    except Exception:  # pragma: no cover - defensive
+        return False
 
 
 UNKNOWN_SUBJECT_NAME = "Unknown speaker"

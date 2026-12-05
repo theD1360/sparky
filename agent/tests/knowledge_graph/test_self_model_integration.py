@@ -293,7 +293,8 @@ async def test_a_paraphrase_merges_and_evidence_counts_distinct_threads(store, u
 async def test_types_do_not_merge_and_do_not_leak_into_other_namespaces(store, users, db_manager):
     redis = fakeredis.FakeRedis()
     domain = GraphDelta.model_validate(
-        {"domain_nodes": [{"key": "d", "node_type": "concept", "label": "Domain concept", "snippet": "s"}]}
+        {"domain_nodes": [{"key": "d", "node_type": "concept", "label": "Domain concept", "snippet": "s",
+          "source_urls": ["https://example.com/d"]}]}
     )
     await compile_as(store, redis, "adm", "t0", domain)
     VECTORS["Domain concept"] = unit(60)

@@ -46,8 +46,10 @@ def delta(edges=True):
     return GraphDelta.model_validate(
         {
             "domain_nodes": [
-                {"key": "a", "node_type": "concept", "label": "Alpha", "snippet": "s"},
-                {"key": "b", "node_type": "concept", "label": "Beta", "snippet": "s"},
+                {"key": "a", "node_type": "concept", "label": "Alpha", "snippet": "s",
+                 "source_urls": ["https://example.com/a"]},
+                {"key": "b", "node_type": "concept", "label": "Beta", "snippet": "s",
+                 "source_urls": ["https://example.com/b"]},
             ],
             "domain_edges": (
                 [{"source_key": "a", "target_key": "b", "relation": "RELATES_TO"}]

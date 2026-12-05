@@ -346,7 +346,8 @@ async def test_cancelling_assemble_cancels_its_section_tasks():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert cancelled == [True]
+    # the knowledge and the conversation-notes query were both cancelled
+    assert cancelled == [True, True]
 
 
 @pytest.mark.asyncio
@@ -478,7 +479,7 @@ async def test_block_is_capped_trimming_knowledge_first():
 
 
 @pytest.mark.asyncio
-async def test_persona_trimmed_only_after_knowledge_is_gone():
+async def test_persona_is_trimmed_before_retrieved_minimums_are_violated():
     persona = [{"label": f"pref {i}", "summary": "p" * 500} for i in range(30)]
     redis_client = fakeredis.FakeRedis()
     redis_client.set("sparky:persona:active:u1", json.dumps(persona))
@@ -486,8 +487,141 @@ async def test_persona_trimmed_only_after_knowledge_is_gone():
         store=FakeStore(knowledge=[node()]), redis_client=redis_client
     ).assemble("u1", "x")
     assert len(out) <= ca.MAX_BLOCK_CHARS
-    assert "Possibly relevant knowledge" not in out
+    assert "Possibly relevant knowledge" in out  # its floor is guaranteed
     assert "pref 0" in out and "pref 29" not in out
+
+
+# -- budget (``ContextAssembler._fit``) ----------------------------------------
+
+
+def _sec(header, tag, entries):
+    return ca.Section(header, entries, tag)
+
+
+def _entries(prefix, n, size):
+    return [f"- {prefix}{i} " + "x" * size for i in range(n)]
+
+
+def _dev_like(directives=4000, self_n=4, persona_n=14, k_n=5, c_n=3, e_n=3):
+    """Section sizes measured for the dev user: directives+runtime ~4.0K, self
+    ~0.8K, persona ~3K, knowledge ~2.5K, conversation notes ~1K, episodes ~2.1K."""
+    return dict(
+        directives="D" * directives,
+        persona=_sec(ca.PERSONA_HEADER, ca.PERSONA_TAG, _entries("P", persona_n, 200)),
+        knowledge=_sec(ca.KNOWLEDGE_HEADER, ca.KNOWLEDGE_TAG, _entries("K", k_n, 480)),
+        episodes=_sec(ca.EPISODES_HEADER, ca.EPISODES_TAG, _entries("E", e_n, 690)),
+        self_section=_sec(ca.SELF_HEADER, ca.SELF_TAG, _entries("S", self_n, 190)),
+        conversation=_sec(
+            ca.CONVERSATION_HEADER, ca.CONVERSATION_TAG, _entries("C", c_n, 300)
+        ),
+    )
+
+
+def test_dev_like_sizes_keep_all_three_retrieved_sections():
+    out = ContextAssembler._fit(**_dev_like())
+    assert len(out) <= ca.MAX_BLOCK_CHARS
+    for tag in (ca.KNOWLEDGE_TAG, ca.CONVERSATION_TAG, ca.EPISODES_TAG):
+        assert f"<{tag}>" in out
+    assert "- K0 " in out and "- C0 " in out and "- E0 " in out
+    assert "- S3 " in out and out.startswith("D" * 4000)  # directives/self whole
+    persona = out[out.index(f"<{ca.PERSONA_TAG}>") : out.index(f"</{ca.PERSONA_TAG}>")]
+    assert len(persona) <= ca.PERSONA_MAX_CHARS + len(ca.PERSONA_TAG) + 5
+
+
+def test_persona_is_trimmed_before_any_retrieved_floor_is_violated():
+    # Directives so large that only the floors (+ a little) fit.
+    parts = _dev_like(directives=6900)
+    out = ContextAssembler._fit(**parts)
+    assert len(out) <= ca.MAX_BLOCK_CHARS
+    assert "- K0 " in out and "- C0 " in out and "- E0 " in out
+    k = out[out.index(f"<{ca.KNOWLEDGE_TAG}>") : out.index(f"</{ca.KNOWLEDGE_TAG}>")]
+    assert sum(len(e) for e in k.splitlines() if e.startswith("- K")) >= ca.KNOWLEDGE_FLOOR_CHARS - 480
+    assert "- P13 " not in out  # persona lost entries first
+
+
+def test_empty_sections_donate_their_budget():
+    parts = _dev_like(persona_n=0, c_n=0, e_n=0, k_n=14)
+    parts["persona"] = None
+    parts["conversation"] = None
+    parts["episodes"] = None
+    out = ContextAssembler._fit(**parts)
+    assert len(out) <= ca.MAX_BLOCK_CHARS
+    # knowledge is not held to its 700 floor: it takes the whole spare room
+    assert out.count("- K") > 4
+    # and an empty retrieved set lets the persona exceed its own 2500 limit
+    parts = _dev_like(k_n=0, c_n=0, e_n=0, persona_n=30)
+    parts["knowledge"] = parts["conversation"] = parts["episodes"] = None
+    out = ContextAssembler._fit(**parts)
+    persona = out[out.index(f"<{ca.PERSONA_TAG}>") : out.index(f"</{ca.PERSONA_TAG}>")]
+    assert len(persona) > ca.PERSONA_MAX_CHARS and len(out) <= ca.MAX_BLOCK_CHARS
+
+
+def test_total_never_exceeds_the_cap_and_trims_whole_entries():
+    for directives in (500, 4000, 7000, 9000, 10800):
+        out = ContextAssembler._fit(**_dev_like(directives=directives, k_n=12, e_n=8))
+        assert len(out) <= ca.MAX_BLOCK_CHARS
+    parts = _dev_like()
+    out = ContextAssembler._fit(**parts)
+    for line in out.splitlines():  # no entry cut in the middle
+        if line.startswith("- K"):
+            assert line.endswith("x" * 480)
+
+
+def test_a_single_overlong_entry_is_clipped_with_an_ellipsis():
+    parts = _dev_like()
+    parts["knowledge"] = _sec(
+        ca.KNOWLEDGE_HEADER, ca.KNOWLEDGE_TAG, ["- K0 " + "y" * 5000]
+    )
+    parts["directives"] = "D" * 6500
+    out = ContextAssembler._fit(**parts)
+    assert len(out) <= ca.MAX_BLOCK_CHARS
+    line = next(l for l in out.splitlines() if l.startswith("- K0 "))
+    assert line.endswith(ca.ELLIPSIS) and len(line) >= 200
+
+
+def test_order_and_labels_are_unchanged():
+    out = ContextAssembler._fit(**_dev_like())
+    positions = [
+        out.index(h)
+        for h in (
+            "D" * 10,
+            ca.SELF_HEADER,
+            ca.PERSONA_HEADER,
+            ca.EPISODES_HEADER,
+            ca.CONVERSATION_HEADER,
+            ca.KNOWLEDGE_HEADER,
+            ca.UNTRUSTED_CLOSING,
+        )
+    ]
+    assert positions == sorted(positions)
+
+
+def test_block_cap_is_configurable(monkeypatch):
+    monkeypatch.setenv("SPARKY_CONTEXT_MAX_BLOCK_CHARS", "9000")
+    assert ca.max_block_chars() == 9000
+    out = ContextAssembler._fit(**_dev_like())
+    assert len(out) <= 9000 and "- K0 " in out and "- C0 " in out and "- E0 " in out
+    monkeypatch.delenv("SPARKY_CONTEXT_MAX_BLOCK_CHARS")
+    assert ca.max_block_chars() == ca.MAX_BLOCK_CHARS == 11000
+
+
+@pytest.mark.asyncio
+async def test_persona_ranks_facts_then_relevance_then_evidence():
+    persona = [
+        {"id": "a", "node_type": "preference", "label": "low", "evidence_count": 3},
+        {"id": "b", "node_type": "preference", "label": "high", "evidence_count": 9},
+        {"id": "c", "node_type": "fact", "label": "stated", "evidence_count": 3},
+    ]
+    related = [{"id": "a", "node_type": "preference", "label": "low", "evidence_count": 3}]
+    redis_client = fakeredis.FakeRedis()
+    redis_client.set("sparky:persona:active:u1", json.dumps(persona))
+    out = await assembler(
+        store=FakeStore(related_persona=related), redis_client=redis_client
+    ).assemble("u1", "about low")
+    assert out.index("- stated") < out.index("- low") < out.index("- high")
+    # without a message (no embedding) it is evidence only
+    out = await assembler(store=FakeStore(), redis_client=redis_client).assemble("u1", "")
+    assert out.index("- stated") < out.index("- high") < out.index("- low")
 
 
 def test_identity_prompt_is_loaded_relative_to_package_and_cached(

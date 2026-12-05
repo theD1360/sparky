@@ -314,6 +314,56 @@ def backfill_embeddings_command(
         raise typer.Exit(1)
 
 
+@db.command("merge-persona-duplicates")
+def merge_persona_duplicates_command(
+    user_id: str = typer.Option(..., "--user-id", help="User whose persona to clean"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Report what would be merged without writing"
+    ),
+):
+    """Merge a user's persona nodes with the same type, subject and label.
+
+    Keeps the oldest node, unions provenance, merges summaries, re-points edges
+    and sums their evidence. Idempotent; invalidates the persona/brain caches.
+    """
+    from knowledge_graph.maintenance import merge_persona_duplicates
+    from knowledge_graph.store import KGStore
+
+    async def _run() -> dict:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        try:
+            return await merge_persona_duplicates(
+                KGStore(db_manager), user_id, dry_run=dry_run
+            )
+        finally:
+            await db_manager.close()
+
+    try:
+        report = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"Persona duplicate merge failed: {e}")
+        raise typer.Exit(1)
+    for group in report["groups"]:
+        logger.info(
+            "%s %r [%s]: kept %s, removed %d, evidence %s -> %s",
+            "Would merge" if dry_run else "Merged",
+            group["label"],
+            group["node_type"],
+            group["kept"],
+            len(group["removed"]),
+            group["evidence_before"],
+            group.get("evidence_after", "-"),
+        )
+    logger.info(
+        "✓ %d group(s), %d duplicate node(s) %s",
+        len(report["groups"]),
+        report["removed"],
+        "found" if dry_run else "merged",
+    )
+
+
 @db.command("compile-history")
 def compile_history_command(
     user_id: Optional[str] = typer.Option(

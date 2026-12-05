@@ -40,3 +40,19 @@ async def test_unknown_namespace_and_lock_scope_validation(store):
         await store.lock_scope("persona", None, session=object())
     with pytest.raises(ValueError):
         await store.lock_scope("domain", "alice", session=object())
+
+
+async def test_private_domain_scope_needs_an_explicit_opt_in_and_a_user(store):
+    # the opt-in is required for a user on the domain namespace...
+    with pytest.raises(ValueError):
+        await store.find_similar("domain", VEC, user_id="alice")
+    # ...and a private scope without a user is meaningless
+    with pytest.raises(ValueError):
+        await store.find_similar("domain", VEC, private=True)
+    with pytest.raises(ValueError):
+        await store.upsert_node("domain", "concept", "A", "s", VEC, {}, private=True)
+    with pytest.raises(ValueError):
+        await store.lock_scope("domain", None, private=True, session=object())
+    # self never takes a user, private or not
+    with pytest.raises(ValueError):
+        await store.find_similar("self", VEC, user_id="alice", private=True)

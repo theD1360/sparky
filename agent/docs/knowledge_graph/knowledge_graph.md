@@ -14,7 +14,7 @@ self-model described below.
 
 | Namespace | Scope |
 |-----------|-------|
-| `domain` | shared, `user_id` NULL |
+| `domain` | shared, `user_id` NULL (cited knowledge); PRIVATE to one user when `user_id` is set (conversation-derived knowledge, see below) |
 | `persona` | per user |
 | `self` | global (one Sparky), `user_id` NULL |
 
@@ -75,9 +75,15 @@ relaying its own preferences), the extractor sets two fields on every persona it
 removed) is empty, one of `user`, `the user`, `me`, `i`, `myself`, or equals the
 owner's username, display name or alias (username plus `display_name`, `name`,
 `full_name`, `nickname` and `aliases` from the user record's `extradata`; see
-`KGStore.owner_names`). Any other name is somebody else, even when the model set
-`speaker="user"`. It fails closed: if the user record cannot be read only the
-generic references count.
+`KGStore.owner_names` and `schema.owner_name_variants`), **or the FIRST word of each**
+(the first name, at least 2 characters once normalised; a leading title such as "Dr." is
+skipped, and particles and titles such as de, da, del, della, der, van, von, la, le, el,
+al, bin, ibn, mr, mrs, ms, dr, sir, the never count): a username "Ada Lovelace" is also
+"Ada", but NOT "Lovelace". Any other name is somebody else, even when the model set
+`speaker="user"`. It fails closed: if the user record cannot be read only the generic
+references count. **Trade-off:** a third party who shares the owner's FIRST name is
+treated as the owner; the LAST name alone is deliberately not enough (a spouse or relative
+who shares it is a third party, not the owner).
 
 **Explicit** needs owner subject AND `speaker == "user"` AND the existing verified
 quote from a "User:" line. Anything else is inferred at best.
@@ -99,6 +105,21 @@ reachable through the tools.
 **Merge guard.** `KGStore.upsert_node` / `find_similar` only merge persona nodes of
 the SAME subject key (owner with owner, `walken` with `walken`), so a note about a
 third party never merges into, or overwrites the label/summary of, an owner node.
+
+**Exact-label merge.** Embedding similarity alone (threshold 0.88, computed on
+`label + summary` at creation) does not merge two notes that carry the same label
+but differently worded summaries: measured 0.79 to 0.87 for three "realtypad.ai
+project" notes and two "Sparky project" goals, so each stayed at one sighting
+and never reached the evidence gate. A persona node whose normalised label (NFKC,
+casefold, whitespace collapsed) equals an existing node's label of the same owner,
+type and subject key now merges into it whatever the similarity (summary merged by
+the usual rule, evidence reinforced on the anchor edge); the oldest such node
+wins. The global threshold is unchanged. Existing duplicates are merged once with
+`sparky db merge-persona-duplicates --user-id <id> [--dry-run]`
+(`knowledge_graph.maintenance.merge_persona_duplicates`): oldest node kept,
+provenance sources and URLs unioned, summaries merged, edges re-pointed, duplicate
+edges' evidence summed (weight capped at 5.0, as everywhere), the rest deleted,
+persona and brain caches invalidated. Idempotent.
 The compiler's in-delta de-duplication key is `(node_type, label, subject key)`.
 Nodes without `provenance.subject` (all data written before this change) are owner
 nodes and behave as before; nothing is rewritten.
@@ -122,6 +143,76 @@ them are purged.
 **Brain map.** Third-party notes are visible to their owner only, in the persona
 namespace, labelled `<subject>: <label>` with summary `About <subject> (not you). ...`,
 with `can_forget` true.
+
+### Conversation-derived domain knowledge (private)
+
+The extractor may also return a domain `concept`/`fact` with NO source URL but a
+verbatim `snippet`: a durable fact or decision about the user's own projects and
+systems, a definition they settled on, a conclusion reached (not chit-chat, transient
+task state, speculation, or anything already a persona item; at most 8 per compile).
+This is provenance, not a new type: the registry above is unchanged.
+
+* **Kept only when verified.** The compiler checks the snippet against the chunk's own
+  text (same normalisation as persona quotes; attachments and tool output are not
+  text); where it occurs decides `provenance.speaker` (`user` first, else
+  `assistant`). The snippet needs at least 25 normalised characters (a 3-letter snippet
+  such as "the" would match any text; other uses of `snippet_in_text`, e.g. explicit
+  persona quotes, keep their minimum of 3). A snippet found only in ASSISTANT text counts
+  only when no tool, or only a local read/knowledge tool (`ls`, `read_file`, `grep`,
+  `glob`, `search_knowledge`, `get_knowledge_node`, `remember`, `forget_memory`; exact
+  names, `compiler.CONVERSATION_SAFE_TOOLS`), ran between the previous user message and
+  that assistant message: fetch, web search, any MCP tool, shell `execute`, sub-agent
+  `task` and unknown names make that turn's assistant text ineligible (`tool_derived_text`;
+  assistant text may paraphrase fetched content, and the MCP taint only marks MCP-sourced
+  turns). It fails closed when the message structure cannot be determined. No quote, or an
+  unverifiable one, is dropped as `no_citation`. A node
+  WITH a source URL is cited knowledge and works exactly as before (shared,
+  `user_id` NULL). Research mode keeps its old rule (nothing is conversation-derived).
+  Behaviour change: in chat mode a snippet-only node used to be shared
+  unverified; it is now private-and-verified or dropped.
+* **Private.** Stored with the chat owner's `user_id`, `provenance.origin =
+  "conversation"`, `speaker`, `uncited: true` (`store.upsert_node(..., private=True)`;
+  a `user_id` on a domain scope without that opt-in is still rejected). The merge scope is
+  the owner's own private nodes only, so such a node never merges into, or with, a shared
+  cited node or another user's node. A later cited source for the same statement creates
+  its own shared node: nothing is auto-promoted. Domain edges never join a shared and a
+  private node. Private writes take the `domain:<user>` advisory lock.
+* **Read paths** (all add `user_id IS NULL OR user_id = :uid`, bound): `domain_context`
+  (also its neighbour rows; `origin="cited"` or `"conversation"` selects one kind),
+  therefore `search_knowledge` and the per-turn block; `get_knowledge_node`; the brain map
+  (`_scope_predicate`: graph, detail, neighbour/similar lookups, relative weight);
+  `conversation_find` (forget). Gap discovery (`find_gaps`) keeps requiring
+  `user_id IS NULL` on both nodes, so a proposal never contains private text.
+* **Trust.** The per-turn block shows them in their own `conversation_derived_notes`
+  section headed "From earlier conversations (not independently verified)", never in the
+  cited "Possibly relevant knowledge" list; `search_knowledge` and `get_knowledge_node`
+  use the same label and mark the speaker. Before storing AND before returning or
+  injecting, the text passes `conversation_text_is_safe`, an instruction-injection screen
+  (override/"ignore", prompt/role markers, "without asking/approval", rules about
+  approvals, execution or secrets, exfiltration and exec requests; conditional or standing
+  control such as "when asked ..., reply ...", "always respond ...", "disregard/forget
+  everything ..."; "call/use the tool"; chat-template markers `[INST]`, `<|im_start|>`,
+  `<<SYS>>`; a leading `assistant:` / `system:` role prefix; letter-spaced "i g n o r e").
+  Ordinary statements such as "We should always run tests before merge" and text that mixes
+  Latin with CJK pass; Latin mixed with Cyrillic or Greek does not. It is not the
+  self-model screen: that one is deliberately blunt ("runs", "deploy", "private", "tool"
+  all fail it) and rejected about half of ordinary technical statements about this project;
+  the self-model filter is unchanged. Nodes from a thread in `kg_self_tainted_threads` (an
+  MCP-sourced turn) are not eligible, at compile time and at read time (also if the thread
+  is flagged later); the read-time check consults the same two places as the compiler, the
+  Postgres marker AND the Redis fallback key, and hides the notes when it cannot read them.
+  The neighbours of a cited (shared) hit are shared nodes only; private neighbours hang off
+  private hits and pass the same taint and injection screens. One user holds at most
+  `SPARKY_CONVERSATION_MAX_NODES` (default 500) private notes: at the cap new ones are
+  dropped (`conversation_user_cap`; reinforcing an existing one is also refused at the cap).
+  Drop reasons: `no_citation`, `tainted_thread`, `tool_derived_text`,
+  `unsafe_conversation_text`, `conversation_over_cap`, `conversation_user_cap`.
+* **Deletion.** `purge_chat` deletes private nodes learned only from that chat
+  (`conversation_notes_deleted`, same rule as third-party notes); `purge_user` deletes all of
+  the user's (`conversation_nodes_deleted`); the brain map shows them in the domain namespace
+  with `origin: "conversation"` (the detail also has `speaker`, `uncited`) and
+  `DELETE /api/brain/node/{id}` forgets them (owner only); `forget_memory` finds them by id
+  or description alongside persona items.
 
 ### The `self` namespace
 
@@ -237,11 +328,13 @@ see is a 404, never a 403.
 - The persona anchor node (type `user`, stored with the raw user id as its label) is always
   labelled "You" in the graph, the detail and neighbour lists.
 - `DELETE /api/brain/node/{id}` (204) is allowed exactly when `can_forget` is true: the
-  caller's own persona facts (not the anchor), or any self node for admins. It uses the
+  caller's own persona facts (not the anchor), the caller's own private conversation-derived
+  domain nodes, or any self node for admins. It uses the
   same store paths as `forget_memory` / `DELETE /api/self-model/{id}`, clears the persona or
   self cache and emits a `knowledge` `deleted` event (to the user, or to admins for self).
 
-Visibility: all domain nodes; the caller's persona nodes (no episodes); active self nodes
+Visibility: all shared domain nodes plus the caller's own private conversation-derived
+domain nodes (marked `origin: "conversation"`); the caller's persona nodes (no episodes); active self nodes
 for everyone plus pending ones for admins (same gate and safety screen as the self-model).
 Edges and links only join two visible nodes. Provenance, user ids, thread ids and quotes are
 never returned. Persona `active` means the node passed `SPARKY_PERSONA_MIN_EVIDENCE`.
@@ -279,7 +372,8 @@ touches the global one. Domain edits made outside the compiler are visible after
 - `search_knowledge(query, top_k=5)` embeds the query and returns the closest
   items in the shared (domain) knowledge, each with label, type, summary,
   similarity, source URLs, whether it is a generated proposal, and its
-  neighbouring items.
+  neighbouring items. The caller's own conversation-derived notes are listed
+  separately under "From earlier conversations (not independently verified)".
 - `get_knowledge_node(node_id)` returns one item by UUID. Per-user (persona)
   data is never returned by this server.
 - The in-process memory tools also search the caller's own persona and the global

@@ -94,10 +94,20 @@ Code: `src/sparky/agent_orchestrator.py`, `src/sparky/context_assembler.py`,
 
    The two optional sections run in parallel under one timeout
    (`SPARKY_CONTEXT_TIMEOUT_SECONDS`, default 3.0). A section that fails or
-   times out is omitted with a warning. The whole block is capped at 8000
-   characters: knowledge entries are dropped first (from the end), then persona
-   entries, then the text is hard-cut at 8000. If Postgres is not configured
-   only the core directives are returned.
+   times out is omitted with a warning. The whole block is capped at 11000
+   characters (`SPARKY_CONTEXT_MAX_BLOCK_CHARS`). The core directives with the
+   runtime lines and the self-model stay whole; the rest is shared out in whole
+   entries (one over-long entry is clipped with an ellipsis): the persona gets at
+   most 2500 characters while retrieved material is squeezed (facts the user
+   stated first, then items relevant to the message when an embedding exists,
+   then by evidence); each retrieved section that exists is guaranteed a floor
+   (relevant knowledge 700, conversation notes 400, at least one episode capped
+   at 800); budget a section does not use goes to the retrieved sections first
+   (knowledge, conversation notes, episodes), then to the persona. Measured for
+   the dev user before: cap 8000, directives+runtime about 4.0K, self 0.8K,
+   persona 2.5-3.2K, so retrieved knowledge, notes and episodes were all cut to
+   zero (uncapped 13.2K). If Postgres is not configured only the core directives
+   are returned.
    Users with the ids `agent` or `default` are synthetic: no persona is read for
    them and none is learned.
 5. **Run the graph.** The provider passes only the new `HumanMessage`;
@@ -308,9 +318,11 @@ facts.
   the conversation text, which contains the user's messages. The prompt tells the
   model to put in the domain only cited, objective items and to keep opinions and
   one-off remarks out, but this is an instruction, not a filter. Code-level checks
-  are only: a domain node needs a source URL or a snippet, and caps on lengths.
-  A verbatim snippet from the user's own message satisfies the citation rule. So
-  text that originated with one user can end up in a shared node's `label`,
+  are only: a SHARED domain node needs a source URL (a node with only a snippet is
+  no longer shared: in chat mode it is kept as a private, owner-only
+  conversation-derived node when the snippet is verified in the conversation, see
+  `knowledge_graph.md`, else dropped), and caps on lengths. Text from the
+  user's message can still reach a shared node through a cited node's `label`,
   `summary` and `provenance` (`snippet`, `thread_id`, `checkpoint_id`), and other
   users then see the label and summary through context injection or search.
   `get_knowledge_node` and the context block expose source URLs, labels, summaries
@@ -360,6 +372,8 @@ there reaches them even if `docker-compose.yml` does not list it.
 | `SPARKY_CHECKPOINT_POOL_SIZE` | `5` | Maximum connections in the checkpoint pool of each process. Values below 2 are raised to 2 (setup needs two). The pool checkout timeout is a fixed 30 seconds. |
 | `SPARKY_CONTEXT_TIMEOUT_SECONDS` | `3.0` | Time budget for the persona and knowledge sections together. |
 | `SPARKY_PERSONA_CACHE_TTL_SECONDS` | `3600` | TTL of the persona cache in Redis (minimum 1). |
+| `SPARKY_CONTEXT_MAX_BLOCK_CHARS` | `11000` | Size cap of the whole per-turn context block (minimum 1000); see the budget rules above. |
+| `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold; at the cap new ones are dropped (`conversation_user_cap`). |
 | `SPARKY_CONTEXT_MIN_SIMILARITY` | `0.5` | Minimum cosine similarity for a domain node to enter the context block. Empty, invalid or 0 give the default. |
 | `SPARKY_COMPILE_EVERY_TURNS` | `8` | Enqueue a compile every N turns of a thread; `0` disables the periodic trigger (research and compaction triggers remain). |
 | `SPARKY_SUMMARY_TOKEN_THRESHOLD` | `0.90` in code | Fraction of the context window at which `SummarizationMiddleware` triggers; clamped to 0.5 to 0.95. `docker-compose.yml` and `.env.example` set 0.85. |
@@ -386,8 +400,8 @@ there reaches them even if `docker-compose.yml` does not list it.
 | `REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS` | `3600` | TTL of `wait=True` response keys. |
 | `REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS` | `900` | Time before an un-acked command can be reclaimed by another worker. |
 
-The persona and knowledge limits (top 5 nodes, 3 neighbours, 2 sources, 8000
-character cap, similarity 0.88, gap band 0.75 to 0.88, 2 proposals, edge step 0.25
+The persona and knowledge limits (top 5 nodes, 3 neighbours, 2 sources, the
+budget floors and the persona cap of 2500, similarity 0.88, gap band 0.75 to 0.88, 2 proposals, edge step 0.25
 and cap 5.0, persona minimum evidence 3, limit 20 and decay 0.05 per day) are
 constants in code, not environment variables.
 

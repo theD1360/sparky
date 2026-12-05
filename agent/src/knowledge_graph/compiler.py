@@ -25,11 +25,23 @@ from events.resource_events import emit_resource_event
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph.brain import invalidate_brain_cache
 from knowledge_graph.schema import (
+    CONVERSATION_NODE_TYPES,
+    DROP_CONVERSATION_CAP,
+    DROP_CONVERSATION_USER_CAP,
+    DROP_TOOL_DERIVED_TEXT,
+    MIN_CONVERSATION_SNIPPET_CHARS,
+    conversation_max_nodes,
+    DROP_NO_CITATION,
+    DROP_TAINTED_THREAD,
+    DROP_UNSAFE_CONVERSATION_TEXT,
+    MAX_CONVERSATION_NODES_PER_COMPILE,
+    ORIGIN_CONVERSATION,
     PERSONA_DEFAULT_RELATION,
     USER_ANCHOR_KEY,
     EdgeCandidate,
     GraphDelta,
     NodeCandidate,
+    conversation_text_is_safe,
     subject_is_owner,
     subject_provenance,
 )
@@ -172,15 +184,28 @@ def _delta_from_result(result: Any) -> GraphDelta:
 EXTRACTOR_SYSTEM_PROMPT = f"""\
 You maintain a three-namespace knowledge graph from conversations with a user.
 
-DOMAIN namespace (objective knowledge):
-- Add {_kg_types.format_node_types('domain')} nodes ONLY when backed by a cited finding: provide the
-  source URLs and/or a short verbatim snippet. No citation means no node.
+DOMAIN namespace (objective knowledge), two kinds of node:
+(a) CITED knowledge: add {_kg_types.format_node_types('domain')} nodes ONLY when backed by a
+    cited finding: provide the source URLs (and a short verbatim snippet). It is
+    shared with every user.
+(b) CONVERSATION-DERIVED knowledge (chat mode only): a durable fact or decision
+    about the user's own projects and systems, a definition the user and the
+    assistant settled on, or a conclusion they reached. Use node_type 'concept'
+    or 'fact', leave source_urls EMPTY and set 'snippet' to a short quote copied
+    EXACTLY from a "User:" or "Assistant:" line that states it (a node without an
+    exact quote is discarded). These stay PRIVATE to this user, so project
+    specifics are fine here, but still no credentials, secrets or tokens. NOT:
+    chit-chat, transient task state ("running tests now"), speculation or open
+    questions, opinions, anything the user said about themself (that is a
+    persona item) or anything already captured as a persona item. At most
+    {MAX_CONVERSATION_NODES_PER_COMPILE} per conversation.
 - Connect domain nodes with {_kg_types.format_relations('domain')} edges,
-  referencing nodes by key.
+  referencing nodes by key. Never connect a cited node to a conversation-derived
+  one.
 - Never add speculation, and never put the user's opinions in the domain.
 
-Domain knowledge must be general, reusable facts and concepts that would be
-true and useful to anyone. It is shared with EVERY user of this system, so:
+CITED domain knowledge must be general, reusable facts and concepts that would
+be true and useful to anyone. It is shared with EVERY user of this system, so:
 - Never record personal data, credentials, secrets, tokens, private identifiers
   (names, emails, account or customer ids, internal hostnames), file contents
   verbatim, or anything specific to the user's private affairs as domain
@@ -427,6 +452,102 @@ class _Segment:
     index: int  # position in the (summary-free) message list
     line: str  # "User: ..." / "Assistant: ..."
     user_text: str  # the user's own typed words ("" for assistant messages)
+    assistant_text: str = ""  # the assistant's words ("" for user messages)
+    # False when a tool outside CONVERSATION_SAFE_TOOLS ran between the previous
+    # user message and this assistant message (or that cannot be determined).
+    assistant_safe: bool = True
+
+
+# Tools whose use leaves an assistant turn's text eligible as a source of
+# conversation-derived notes: the built-in LOCAL file tools and the agent's own
+# memory/knowledge tools (exact names; an MCP-prefixed variant is an MCP tool).
+# Everything else (fetch, web search, any MCP server tool, shell ``execute``,
+# sub-agent ``task``, unknown names) may carry fetched content into the reply.
+CONVERSATION_SAFE_TOOLS = frozenset(
+    {
+        "ls", "read_file", "grep", "glob",
+        "search_knowledge", "get_knowledge_node", "remember", "forget_memory",
+    }
+)
+
+
+def _tool_call_names(message: Any) -> Optional[List[str]]:
+    """Names of the tool calls an AI message makes; ``None`` when a call's name
+    cannot be determined (the caller then fails closed)."""
+    names: List[str] = []
+
+    def add(name: Any) -> bool:
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+            return True
+        return False
+
+    def get(key: str) -> Any:
+        value = getattr(message, key, None)
+        if value is None and isinstance(message, dict):
+            value = message.get(key)
+        return value
+
+    calls = get("tool_calls")
+    if calls is not None and not isinstance(calls, (list, tuple)):
+        return None
+    for call in calls or []:
+        name = call.get("name") if isinstance(call, dict) else getattr(call, "name", None)
+        if not add(name):
+            return None
+    extra = get("additional_kwargs")
+    if isinstance(extra, dict) and extra.get("tool_calls"):
+        raw = extra["tool_calls"]
+        if not isinstance(raw, (list, tuple)):
+            return None
+        for call in raw:
+            fn = call.get("function") if isinstance(call, dict) else None
+            name = (fn or {}).get("name") if isinstance(fn, dict) else None
+            if not add(name or (call.get("name") if isinstance(call, dict) else None)):
+                return None
+    content = get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in (
+                "tool_use", "function_call", "server_tool_use", "tool_call",
+            ):
+                if not add(part.get("name")):
+                    return None
+    return names
+
+
+def _assistant_turn_is_local(messages: Sequence[Any], index: int) -> bool:
+    """True when every tool used between the last user message before
+    ``messages[index]`` and that AI message (inclusive) is in
+    ``CONVERSATION_SAFE_TOOLS``, or none was used. Fails closed: no preceding
+    user message in the range, an unknown role, a tool result without a name or
+    a tool call whose name cannot be read all count as NOT local."""
+    start = None
+    for j in range(index - 1, -1, -1):
+        role = _message_role(messages[j])
+        if role == "human" and not _is_skipped_message(messages[j]):
+            start = j
+            break
+    if start is None:
+        return False
+    for m in messages[start + 1 : index + 1]:
+        role = _message_role(m)
+        if role == "ai":
+            names = _tool_call_names(m)
+            if names is None or any(n not in CONVERSATION_SAFE_TOOLS for n in names):
+                return False
+        elif role in ("tool", "function"):
+            name = getattr(m, "name", None)
+            if name is None and isinstance(m, dict):
+                name = m.get("name")
+            if not isinstance(name, str) or name not in CONVERSATION_SAFE_TOOLS:
+                return False
+        elif role == "human":
+            if not _is_skipped_message(m):
+                return False
+        elif role != "system" and not _is_skipped_message(m):
+            return False
+    return True
 
 
 def _chat_segments(messages: Sequence[Any]) -> List[_Segment]:
@@ -443,12 +564,19 @@ def _chat_segments(messages: Sequence[Any]) -> List[_Segment]:
         if not body:
             continue
         label = "User" if role == "human" else "Assistant"
-        user_text = ""
+        user_text = assistant_text = ""
+        safe = True
         if role == "human":
             user_text = body.replace(UNTRUSTED_MARKER, " ").replace(
                 TRUNCATION_MARKER, " "
             )
-        out.append(_Segment(i, f"{label}: {body}", user_text))
+        else:
+            assistant_text = body.replace(TRUNCATION_MARKER, " ")
+            try:
+                safe = _assistant_turn_is_local(messages, i)
+            except Exception:
+                safe = False
+        out.append(_Segment(i, f"{label}: {body}", user_text, assistant_text, safe))
     return out
 
 
@@ -482,16 +610,24 @@ def normalize_for_match(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
-def snippet_in_user_text(snippet: str, user_text: str) -> bool:
-    """True when ``snippet`` occurs in the user's own typed words."""
+def snippet_in_text(
+    snippet: str, text: str, min_chars: int = MIN_SNIPPET_CHARS
+) -> bool:
+    """True when ``snippet`` occurs verbatim (case/whitespace-insensitive) in
+    ``text`` and has at least ``min_chars`` normalised characters."""
     from knowledge_graph.schema import sanitize_text
 
     needle = normalize_for_match(snippet)
-    if len(needle) < MIN_SNIPPET_CHARS:
+    if len(needle) < max(min_chars, MIN_SNIPPET_CHARS):
         return False
-    return needle in normalize_for_match(user_text) or needle in normalize_for_match(
-        sanitize_text(user_text)
+    return needle in normalize_for_match(text) or needle in normalize_for_match(
+        sanitize_text(text)
     )
+
+
+def snippet_in_user_text(snippet: str, user_text: str) -> bool:
+    """True when ``snippet`` occurs in the user's own typed words."""
+    return snippet_in_text(snippet, user_text)
 
 
 def build_text(messages: Sequence[Any], mode: str, max_chars: int) -> str:
@@ -1138,7 +1274,7 @@ class GraphCompiler:
             if not text.strip():
                 return {"status": "skipped", "reason": "empty"}
             # (text, user_text, cursor id after this chunk, messages in range)
-            plan = [(text, "", None)]
+            plan = [(text, "", None, "", "")]
         else:
             segments = _chat_segments(messages)
             if not segments:
@@ -1168,8 +1304,10 @@ class GraphCompiler:
         total = _stats()
         total["chunks"] = 0
         total["partial"] = False
+        # Conversation-derived domain nodes one compile may keep (all chunks).
+        state["conversation_budget"] = MAX_CONVERSATION_NODES_PER_COMPILE
         limit = _max_chunks()
-        for n, (text, user_text, cursor_id) in enumerate(plan):
+        for n, (text, user_text, cursor_id, assistant_text, tool_text) in enumerate(plan):
             if n >= limit:
                 total["partial"] = True
                 break
@@ -1183,6 +1321,7 @@ class GraphCompiler:
             stats = await self._compile_chunk(
                 thread_id, checkpoint_id, mode, user_id, redis, state,
                 text, user_text, cursor_key, cursor_id, all_messages, len(plan) == 1,
+                assistant_text, tool_text,
             )
             _merge_stats(total, stats)
             total["chunks"] += 1
@@ -1200,8 +1339,9 @@ class GraphCompiler:
         messages: Sequence[Any],
         max_chars: int,
         thread_id: str,
-    ) -> List[Tuple[str, str, Optional[str]]]:
-        """``[(extractor text, user typed text, cursor id after the chunk)]``.
+    ) -> List[Tuple[str, str, Optional[str], str, str]]:
+        """``[(extractor text, user typed text, cursor id after the chunk,
+        assistant text)]``.
 
         The cursor id of the last chunk is the newest message id of the range;
         earlier chunks end at the last message id inside them. When a chunk
@@ -1215,8 +1355,16 @@ class GraphCompiler:
             if final_id:
                 break
         if len(chunks) == 1:
-            return [(_chunk_text(chunks[0]), _user_text(chunks[0]), final_id)]
-        plan: List[Tuple[str, str, Optional[str]]] = []
+            return [
+                (
+                    _chunk_text(chunks[0]),
+                    _user_text(chunks[0]),
+                    final_id,
+                    _assistant_text(chunks[0]),
+                    _tool_assistant_text(chunks[0]),
+                )
+            ]
+        plan: List[Tuple[str, str, Optional[str], str, str]] = []
         floor = -1
         for chunk in chunks[:-1]:
             end = chunk[-1].index
@@ -1231,10 +1379,34 @@ class GraphCompiler:
                     "keeping only the newest %d chars", thread_id, max_chars,
                 )
                 text = _chunk_text(segments_all := [s for c in chunks for s in c])
-                return [(text[-max_chars:], _user_text(segments_all), final_id)]
-            plan.append((_chunk_text(chunk), _user_text(chunk), cid))
+                return [
+                    (
+                        text[-max_chars:],
+                        _user_text(segments_all),
+                        final_id,
+                        _assistant_text(segments_all),
+                        _tool_assistant_text(segments_all),
+                    )
+                ]
+            plan.append(
+                (
+                    _chunk_text(chunk),
+                    _user_text(chunk),
+                    cid,
+                    _assistant_text(chunk),
+                    _tool_assistant_text(chunk),
+                )
+            )
             floor = end
-        plan.append((_chunk_text(chunks[-1]), _user_text(chunks[-1]), final_id))
+        plan.append(
+            (
+                _chunk_text(chunks[-1]),
+                _user_text(chunks[-1]),
+                final_id,
+                _assistant_text(chunks[-1]),
+                _tool_assistant_text(chunks[-1]),
+            )
+        )
         logger.info(
             "kg compile thread=%s: range exceeds %d chars, processing in %d chunks",
             thread_id, max_chars, len(plan),
@@ -1255,6 +1427,8 @@ class GraphCompiler:
         cursor_id: Optional[str],
         all_messages: Sequence[Any],
         single: bool,
+        assistant_text: str = "",
+        tool_assistant_text: str = "",
     ) -> Dict[str, Any]:
         state["committed"] = False
         want_episode = mode != "research" and bool(user_id)
@@ -1325,7 +1499,21 @@ class GraphCompiler:
             self._anchor_edges(owner_nodes, owner_edges) if owner_nodes else []
         )
         explicit_keys = {n.key for n in persona_nodes if n.explicit}
-        domain_nodes = delta.domain_nodes
+        # Cited domain nodes (a source URL, or any research-mode node) stay
+        # shared exactly as before. A chat node with only a quote is
+        # conversation-derived: kept PRIVATE to this user when the quote is
+        # verified, screened and within the cap, else dropped.
+        shared_domain = list(delta.domain_nodes)
+        private_domain: List[NodeCandidate] = []
+        if mode != "research":
+            shared_domain = [n for n in delta.domain_nodes if n.source_urls]
+            private_domain = await self._eligible_conversation_nodes(
+                [n for n in delta.domain_nodes if not n.source_urls],
+                user_id, thread_id, user_text, assistant_text, redis, state, stats,
+                tool_assistant_text,
+            )
+        private_keys = {n.key for n in private_domain}
+        domain_nodes = shared_domain + private_domain
         domain_edges = delta.domain_edges
         episode = delta.episode if want_episode else None
         if not (
@@ -1364,8 +1552,12 @@ class GraphCompiler:
         async with self.store.session() as session:
             # Serialise node find-then-write per scope. Fixed order: domain,
             # then self, then persona, so concurrent compiles cannot deadlock.
-            if domain_nodes:
+            if shared_domain:
                 await self.store.lock_scope("domain", session=session)
+            if private_domain:
+                await self.store.lock_scope(
+                    "domain", user_id, private=True, session=session
+                )
             if self_nodes:
                 await self.store.lock_scope("self", session=session)
             if persona_nodes or episode is not None:
@@ -1373,21 +1565,43 @@ class GraphCompiler:
 
             domain_ids: Dict[str, Any] = {}
             persona_ids: Dict[str, Any] = {}
+            private_ids = set()
             for node, vec in zip(domain_nodes, domain_vecs):
+                private = node.key in private_keys
+                prov = _node_provenance(thread_id, checkpoint_id, node)
+                extra = {}
+                if private:
+                    # Private to this user: its own merge scope, so it never
+                    # merges into (or with) a shared cited node or another
+                    # user's node.
+                    prov.update(
+                        {
+                            "origin": ORIGIN_CONVERSATION,
+                            "speaker": node.speaker,
+                            "uncited": True,
+                        }
+                    )
+                    extra = {"user_id": user_id, "private": True}
                 node_id, created = await self.store.upsert_node(
                     "domain",
                     node.node_type,
                     node.label,
                     node.summary,
                     vec,
-                    _node_provenance(thread_id, checkpoint_id, node),
+                    prov,
                     session=session,
+                    **extra,
                 )
                 domain_ids[node.key] = node_id
-                stats["domain_changed"] = True
+                if private:
+                    private_ids.add(node_id)
+                    stats["persona_changed"] = True  # retires the user's brain map
+                else:
+                    stats["domain_changed"] = True
                 if created:
                     stats["nodes_created"] += 1
-                    new_domain_ids.append(node_id)
+                    if not private:
+                        new_domain_ids.append(node_id)
                 else:
                     stats["nodes_merged"] += 1
             for node, vec in zip(self_nodes, self_vecs):
@@ -1435,6 +1649,12 @@ class GraphCompiler:
                     src, dst = ids.get(edge.source_key), ids.get(edge.target_key)
                     if src is None or dst is None or src == dst:
                         continue
+                    if namespace == "domain" and (
+                        (src in private_ids) != (dst in private_ids)
+                    ):
+                        # Never link a shared node to a private one: the private
+                        # text would show up as a neighbour for everybody.
+                        continue
                     ident = (src, dst, edge.relation)
                     if ident in seen:
                         continue
@@ -1462,7 +1682,7 @@ class GraphCompiler:
                     stats[
                         "edges_created" if res["created"] else "edges_reinforced"
                     ] += 1
-                    if namespace == "persona":
+                    if namespace == "persona" or src in private_ids:
                         stats["persona_changed"] = True
                     else:
                         stats["domain_changed"] = True
@@ -1492,6 +1712,92 @@ class GraphCompiler:
         return stats
 
     # -- self namespace -------------------------------------------------------
+
+    async def _eligible_conversation_nodes(
+        self,
+        nodes: List[NodeCandidate],
+        user_id: Optional[str],
+        thread_id: str,
+        user_text: str,
+        assistant_text: str,
+        redis: Any,
+        state: Dict[str, Any],
+        stats: Dict[str, Any],
+        tool_assistant_text: str = "",
+    ) -> List[NodeCandidate]:
+        """Candidates without a source URL that may become PRIVATE conversation-
+        derived knowledge: a concept/fact whose snippet occurs verbatim in this
+        chunk (the speaker is taken from where it occurs: the user's words win,
+        else the assistant's words of a turn that used no tool or only local
+        read/knowledge tools, see ``CONVERSATION_SAFE_TOOLS``; a snippet found
+        only in assistant text of any other tool-using turn is
+        ``tool_derived_text``), from a thread that never carried an MCP-sourced
+        turn, whose text passes the instruction-injection screen, within the
+        per-compile cap. Everything else is dropped and counted (an unverifiable
+        or missing quote is ``no_citation``). Sets ``node.speaker``."""
+        if not nodes:
+            return []
+        drops: Dict[str, int] = stats.setdefault("drops", {})
+
+        def drop(reason: str, n: int = 1) -> None:
+            drops[reason] = drops.get(reason, 0) + n
+
+        verified: List[NodeCandidate] = []
+        min_chars = MIN_CONVERSATION_SNIPPET_CHARS
+        for node in nodes:
+            speaker = None
+            tool_derived = False
+            if node.node_type in CONVERSATION_NODE_TYPES and node.snippet:
+                if snippet_in_text(node.snippet, user_text, min_chars):
+                    speaker = "user"
+                elif snippet_in_text(node.snippet, assistant_text, min_chars):
+                    speaker = "assistant"
+                elif snippet_in_text(node.snippet, tool_assistant_text, min_chars):
+                    tool_derived = True
+            if tool_derived:
+                drop(DROP_TOOL_DERIVED_TEXT)
+                continue
+            if speaker is None:
+                drop(DROP_NO_CITATION)
+                continue
+            node.speaker = speaker
+            verified.append(node)
+        if not verified:
+            return []
+        if not user_id:  # no owner to keep it private for
+            drop(DROP_NO_CITATION, len(verified))
+            return []
+        if await self._self_thread_tainted(redis, thread_id):
+            drop(DROP_TAINTED_THREAD, len(verified))
+            logger.info(
+                "kg compile thread=%s: conversation-derived knowledge ignored "
+                "(thread has MCP-sourced turns)", thread_id,
+            )
+            return []
+        # Per-user cap on stored private notes (a failed count fails closed).
+        try:
+            room = conversation_max_nodes() - await self.store.count_conversation_nodes(
+                user_id
+            )
+        except Exception:
+            logger.warning("Could not count conversation notes", exc_info=True)
+            room = 0
+        out: List[NodeCandidate] = []
+        for node in verified:
+            if not conversation_text_is_safe(node.label, node.summary, node.snippet):
+                drop(DROP_UNSAFE_CONVERSATION_TEXT)
+                continue
+            if len(out) >= room:
+                drop(DROP_CONVERSATION_USER_CAP)
+                continue
+            if state.get("conversation_budget", MAX_CONVERSATION_NODES_PER_COMPILE) <= 0:
+                drop(DROP_CONVERSATION_CAP)
+                continue
+            state["conversation_budget"] = (
+                state.get("conversation_budget", MAX_CONVERSATION_NODES_PER_COMPILE) - 1
+            )
+            out.append(node)
+        return out
 
     async def _self_thread_tainted(self, redis: Any, thread_id: str) -> bool:
         """True when the thread ever carried an MCP-sourced turn.
@@ -1985,6 +2291,20 @@ def _stats() -> Dict[str, Any]:
 
 def _user_text(chunk: Sequence[_Segment]) -> str:
     return "\n".join(s.user_text for s in chunk if s.user_text)
+
+
+def _assistant_text(chunk: Sequence[_Segment]) -> str:
+    """Assistant words from turns that used no tool or only local ones."""
+    return "\n".join(
+        s.assistant_text for s in chunk if s.assistant_text and s.assistant_safe
+    )
+
+
+def _tool_assistant_text(chunk: Sequence[_Segment]) -> str:
+    """Assistant words from turns that used some other tool (or unknown)."""
+    return "\n".join(
+        s.assistant_text for s in chunk if s.assistant_text and not s.assistant_safe
+    )
 
 
 _SUM_KEYS = (

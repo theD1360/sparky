@@ -7,6 +7,7 @@ caller (the compiler) can run many operations in ONE transaction; with
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -19,7 +20,12 @@ from sqlalchemy import text
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph.schema import (
     EPISODE_NODE_TYPE,
+    ORIGIN_CONVERSATION,
     PERSONA_NODE_TYPES,
+    conversation_text_is_safe,
+    is_conversation_provenance,
+    normalize_label,
+    owner_name_variants,
     subject_key_of,
 )
 from knowledge_graph.self_model import (
@@ -55,6 +61,16 @@ def persona_min_evidence() -> int:
     return value if value > 0 else DEFAULT_PERSONA_MIN_EVIDENCE
 
 
+# Predicate (on kg_nodes columns) true when none of a conversation-derived node's
+# source threads ever carried an MCP-sourced turn (``kg_self_tainted_threads``).
+_NOT_TAINTED_SQL = """NOT EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(provenance->'sources') = 'array'
+                 THEN provenance->'sources' ELSE '[]'::jsonb END) src
+        JOIN kg_self_tainted_threads tt ON tt.thread_id = src->>'thread_id'
+    )"""
+
 # Node types a new node may be merged into (never generated proposals).
 _MERGEABLE_TYPES = list(_kg_types.mergeable_node_types())
 
@@ -84,6 +100,18 @@ def _subject_fields(new: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _conversation_fields(new: Dict[str, Any]) -> Dict[str, Any]:
+    """Provenance of a conversation-derived (private) domain node: where it came
+    from, who said it, and that no source backs it."""
+    if new.get("origin") != ORIGIN_CONVERSATION:
+        return {}
+    return {
+        "origin": ORIGIN_CONVERSATION,
+        "speaker": new.get("speaker") or "user",
+        "uncited": True,
+    }
+
+
 def merge_node_provenance(
     existing: Optional[Dict[str, Any]], new: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -95,11 +123,18 @@ def merge_node_provenance(
     """
     entry = _source_entry(new)
     if not existing:
-        first = {**entry, **_subject_fields(new), "sources": [dict(entry)]}
+        first = {
+            **entry,
+            **_subject_fields(new),
+            **_conversation_fields(new),
+            "sources": [dict(entry)],
+        }
         if new.get("self"):
             first["self"] = merge_self_provenance(None, new["self"])
         return first
     merged = dict(existing)
+    if existing.get("origin") == ORIGIN_CONVERSATION and new.get("speaker") == "user":
+        merged["speaker"] = "user"  # the user said it at least once
     if new.get("self") or existing.get("self"):
         merged["self"] = merge_self_provenance(existing.get("self"), new.get("self"))
     sources = [dict(s) for s in (existing.get("sources") or [])]
@@ -124,14 +159,28 @@ def _merge_summary(existing: Optional[str], new: Optional[str]) -> str:
     return (existing + "\n" + new)[:SUMMARY_CAP]
 
 
-def _check_scope(namespace: str, user_id: Optional[str]) -> None:
-    """Domain and self nodes are global (no user); persona nodes need an owner."""
+def _check_scope(
+    namespace: str, user_id: Optional[str], private: bool = False
+) -> None:
+    """Domain and self nodes are global (no user); persona nodes need an owner.
+
+    ``private=True`` (domain only) is the explicit opt-in for a PRIVATE domain
+    node: knowledge learned from one user's conversations, stored with that
+    ``user_id`` and visible to that user alone. A ``user_id`` on a domain scope
+    without the opt-in is still rejected, so shared knowledge can never be
+    written (or matched) as private by accident.
+    """
     if namespace == "persona":
         if not user_id:
             raise ValueError("persona namespace requires a user_id")
-    elif namespace in ("domain", "self"):
+    elif namespace == "domain":
+        if private and not user_id:
+            raise ValueError("a private domain scope requires a user_id")
+        if user_id is not None and not private:
+            raise ValueError("domain namespace must not have a user_id")
+    elif namespace == "self":
         if user_id is not None:
-            raise ValueError(f"{namespace} namespace must not have a user_id")
+            raise ValueError("self namespace must not have a user_id")
     else:
         raise ValueError(f"unknown namespace: {namespace!r}")
 
@@ -139,8 +188,11 @@ def _check_scope(namespace: str, user_id: Optional[str]) -> None:
 class KGStore:
     """Persistence operations for kg_nodes and kg_edges."""
 
-    def __init__(self, db_manager: Any):
+    def __init__(self, db_manager: Any, redis_client: Any = None):
         self.db_manager = db_manager
+        # Only for the read-time taint fallback (see ``_tainted_threads_among``);
+        # resolved lazily from the shared bus client when not given.
+        self._redis_client = redis_client
 
     # -- session handling -------------------------------------------------
 
@@ -158,20 +210,24 @@ class KGStore:
         namespace: str,
         user_id: Optional[str] = None,
         *,
+        private: bool = False,
         session: Any,
     ) -> None:
         """Take a transaction-scoped advisory lock for one node scope.
 
-        One lock for the domain namespace, one for the global self namespace, one
-        per user for persona. Callers
+        One lock for the shared domain namespace, one per user for that user's
+        PRIVATE domain nodes (``private=True``), one for the global self
+        namespace, one per user for persona. Callers
         that run find-then-insert / read-modify-write node sequences must hold
         it so concurrent writers serialise. Released at commit/rollback. When
-        taking several, take domain first, then self, then persona.
+        taking several, take domain first (shared, then private), then self,
+        then persona.
         """
-        _check_scope(namespace, user_id)
-        scope = (
-            namespace if namespace in ("domain", "self") else f"persona:{user_id}"
-        )
+        _check_scope(namespace, user_id, private)
+        if namespace == "domain":
+            scope = f"domain:{user_id}" if private else "domain"
+        else:
+            scope = namespace if namespace == "self" else f"persona:{user_id}"
         await session.execute(
             text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
             {"k": f"kg_scope:{scope}"},
@@ -189,6 +245,7 @@ class KGStore:
         limit: int = 1,
         node_types: Optional[Sequence[str]] = None,
         subject_key: Optional[str] = None,
+        private: bool = False,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
         """Nodes in the same namespace/scope with cosine similarity > threshold.
@@ -197,12 +254,17 @@ class KGStore:
         is the account owner (and every node written before subjects existed),
         any other key is a third party ("walken" never matches "").
         ``None`` applies no subject filter.
+
+        Domain scopes never mix: the shared scope (default) only sees shared
+        nodes (``user_id IS NULL``), a ``private=True`` scope only that user's own
+        private nodes. So a private (conversation-derived) node can never merge
+        into a shared cited node, nor into another user's node, nor the reverse.
         """
-        _check_scope(namespace, user_id)
+        _check_scope(namespace, user_id, private)
         scope = (
-            "user_id IS NULL"
-            if namespace in ("domain", "self")
-            else "user_id = :user_id"
+            "user_id = :user_id"
+            if namespace == "persona" or private
+            else "user_id IS NULL"
         )
         type_filter = "AND node_type = ANY(:node_types)" if node_types else ""
         params: Dict[str, Any] = {
@@ -216,7 +278,7 @@ class KGStore:
                 " AND COALESCE(provenance->'subject'->>'key', '') = :subject_key"
             )
             params["subject_key"] = subject_key
-        if namespace == "persona":
+        if namespace == "persona" or private:
             params["user_id"] = user_id
         if node_types:
             params["node_types"] = list(node_types)
@@ -238,6 +300,43 @@ class KGStore:
             rows = (await s.execute(sql, params)).mappings().all()
         return [dict(r) for r in rows]
 
+    async def find_exact_label(
+        self,
+        user_id: str,
+        node_type: str,
+        label: str,
+        subject_key: str = "",
+        *,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The user's persona nodes with the same type, subject and normalised
+        label (casefold, whitespace collapsed), oldest first."""
+        _check_scope("persona", user_id)
+        wanted = normalize_label(label)
+        if not wanted:
+            return []
+        sql = text(
+            """
+            SELECT id, node_type, label, summary, provenance, created_at
+            FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND user_id = :user_id
+              AND node_type = :node_type
+              AND COALESCE(provenance->'subject'->>'key', '') = :subject_key
+              AND lower(regexp_replace(btrim(label), '\\s+', ' ', 'g')) = :lowered
+            ORDER BY created_at, id
+            """
+        )
+        params = {
+            "user_id": user_id,
+            "node_type": node_type,
+            "subject_key": subject_key or "",
+            "lowered": wanted.lower(),
+        }
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows if normalize_label(r["label"]) == wanted]
+
     async def insert_node(
         self,
         namespace: str,
@@ -248,10 +347,11 @@ class KGStore:
         provenance: Dict[str, Any],
         *,
         user_id: Optional[str] = None,
+        private: bool = False,
         session: Any = None,
     ) -> uuid.UUID:
         """Insert a node unconditionally (no similarity merge)."""
-        _check_scope(namespace, user_id)
+        _check_scope(namespace, user_id, private)
         sql = text(
             """
             INSERT INTO kg_nodes
@@ -286,9 +386,19 @@ class KGStore:
         user_id: Optional[str] = None,
         threshold: float = 0.88,
         replace_summary: bool = False,
+        private: bool = False,
         session: Any = None,
     ) -> Tuple[uuid.UUID, bool]:
         """Insert a node, or merge into a near-duplicate. Returns (id, created).
+
+        A persona node whose normalised label (casefold, whitespace collapsed)
+        equals an existing node's label of the same owner, type and subject
+        merges into that node whatever the embedding similarity: two summaries
+        of "the same thing" under one label embed far apart (measured 0.79-0.87)
+        and would otherwise never accumulate evidence toward the gate.
+
+        ``private=True`` (domain only) writes / matches the user's PRIVATE
+        conversation-derived nodes (see ``_check_scope``).
 
         ``replace_summary`` makes the new summary AND label win over the merged
         node's old ones (an explicit user statement corrects what was stored
@@ -297,26 +407,41 @@ class KGStore:
         The caller must hold ``lock_scope`` for this scope in the same
         transaction, otherwise concurrent writers can duplicate or overwrite.
         """
-        _check_scope(namespace, user_id)
+        _check_scope(namespace, user_id, private)
         async with self.session(session) as s:
-            # Persona and self nodes only ever merge with the same type: a "goal"
-            # must never swallow a "fact", a "lesson" never a "self_fact".
-            matches = await self.find_similar(
-                namespace,
-                embedding,
-                user_id=user_id,
-                threshold=threshold,
-                limit=1,
-                node_types=(
-                    [node_type] if namespace in ("persona", "self") else _MERGEABLE_TYPES
-                ),
-                # A statement about somebody else never merges into the owner's
-                # node (or into another person's), whatever the caller is.
-                subject_key=(
-                    subject_key_of(provenance) if namespace == "persona" else None
-                ),
-                session=s,
-            )
+            matches: List[Dict[str, Any]] = []
+            if namespace == "persona":
+                matches = await self.find_exact_label(
+                    user_id,
+                    node_type,
+                    label,
+                    subject_key_of(provenance),
+                    session=s,
+                )
+            if not matches:
+                # Persona and self nodes only ever merge with the same type: a
+                # "goal" must never swallow a "fact", a "lesson" never a
+                # "self_fact".
+                matches = await self.find_similar(
+                    namespace,
+                    embedding,
+                    user_id=user_id,
+                    threshold=threshold,
+                    limit=1,
+                    node_types=(
+                        [node_type]
+                        if namespace in ("persona", "self")
+                        else _MERGEABLE_TYPES
+                    ),
+                    # A statement about somebody else never merges into the
+                    # owner's node (or into another person's), whatever the
+                    # caller is.
+                    subject_key=(
+                        subject_key_of(provenance) if namespace == "persona" else None
+                    ),
+                    private=private,
+                    session=s,
+                )
             if matches:
                 match = matches[0]
                 if namespace == "self":
@@ -378,6 +503,7 @@ class KGStore:
                 embedding,
                 merge_node_provenance(None, provenance),
                 user_id=user_id,
+                private=private,
                 session=s,
             )
             return node_id, True
@@ -628,8 +754,9 @@ class KGStore:
 
     async def owner_names(self, user_id: Optional[str], *, session: Any = None) -> List[str]:
         """Names that mean the account owner: username plus any display name /
-        aliases kept in the user record's ``extradata``. Never raises; [] when
-        the record cannot be read (the owner test then fails closed)."""
+        aliases kept in the user record's ``extradata``, and the FIRST word of
+        each (the first name; never the last name, see ``owner_name_variants``). Never raises; [] when the record cannot
+        be read (the owner test then fails closed)."""
         if not user_id:
             return []
         try:
@@ -660,7 +787,8 @@ class KGStore:
         aliases = extra.get("aliases")
         if isinstance(aliases, (list, tuple)):
             names.extend(a for a in aliases if isinstance(a, str))
-        return [n for n in names if n.strip()]
+        names = [n for n in names if n.strip()]
+        return owner_name_variants(names)
 
     async def delete_persona_nodes(
         self, user_id: str, node_ids: Sequence[uuid.UUID], *, session: Any = None
@@ -742,6 +870,401 @@ class KGStore:
                 )
             ).rowcount
         return int(deleted or 0)
+
+    # -- maintenance ---------------------------------------------------------------
+
+    async def merge_persona_duplicates(
+        self, user_id: str, *, dry_run: bool = False, session: Any = None
+    ) -> Dict[str, Any]:
+        """Merge the user's persona nodes that share type, subject and normalised
+        label (casefold, whitespace collapsed). Idempotent.
+
+        Per group the OLDEST node is kept: its provenance gains the others'
+        sources (and source URLs, capped like every merge), summaries are merged
+        by the usual rule, every edge of a removed node is re-pointed to the kept
+        one (a duplicate edge sums its ``evidence_count``; the weight is the one
+        that evidence implies, capped at ``EDGE_WEIGHT_MAX``) and the removed
+        nodes are deleted. Returns ``{"groups": [...], "removed": n}``; with
+        ``dry_run`` nothing is written. The caller invalidates the caches.
+        """
+        if not user_id:
+            raise ValueError("merge_persona_duplicates requires a user_id")
+        report: Dict[str, Any] = {"groups": [], "removed": 0}
+        async with self.session(session) as s:
+            if not dry_run:
+                await self.lock_scope("persona", user_id, session=s)
+            rows = (
+                await s.execute(
+                    text(
+                        """
+                        SELECT id, node_type, label, summary, provenance, created_at
+                        FROM kg_nodes
+                        WHERE namespace = CAST('persona' AS kg_namespace)
+                          AND user_id = :user_id
+                          AND node_type = ANY(:types)
+                        ORDER BY created_at, id
+                        """
+                    ),
+                    {"user_id": user_id, "types": list(PERSONA_NODE_TYPES)},
+                )
+            ).mappings().all()
+            groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+            for r in rows:
+                key = (
+                    r["node_type"],
+                    subject_key_of(r["provenance"]),
+                    normalize_label(r["label"]),
+                )
+                if key[2]:
+                    groups.setdefault(key, []).append(dict(r))
+            for (node_type, _subject, _label), members in groups.items():
+                if len(members) < 2:
+                    continue
+                anchor, dups = members[0], members[1:]
+                before = await self._group_evidence(s, [m["id"] for m in members])
+                entry: Dict[str, Any] = {
+                    "label": anchor["label"],
+                    "node_type": node_type,
+                    "kept": str(anchor["id"]),
+                    "removed": [str(d["id"]) for d in dups],
+                    "evidence_before": before,
+                }
+                if not dry_run:
+                    await self._merge_group(s, anchor, dups)
+                    entry["evidence_after"] = await self._group_evidence(
+                        s, [anchor["id"]]
+                    )
+                report["groups"].append(entry)
+                report["removed"] += len(dups)
+        return report
+
+    @staticmethod
+    async def _group_evidence(session: Any, ids: Sequence[uuid.UUID]) -> List[int]:
+        """Best incoming-edge evidence of each node (0 without an anchor edge)."""
+        out: List[int] = []
+        for node_id in ids:
+            value = (
+                await session.execute(
+                    text(
+                        "SELECT COALESCE(MAX(evidence_count), 0) FROM kg_edges "
+                        "WHERE target_id = :id"
+                    ),
+                    {"id": node_id},
+                )
+            ).scalar()
+            out.append(int(value or 0))
+        return out
+
+    async def _merge_group(
+        self, session: Any, anchor: Dict[str, Any], dups: List[Dict[str, Any]]
+    ) -> None:
+        prov = dict(anchor.get("provenance") or {})
+        summary = anchor.get("summary") or ""
+        for dup in dups:
+            dprov = dup.get("provenance") or {}
+            known = [dict(x) for x in (prov.get("sources") or [])]
+            for src in dprov.get("sources") or []:
+                if src in known:
+                    continue
+                new = dict(src)
+                # Carry the flags a sighting contributes (speaker, self evidence);
+                # the subject of the kept node is never changed by a merge.
+                if dprov.get("speaker"):
+                    new["speaker"] = dprov["speaker"]
+                if dprov.get("self"):
+                    new["self"] = dprov["self"]
+                prov = merge_node_provenance(prov, new)
+                known.append(dict(src))
+            for url in dprov.get("source_urls") or []:
+                if url not in (prov.get("source_urls") or []):
+                    prov["source_urls"] = list(prov.get("source_urls") or []) + [url]
+            if dprov.get("self") and not (prov.get("self")):
+                prov["self"] = merge_self_provenance(None, dprov["self"])
+            summary = _merge_summary(summary, dup.get("summary"))
+        for dup in dups:
+            await self._repoint_edges(session, anchor["id"], dup["id"])
+        await session.execute(
+            text(
+                "UPDATE kg_nodes SET summary = :summary, "
+                "provenance = CAST(:prov AS jsonb), updated_at = now() WHERE id = :id"
+            ),
+            {"summary": summary, "prov": json.dumps(prov), "id": anchor["id"]},
+        )
+        await session.execute(
+            text("DELETE FROM kg_nodes WHERE id = ANY(:ids)"),
+            {"ids": [d["id"] for d in dups]},
+        )
+
+    @staticmethod
+    async def _repoint_edges(
+        session: Any, anchor_id: uuid.UUID, dup_id: uuid.UUID
+    ) -> None:
+        edges = (
+            await session.execute(
+                text(
+                    "SELECT id, source_id, target_id, relation, evidence_count, "
+                    "weight, provenance, last_reinforced_at FROM kg_edges "
+                    "WHERE source_id = :d OR target_id = :d ORDER BY id"
+                ),
+                {"d": dup_id},
+            )
+        ).mappings().all()
+        for e in edges:
+            src = anchor_id if e["source_id"] == dup_id else e["source_id"]
+            dst = anchor_id if e["target_id"] == dup_id else e["target_id"]
+            if src == dst:  # an edge between the duplicates themselves
+                await session.execute(
+                    text("DELETE FROM kg_edges WHERE id = :id"), {"id": e["id"]}
+                )
+                continue
+            twin = (
+                await session.execute(
+                    text(
+                        "SELECT id, evidence_count, provenance, last_reinforced_at "
+                        "FROM kg_edges WHERE source_id = :s AND target_id = :t "
+                        "AND relation = :r AND id <> :id"
+                    ),
+                    {"s": src, "t": dst, "r": e["relation"], "id": e["id"]},
+                )
+            ).mappings().first()
+            if twin is None:
+                await session.execute(
+                    text(
+                        "UPDATE kg_edges SET source_id = :s, target_id = :t "
+                        "WHERE id = :id"
+                    ),
+                    {"s": src, "t": dst, "id": e["id"]},
+                )
+                continue
+            evidence = int(twin["evidence_count"] or 0) + int(e["evidence_count"] or 0)
+            weight = min(EDGE_WEIGHT_MAX, 1.0 + EDGE_WEIGHT_STEP * (evidence - 1))
+            tprov = dict(twin["provenance"] or {})
+            tsources = list(tprov.get("sources") or [])
+            for src_entry in (e["provenance"] or {}).get("sources") or []:
+                if src_entry not in tsources:
+                    tsources.append(src_entry)
+            tprov["sources"] = tsources[-SOURCES_CAP:]
+            await session.execute(
+                text(
+                    "UPDATE kg_edges SET evidence_count = :ev, weight = :w, "
+                    "provenance = CAST(:prov AS jsonb), "
+                    "last_reinforced_at = GREATEST(last_reinforced_at, :lr) "
+                    "WHERE id = :id"
+                ),
+                {
+                    "ev": evidence,
+                    "w": weight,
+                    "prov": json.dumps(tprov),
+                    "lr": e["last_reinforced_at"],
+                    "id": twin["id"],
+                },
+            )
+            await session.execute(
+                text("DELETE FROM kg_edges WHERE id = :id"), {"id": e["id"]}
+            )
+
+    # -- private conversation-derived domain nodes -----------------------------
+
+    async def conversation_find(
+        self,
+        user_id: str,
+        *,
+        node_id: Optional[uuid.UUID] = None,
+        embedding: Optional[Sequence[float]] = None,
+        query: Optional[str] = None,
+        k: int = 5,
+        min_similarity: float = 0.6,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The caller's OWN conversation-derived domain nodes by id, or matching
+        ``query`` by meaning or words (no eligibility screen: this is for showing
+        and removing what is stored). Never shared nodes or another user's."""
+        if not user_id:
+            raise ValueError("conversation_find requires a user_id")
+        params: Dict[str, Any] = {"user_id": user_id, "k": max(1, k)}
+        select = "SELECT id, node_type, label, summary, provenance, updated_at"
+        base = """
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id
+              AND provenance->>'origin' = 'conversation'
+        """
+        if node_id is not None:
+            params["id"] = node_id
+            sql = text(select + base + " AND id = :id")
+        else:
+            conds = []
+            sim = "NULL::double precision"
+            text_match = "FALSE"
+            if embedding is not None:
+                params["embedding"] = vector_literal(embedding)
+                params["min_similarity"] = min_similarity
+                sim = "1 - (embedding <=> CAST(:embedding AS vector))"
+                conds.append(
+                    "(embedding IS NOT NULL AND "
+                    "1 - (embedding <=> CAST(:embedding AS vector)) >= :min_similarity)"
+                )
+            q = " ".join((query or "").split())
+            if len(q) >= 3:
+                params["pat"] = (
+                    "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                )
+                text_match = "(label ILIKE :pat ESCAPE '\\' OR summary ILIKE :pat ESCAPE '\\')"
+                conds.append(text_match)
+            if not conds:
+                return []
+            sql = text(
+                f"{select}, {sim} AS similarity, {text_match} AS text_match {base} "
+                f"AND ({' OR '.join(conds)}) "
+                "ORDER BY similarity DESC NULLS LAST, updated_at DESC LIMIT :k"
+            )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def delete_conversation_nodes(
+        self, user_id: str, node_ids: Sequence[uuid.UUID], *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Delete these conversation-derived domain nodes of ``user_id`` (edges go
+        by FK cascade). Shared nodes and other users' nodes never qualify,
+        whatever ids are given. Returns the deleted rows."""
+        if not user_id:
+            raise ValueError("delete_conversation_nodes requires a user_id")
+        ids = list(node_ids or [])
+        if not ids:
+            return []
+        sql = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id
+              AND provenance->>'origin' = 'conversation'
+              AND id = ANY(:ids)
+            RETURNING id, node_type, label, summary, provenance
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, {"user_id": user_id, "ids": ids})).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def delete_conversation_knowledge(
+        self, user_id: str, *, session: Any = None
+    ) -> int:
+        """Delete every conversation-derived domain node of ``user_id`` (user
+        deletion). Shared domain nodes are never touched."""
+        if not user_id:
+            raise ValueError("delete_conversation_knowledge requires a user_id")
+        sql = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id
+              AND provenance->>'origin' = 'conversation'
+            """
+        )
+        async with self.session(session) as s:
+            return int((await s.execute(sql, {"user_id": user_id})).rowcount or 0)
+
+    async def delete_conversation_for_threads(
+        self, thread_ids: Sequence[str], *, session: Any = None
+    ) -> int:
+        """Delete conversation-derived domain nodes learned ONLY from these chats
+        (same rule as notes about third parties; chat ids are unique, so any
+        user's). Survivors drop the purged chats from their sources."""
+        threads = [str(t) for t in thread_ids or [] if t]
+        if not threads:
+            return 0
+        sql = text(
+            """
+            DELETE FROM kg_nodes n
+            WHERE n.namespace = CAST('domain' AS kg_namespace)
+              AND n.user_id IS NOT NULL
+              AND n.provenance->>'origin' = 'conversation'
+              AND jsonb_typeof(n.provenance->'sources') = 'array'
+              AND jsonb_array_length(n.provenance->'sources') > 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(n.provenance->'sources') s
+                  WHERE NOT (COALESCE(s->>'thread_id', '') = ANY(:threads))
+              )
+            """
+        )
+        prune = text(
+            """
+            UPDATE kg_nodes n
+            SET provenance = jsonb_set(
+                n.provenance, '{sources}',
+                COALESCE((
+                    SELECT jsonb_agg(s) FROM jsonb_array_elements(
+                        n.provenance->'sources') s
+                    WHERE NOT (COALESCE(s->>'thread_id', '') = ANY(:threads))
+                ), '[]'::jsonb))
+            WHERE n.namespace = CAST('domain' AS kg_namespace)
+              AND n.user_id IS NOT NULL
+              AND n.provenance->>'origin' = 'conversation'
+              AND jsonb_typeof(n.provenance->'sources') = 'array'
+            """
+        )
+        # The top-level thread_id / checkpoint_id / snippet mirror the FIRST
+        # sighting; a survivor must not keep a purged chat's. They are re-pointed
+        # at the newest remaining source (removed when none remains).
+        repoint = text(
+            """
+            UPDATE kg_nodes n
+            SET provenance = (n.provenance - 'thread_id' - 'checkpoint_id' - 'snippet')
+                || COALESCE((
+                    SELECT jsonb_build_object(
+                        'thread_id', t.s->'thread_id',
+                        'checkpoint_id', t.s->'checkpoint_id',
+                        'snippet', COALESCE(t.s->'snippet', '""'::jsonb))
+                    FROM jsonb_array_elements(n.provenance->'sources')
+                         WITH ORDINALITY AS t(s, o)
+                    ORDER BY t.o DESC LIMIT 1
+                ), '{}'::jsonb)
+            WHERE n.namespace = CAST('domain' AS kg_namespace)
+              AND n.user_id IS NOT NULL
+              AND n.provenance->>'origin' = 'conversation'
+              AND jsonb_typeof(n.provenance->'sources') = 'array'
+              AND n.provenance->>'thread_id' = ANY(:threads)
+            """
+        )
+        async with self.session(session) as s:
+            deleted = int((await s.execute(sql, {"threads": threads})).rowcount or 0)
+            await s.execute(prune, {"threads": threads})
+            await s.execute(repoint, {"threads": threads})
+            return deleted
+
+    async def count_conversation_nodes(
+        self, user_id: str, *, session: Any = None
+    ) -> int:
+        """How many private conversation-derived domain nodes ``user_id`` holds."""
+        if not user_id:
+            return 0
+        async with self.session(session) as s:
+            return int(
+                (
+                    await s.execute(
+                        text(
+                            "SELECT count(*) FROM kg_nodes "
+                            "WHERE namespace = CAST('domain' AS kg_namespace) "
+                            "AND user_id = :user_id "
+                            "AND provenance->>'origin' = 'conversation'"
+                        ),
+                        {"user_id": user_id},
+                    )
+                ).scalar()
+                or 0
+            )
+
+    async def threads_tainted(
+        self, thread_ids: Sequence[str], *, session: Any = None
+    ) -> bool:
+        """True when ANY of these threads ever carried an MCP-sourced turn
+        (Postgres marker or the Redis fallback key, like the compiler checks).
+        Raises when a marker cannot be read (callers fail closed)."""
+        threads = [str(t) for t in thread_ids or [] if t]
+        if not threads:
+            return False
+        return bool(await self._tainted_threads_among(threads, session=session))
 
     async def set_embedding(
         self, node_id: uuid.UUID, embedding: Sequence[float], session: Any = None
@@ -1100,33 +1623,129 @@ class KGStore:
             )
             return int(result.rowcount or 0)
 
+    async def _tainted_threads_among(
+        self, thread_ids: Sequence[str], *, session: Any = None
+    ) -> set:
+        """Which of these threads ever carried an MCP-sourced turn: the durable
+        Postgres marker PLUS the Redis fallback key the orchestrator writes when
+        Postgres was unavailable (the same two places the compiler consults).
+        Raises when either cannot be read (callers fail closed)."""
+        threads = sorted({str(t) for t in thread_ids or [] if t})
+        if not threads:
+            return set()
+        from knowledge_graph.self_model import SELF_TAINT_KEY_PREFIX
+
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT thread_id FROM kg_self_tainted_threads "
+                        "WHERE thread_id = ANY(:threads)"
+                    ),
+                    {"threads": threads},
+                )
+            ).all()
+        tainted = {str(r[0]) for r in rows}
+        client = self._redis_client
+        if client is None:
+            from commands.bus_config import get_redis_client
+
+            client = get_redis_client()
+        keys = [f"{SELF_TAINT_KEY_PREFIX}{t}" for t in threads]
+        values = await asyncio.to_thread(client.mget, keys)
+        tainted.update(t for t, v in zip(threads, values) if v)
+        return tainted
+
+    async def _drop_tainted_private(
+        self, nodes: List[Dict[str, Any]], *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Remove conversation-derived nodes whose source threads are tainted
+        (Postgres marker or Redis fallback). Fails closed: if the markers cannot
+        be read every conversation-derived node is removed."""
+
+        def threads_of(n: Dict[str, Any]) -> List[str]:
+            prov = n.get("provenance")
+            if not is_conversation_provenance(prov):
+                return []
+            return [
+                str(x["thread_id"])
+                for x in (prov.get("sources") or [])
+                if isinstance(x, dict) and x.get("thread_id")
+            ]
+
+        private = [n for n in nodes if is_conversation_provenance(n.get("provenance"))]
+        if not private:
+            return nodes
+        try:
+            tainted = await self._tainted_threads_among(
+                [t for n in private for t in threads_of(n)], session=session
+            )
+        except Exception:
+            logger.warning("Taint check failed; hiding private notes", exc_info=True)
+            return [n for n in nodes if n not in private]
+        return [
+            n
+            for n in nodes
+            if n not in private or not any(t in tainted for t in threads_of(n))
+        ]
+
     async def domain_context(
         self,
         embedding: Sequence[float],
         *,
         k: int = 5,
         min_similarity: float = 0.0,
+        user_id: Optional[str] = None,
+        origin: Optional[str] = None,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Top-k domain nodes by similarity, each with up to 5 one-hop neighbours."""
+        """Top-k domain nodes by similarity, each with up to 5 one-hop neighbours.
+
+        Visibility: shared nodes (``user_id IS NULL``) always; with ``user_id``
+        also THAT user's private conversation-derived nodes, never another
+        user's. ``origin="cited"`` keeps only nodes that are not
+        conversation-derived (the shared, source-backed ones), ``"conversation"``
+        only the caller's private ones (empty without a ``user_id``); ``None``
+        both. Private nodes from a thread that ever carried an MCP-sourced turn
+        are not eligible, and private text that fails the instruction-injection
+        screen is never returned. Neighbours obey the same visibility.
+        """
+        conversation_only = origin == "conversation"
+        if conversation_only and not user_id:
+            return []
+        scope = "(user_id IS NULL OR user_id = :user_id)" if user_id else "user_id IS NULL"
+        origin_sql = {
+            "cited": "AND COALESCE(provenance->>'origin', '') <> 'conversation'",
+            "conversation": "AND COALESCE(provenance->>'origin', '') = 'conversation'",
+        }.get(origin or "", "")
         top_sql = text(
-            """
-            SELECT id, node_type, label, summary, provenance,
+            f"""
+            SELECT id, node_type, label, summary, provenance, user_id,
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
-              AND user_id IS NULL
+              AND {scope}
+              {origin_sql}
+              AND (COALESCE(provenance->>'origin', '') <> 'conversation'
+                   OR {_NOT_TAINTED_SQL})
               AND embedding IS NOT NULL
               AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :min_similarity
             ORDER BY similarity DESC
-            LIMIT :k
+            LIMIT :limit
             """
         )
+        neighbor_scope = (
+            "(n.user_id IS NULL OR (n.user_id = :user_id "
+            "AND u.node_id = ANY(CAST(:private_ids AS uuid[]))))"
+            if user_id
+            else "n.user_id IS NULL"
+        )
         neighbor_sql = text(
-            """
-            SELECT node_id, relation, direction, node_type, label, summary FROM (
+            f"""
+            SELECT node_id, relation, direction, node_type, label, summary,
+                   provenance FROM (
                 SELECT u.node_id, u.relation, u.direction, n.node_type, n.label,
-                       n.summary,
+                       n.summary, n.provenance,
                        ROW_NUMBER() OVER (
                            PARTITION BY u.node_id
                            ORDER BY u.weight DESC, u.last_reinforced_at DESC, n.label
@@ -1145,34 +1764,58 @@ class KGStore:
                       AND target_id = ANY(CAST(:ids AS uuid[]))
                 ) u
                 JOIN kg_nodes n ON n.id = u.other_id
+                WHERE {neighbor_scope}
             ) ranked
             WHERE rn <= 5
             ORDER BY node_id, rn
             """
         )
+        params: Dict[str, Any] = {
+            "embedding": vector_literal(embedding),
+            "min_similarity": min_similarity,
+            # Private rows are screened after the query: over-fetch a little.
+            "limit": k if origin == "cited" or not user_id else k * 3,
+        }
+        if user_id:
+            params["user_id"] = user_id
         async with self.session(session) as s:
+            tops = [dict(r) for r in (await s.execute(top_sql, params)).mappings().all()]
             tops = [
-                dict(r)
-                for r in (
-                    await s.execute(
-                        top_sql,
-                        {
-                            "embedding": vector_literal(embedding),
-                            "min_similarity": min_similarity,
-                            "k": k,
-                        },
-                    )
+                n
+                for n in tops
+                if not is_conversation_provenance(n.get("provenance"))
+                or (
+                    n.get("user_id") == user_id
+                    and conversation_text_is_safe(n.get("label"), n.get("summary"))
                 )
-                .mappings()
-                .all()
             ]
+            tops = (await self._drop_tainted_private(tops, session=s))[:k]
             for node in tops:
                 node["neighbors"] = []
             if tops:
                 by_id = {n["id"]: n for n in tops}
-                rows = (
-                    await s.execute(neighbor_sql, {"ids": [str(i) for i in by_id]})
-                ).mappings()
+                # Private neighbours only hang off a PRIVATE (conversation) hit,
+                # where the taint and injection screens below apply; the
+                # neighbours of a cited (shared) hit are shared nodes only.
+                nparams: Dict[str, Any] = {"ids": [str(i) for i in by_id]}
+                if user_id:
+                    nparams["user_id"] = user_id
+                    nparams["private_ids"] = [
+                        str(i)
+                        for i, n in by_id.items()
+                        if is_conversation_provenance(n.get("provenance"))
+                    ]
+                rows = [
+                    dict(r)
+                    for r in (await s.execute(neighbor_sql, nparams)).mappings()
+                ]
+                rows = [
+                    r
+                    for r in rows
+                    if not is_conversation_provenance(r.get("provenance"))
+                    or conversation_text_is_safe(r.get("label"), r.get("summary"))
+                ]
+                rows = await self._drop_tainted_private(rows, session=s)
                 for r in rows:
                     by_id[r["node_id"]]["neighbors"].append(
                         {
