@@ -37,6 +37,16 @@ async def create_langchain_toolchain(
         - error_message: Error message if initialization failed, None on success
     """
     try:
+        # Approval gates must be buildable before anything runs: refuse to start
+        # (no toolchain, so no agent) rather than run file tools ungated.
+        from sparky.agent_runtime import ApprovalGateError, verify_approval_gates
+
+        try:
+            verify_approval_gates()
+        except ApprovalGateError as exc:
+            error_msg = f"Approval gate startup check failed: {exc}"
+            logger.error(f"[{log_prefix}] {error_msg}")
+            return None, error_msg
         logger.info(f"[{log_prefix}] Creating LangChain toolchain...")
         mcp_config = MCPConfig()
         all_servers = mcp_config.get_all_servers()

@@ -62,10 +62,35 @@ export function decisionsFor(actions, type) {
   return actions.map(() => ({ type }));
 }
 
-/** The text to show for one action: the full command for `execute`, else its arguments. */
+/** True only for the shell tool (`execute`) with a command string. Other tools never count as commands. */
+export const isCommand = (action) =>
+  !!action && action.name === 'execute' && typeof ((action && action.args) || {}).command === 'string';
+
+const FILE_TOOLS = new Set(['write_file', 'edit_file', 'delete']);
+
+/** The kind of action, from the real tool name only: 'shell', 'file', 'git' or 'other'. */
+export function kindOf(action) {
+  const name = (action && action.name) || '';
+  if (isCommand(action)) return 'shell';
+  if (FILE_TOOLS.has(name)) return 'file';
+  if (/(^|_)git_/.test(name)) return 'git';
+  return 'other';
+}
+
+/** The target from structured arguments (file path or repository path), '' when there is none. */
+export function targetOf(action) {
+  const args = (action && action.args) || {};
+  for (const key of ['file_path', 'path', 'repo_path']) {
+    if (typeof args[key] === 'string' && args[key]) return args[key];
+  }
+  return '';
+}
+
+/** The text to show for one action: the full command for `execute`, else the server's description. */
 export function commandOf(action) {
   const args = (action && action.args) || {};
-  if (typeof args.command === 'string') return args.command;
+  if (isCommand(action)) return args.command;
+  if (action && typeof action.description === 'string' && action.description.trim()) return action.description;
   const keys = Object.keys(args);
   return keys.length ? JSON.stringify(args, null, 2) : action?.description || action?.name || '';
 }
@@ -103,7 +128,7 @@ export function revealHidden(text) {
 /** Arguments other than the command (for example `timeout`), as `key: value` lines; '' when none. */
 export function extraArgsOf(action) {
   const args = (action && action.args) || {};
-  if (typeof args.command !== 'string') return ''; // the whole argument object is already the command text
+  if (!isCommand(action)) return ''; // the whole argument object is already the command text
   return Object.keys(args)
     .filter((key) => key !== 'command')
     .map((key) => `${key}: ${typeof args[key] === 'string' ? args[key] : JSON.stringify(args[key])}`)

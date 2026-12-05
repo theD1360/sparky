@@ -52,6 +52,61 @@ Use `SPARKY_AGENT_BACKEND=filesystem` when the agent must not run commands. Real
 isolation of `execute` would need a sandbox backend; until then every `execute`
 call waits for the user's approval (see "Shell approval" below).
 
+## Approval gates (human in the loop)
+
+Three things pause for the user's approval, all with stock Deep Agents / LangChain
+human-in-the-loop (`HumanInTheLoopMiddleware` through `create_deep_agent(interrupt_on=...)`),
+decisions `approve` / `reject` only, one frame/card flow (see below):
+
+1. the shell `execute` tool (next section);
+2. **git changes**: default deny. Every tool of the git MCP server (names start with `git_`;
+   with `SPARKY_MCP_TOOL_NAME_PREFIX` they are `git_git_*`; the toolchain also records which
+   server each tool came from, so a server renamed in `mcp.json` is still recognised, and any
+   other tool with a `git_` word in its name is gated as a fallback) is gated except the read-only
+   allow-set `GIT_READ_ONLY_TOOLS`: `git_status`, `git_diff_unstaged`, `git_diff_staged`,
+   `git_diff`, `git_log`, `git_show`, `git_branch` (lists only), `git_remote` (lists only).
+   So `git_add`, `git_commit`, `git_reset`, `git_checkout`, `git_create_branch`, `git_merge`
+   and any tool the server adds later need approval. The gated set is computed from the live
+   tool list (`git_gated_tool_names`), never hard-coded. The card shows the tool name and all
+   arguments;
+3. **sensitive file writes**: `write_file`, `edit_file` and `delete` pause only when the target
+   is in `SENSITIVE_WRITE_PATHS` (defined once in `agent_runtime.py`): the approval / permission
+   / runtime code (`agent_runtime.py`, `langchain_provider.py`, `agent_orchestrator.py`,
+   `servers/chat/turns.py`, `servers/chat/mcp/**`, `services/url_guard.py`,
+   `knowledge_graph/self_model.py`), `prompts/**`, `docker-compose*.yml`, `Dockerfile*`,
+   `.github/**`, `mcp*.json`, dependency manifests and lockfiles (`pyproject.toml`,
+   `package.json`, `package-lock.json`, `yarn.lock`, `poetry.lock`, `uv.lock`,
+   `requirements*.txt`), `migrations/**`, the approval UI (`web_ui/src/components/chat/ApprovalCard.js`,
+   `approval.js`), `tests/**/test_approval*.py`, `langchain_toolchain.py`, `mcp_toolkit.py`,
+   `servers/chat/chat_server.py`, `**/.claude/**`, `**/Makefile`, `**/.pre-commit-config.yaml`
+   and `agent/src/cli/**`. Every path in the deny and interrupt rules is matched
+   case-insensitively (each ASCII letter folded to `[xX]` by `_ci`, always on): the workspace
+   may be a case-insensitive bind mount where `/.ENV` is the real `.env`. It is an `interrupt`-mode `FilesystemPermission`
+   rule placed after the deny rules, so Deep Agents' own predicate decides: the path is
+   normalised and its symlink target resolved against the workspace (a link to a sensitive
+   file is gated; `..` / `~` never reach a file because the workspace backend refuses them),
+   and a path a `deny` rule covers stays denied with no prompt (deny is matched first). All
+   other writes are unaffected. `delete` is a bulk-scope tool in Deep Agents, so under these
+   wildcard rules every delete of a non-denied path asks. The card shows the path, where a
+   symlink resolves, and for `edit_file` the old/new strings, for `write_file` the content
+   (each field cut at 4000 characters with a "truncated" marker; `args` stays complete).
+   `build_approval_gates` keeps Deep Agents' predicate but replaces the decisions and the
+   description (it imports `deepagents.middleware._fs_interrupt`, pinned by tests). If that
+   mapping lacks a tool of `FILE_GATED_TOOLS` the build raises `ApprovalGateError`; the same
+   check runs when the server / worker toolchain is created, which then refuses to start.
+
+`build_all_interrupt_on(mode, unattended, tool_names)` merges all three; the provider passes it
+the live tool names. Sub-agents inherit it (no spec sets its own `interrupt_on`).
+
+**No approver** (scheduled / unattended runs, MCP-origin turns, the terminal CLI, agent tasks):
+the same auto-reject as `execute`. Nothing waits: the orchestrator (or the MCP turn) rejects
+each request with `NO_APPROVER_MESSAGE` and the agent carries on, so a scheduled run cannot
+commit or touch the sensitive files. (`execute` itself is not offered to unattended runs at
+all; the file tools cannot be removed, so the new gates reject there too.)
+
+Honest limit: these gates cover the un-gated tool paths, not the shell. An approved `execute`
+command can still do anything git or the file tools can, including editing the safety code.
+
 ## Shell approval (human in the loop)
 
 `execute` is gated with stock Deep Agents / LangChain human-in-the-loop:
@@ -59,11 +114,11 @@ call waits for the user's approval (see "Shell approval" below).
 allowed_decisions=["approve", "reject"], description=<shows the full command>)}` and
 `create_deep_agent(interrupt_on=...)` receives it for interactive shell-mode agents.
 Declarative sub-agents (including `general-purpose`) inherit it, so their `execute`
-calls pause too. File tools are not gated (they have the path permissions).
+calls pause too. File tools have the path permissions plus the sensitive-path gate above.
 Unattended runs (scheduled tasks) never get `execute`: an unattended agent whose backend
 resolves to `shell` (the environment default, or `SPARKY_SCHED_BACKEND=shell`) is coerced to
 `filesystem` with a logged warning, by the scheduler and again by the provider
-(`effective_backend_mode`). They have no gate because they have no `execute`.
+(`effective_backend_mode`). They have no shell gate because they have no `execute` (the git and sensitive-file gates still apply and auto-reject).
 
 Flow: the graph returns `__interrupt__` instead of a reply. The provider keeps the
 checkpoint (no rollback) and `TurnResponse.interrupt` carries the actions. The
@@ -109,8 +164,8 @@ closes the card in every tab.
   approver available" as the command's result and carries on, so no thread is left paused.
   The terminal CLI does not prompt on stdin: it rejects (the simpler, safer choice).
 * Turns started through the MCP `send_message` tool never ask the web UI.
-  Each request is auto-rejected with "No approver available: approve shell commands from
-  the web UI", the agent continues its turn with that tool result, and `get_run` /
+  Each request is auto-rejected with `NO_APPROVER_MESSAGE` ("No approver available: shell
+  commands, git changes and edits to sensitive files need approval in the web UI"), the agent continues its turn with that tool result, and `get_run` /
   `send_message` list it under `approvals`. An MCP client can never approve.
 * Audit: one structured log line per request and decision on logger `sparky.approvals`
   (user, chat, run, decision, who decided, command SHA-256 prefix, first 200 characters).
@@ -119,18 +174,25 @@ closes the card in every tab.
 
 ### Residual risk
 
-The gate covers `execute` only. Plainly:
+The shell gate covers `execute` only; git and sensitive file writes have their own gates (above).
+Plainly:
 
 * An approved command is unconfined: it runs as the server's user and can read or change
   anything that user can, including `.env`, `.git` and the safety code itself. Approve only
   what you have read in full (the card shows hidden characters as escapes and lists other
   arguments such as `timeout`).
-* File writes are **not** approval-gated. `write_file` / `edit_file` / `delete` act freely
-  inside the workspace except for the deny rules above, which now also cover the agent's own
+* Other file writes are **not** approval-gated. `write_file` / `edit_file` / `delete` of
+  paths outside `SENSITIVE_WRITE_PATHS` act freely inside the workspace except for the deny
+  rules above, which also cover the agent's own
   safety code and build/deploy definitions (`agent_runtime.py`, `servers/chat/turns.py`,
   `servers/chat/mcp/**`, `Dockerfile*`, `docker-compose*.yml`, `.github/**`, `pyproject.toml`,
-  `web_ui/package.json` and lockfiles). Gating file writes is the owner's decision.
-* The git MCP server (and any other MCP tool) is not approval-gated either.
+  `web_ui/package.json` and lockfiles).
+* Other MCP tools (fetch, time, knowledge, user-added servers) are not approval-gated; only
+  tools named `git_*` are.
+* An approved `execute` command is not limited by any of this (see above).
+* Open gaps: `git_show <rev>:<path>` can read any tracked file regardless of the file-read
+  denies (pre-existing; `git_show` is in the read-only allow-set). `delete` now asks for every
+  non-denied path (a Deep Agents bulk-scope tool under wildcard rules), not only sensitive ones.
 
 ## Sub-agents
 
