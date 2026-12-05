@@ -17,6 +17,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from pydantic import BaseModel, ValidationError
 
+from events.resource_events import emit_resource_event
 from knowledge_graph.schema import USER_ANCHOR_KEY, GraphDelta, NodeCandidate
 from knowledge_graph.store import KGStore
 
@@ -541,6 +542,8 @@ class GraphCompiler:
                 )
             except Exception:
                 logger.warning("Failed to invalidate persona cache", exc_info=True)
+            # Persona changed (domain-only changes have no list view yet).
+            await emit_resource_event("knowledge", "updated", user_id=user_id)
         return result
 
     async def _compile(

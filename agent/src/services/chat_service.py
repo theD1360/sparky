@@ -8,6 +8,7 @@ from typing import List, Optional
 
 from database.models import Edge, Node
 from database.repository import KnowledgeRepository
+from events.resource_events import emit_resource_event
 from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,10 @@ class ChatService:
             )
             if chat_node:
                 logger.info(f"Created chat {chat_id} for user {user_id}")
+                # After the write committed; also covers worker-created task chats.
+                await emit_resource_event(
+                    "chat", "created", id=chat_id, user_id=user_id
+                )
             else:
                 logger.warning(
                     f"Failed to create chat {chat_id}: user {user_id} not found"

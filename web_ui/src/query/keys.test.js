@@ -1,0 +1,54 @@
+import { qk, chatEntriesKey } from './keys';
+
+describe('query key factory', () => {
+  test('keys are stable: equal input gives equal keys', () => {
+    expect(qk.chats.all('u1')).toEqual(['chats', 'u1']);
+    expect(qk.chats.active('u1')).toEqual(['chats', 'u1', 'active']);
+    expect(qk.chats.archived('u1')).toEqual(['chats', 'u1', 'archived']);
+    expect(qk.chats.active('u1')).toEqual(qk.chats.active('u1'));
+    expect(qk.chat('u1', 'c1')).toEqual(['chat', 'u1', 'c1']);
+    expect(qk.models()).toEqual(['models']);
+    expect(qk.me()).toEqual(['me']);
+    expect(qk.userMcpServers('u1')).toEqual(['mcp-servers', 'u1']);
+  });
+
+  test('admin keys', () => {
+    expect(qk.admin.mcpServers()).toEqual(['admin', 'mcp-servers']);
+    expect(qk.admin.users()).toEqual(['admin', 'users']);
+    expect(qk.admin.env()).toEqual(['admin', 'env']);
+    expect(qk.admin.system()).toEqual(['admin', 'system']);
+    expect(qk.admin.toolCache()).toEqual(['admin', 'tool-cache']);
+  });
+
+  test('user-scoped keys differ per user, so accounts never share cache entries', () => {
+    expect(qk.chats.active('u1')).not.toEqual(qk.chats.active('u2'));
+    expect(qk.userMcpServers('u1')).not.toEqual(qk.userMcpServers('u2'));
+  });
+
+  test('no two different resources share a key', () => {
+    const all = [
+      qk.chats.all('u'),
+      qk.chats.active('u'),
+      qk.chats.archived('u'),
+      qk.chat('u', 'c'),
+      qk.models(),
+      qk.me(),
+      qk.userMcpServers('u'),
+      qk.admin.mcpServers(),
+      qk.admin.users(),
+      qk.admin.env(),
+      qk.admin.system(),
+      qk.admin.toolCache(),
+    ].map((k) => JSON.stringify(k));
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  test('both chat lists live under the shared chats prefix', () => {
+    expect(qk.chats.active('u1').slice(0, 2)).toEqual(qk.chats.all('u1'));
+    expect(qk.chats.archived('u1').slice(0, 2)).toEqual(qk.chats.all('u1'));
+  });
+
+  test('the per-chat prefix matches every chat key of that user', () => {
+    expect(qk.chat('u1', 'c9').slice(0, 2)).toEqual(chatEntriesKey('u1'));
+  });
+});

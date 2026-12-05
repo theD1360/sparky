@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 from uuid import uuid4
 
 from events import BotEvents, TaskEvents
+from events.resource_events import emit_resource_event
 from services import TaskService, create_services
 from sparky import AgentOrchestrator
 from sparky.chat_models import default_agent_model
@@ -214,6 +215,8 @@ Upon task completion, update your knowledge graph with your results and insights
             await self.task_queue.update_task_status(
                 task_id, "completed", response=response
             )
+            # The chat's ordering changed; synthetic users are skipped by the emitter.
+            await emit_resource_event("chat_list", "updated", user_id=task_user_id)
             await self.events.async_dispatch(
                 TaskEvents.TASK_COMPLETED, task_id, response
             )

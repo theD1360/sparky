@@ -14,7 +14,20 @@ import Home from './pages/Home';
 import { useSettings } from './hooks';
 import { useAuth } from './components/auth/AuthProvider';
 import { stripMarkdown } from './utils/textUtils';
-import { fetchModels, updateChatModel, deleteChat } from './services/api';
+import { deleteChat } from './services/api';
+import { useQueryClient } from '@tanstack/react-query';
+import { qk } from './query/keys';
+import { applyResourceEvent } from './query/resourceEvents';
+import { addOptimisticRow, removeOptimisticRow, setModelInList } from './query/chatCache';
+import { useChats } from './query/hooks/useChats';
+import { useModels } from './query/hooks/useModels';
+import {
+  useRenameChat,
+  useArchiveChat,
+  useUnarchiveChat,
+  useDeleteChat,
+  useSetChatModel,
+} from './query/hooks/useChatMutations';
 import { DEFAULT_CHAT_NAME, provisionalTitle } from './components/chat/chatTitle';
 import { createChatReadiness } from './utils/chatReadiness';
 import { readDraft, writeDraft, clearDraft, isStale, DRAFT_HEARTBEAT_MS } from './utils/draftStorage';
@@ -22,6 +35,8 @@ import { readPreferredModel, writePreferredModel } from './utils/preferredModel'
 
 const SIDEBAR_WIDTH = 268;
 const MAX_TOKENS = 1000000; // 1M token context window
+// Fallback refetch of the chat list after a new chat's first reply (normally resource events do it).
+const CHAT_LIST_FALLBACK_MS = 6000;
 const START_TIMEOUT_MS = 30000; // give up on a start_chat that is never acknowledged
 // start_chat is idempotent on the server (an existing bot is reused and chat_ready is sent again), so an
 // unacknowledged one is re-sent a few times before the timeout in case the first reply went astray.
@@ -49,6 +64,15 @@ function App({ onAppearanceChange }) {
 
   // Auth hook
   const { user, token, logout, getAuthHeaders, refreshAccessToken } = useAuth();
+
+  // Stored server resources live in TanStack Query (see docs/SERVER_STATE.md); the live turn stays local.
+  const queryClient = useQueryClient();
+  const { models: availableModels, defaultModel, data: modelsData } = useModels();
+  const renameChatMutation = useRenameChat();
+  const archiveChatMutation = useArchiveChat();
+  const unarchiveChatMutation = useUnarchiveChat();
+  const deleteChatMutation = useDeleteChat();
+  const setChatModelMutation = useSetChatModel();
 
   // Responsive design
   const theme = useTheme();
@@ -94,14 +118,10 @@ function App({ onAppearanceChange }) {
   const [prompts, setPrompts] = useState([]);
   const [toolUses, setToolUses] = useState([]);
   const [toolResults, setToolResults] = useState([]);
-  const [userChats, setUserChats] = useState([]);
-  const [archivedChats, setArchivedChats] = useState([]);
   const [showArchivedChats, setShowArchivedChats] = useState(false);
+  const { active: userChats, archived: archivedChats } = useChats({ archivedOpen: showArchivedChats });
   const [currentModel, setCurrentModel] = useState('');
   const [draftModel, setDraftModel] = useState(null); // model picked before the chat exists
-  const [availableModels, setAvailableModels] = useState([]);
-  // Filled from GET /api/models; no hard-coded provider default.
-  const [defaultModel, setDefaultModel] = useState('');
   const [modelUpdating, setModelUpdating] = useState(false);
   const [renamingChatId, setRenamingChatId] = useState(null);
   const [renameValue, setRenameValue] = useState('');
@@ -157,7 +177,10 @@ function App({ onAppearanceChange }) {
     if (stored && !leftoverDraftRef.current) clearDraft(stored.chatId);
   }
   const namePendingRef = useRef(null); // chat id waiting for its server-generated title
-  const listRefreshTimersRef = useRef([]);
+  const listFallbackTimerRef = useRef(null); // the one delayed chat-list refetch (see the 'message' case)
+  const socketOpensRef = useRef(0); // sockets opened so far: every open after the first is a reconnect
+  const resyncOnReadyRef = useRef(false); // a reconnect happened: refetch everything once the server says ready
+  const setChatModelAsyncRef = useRef(null);
   const failStartRef = useRef(null);
   const userIdRef = useRef(null);
   const pendingModelRef = useRef(null); // { chatId, model, promise } applied right after chat_ready
@@ -279,11 +302,15 @@ function App({ onAppearanceChange }) {
         delete next[pending.chatId];
         return next;
       });
+      const pendingUserId = userIdRef.current;
+      if (pendingUserId) {
+        queryClient.setQueryData(qk.chats.active(pendingUserId), (list) => removeOptimisticRow(list, pending.chatId));
+      }
       if (namePendingRef.current === pending.chatId) namePendingRef.current = null;
       const first = queued[0];
       return { chatId: pending.chatId, text: first ? first.draftText : '', research: first ? first.research : false, model };
     },
-    [clearStartTimer]
+    [clearStartTimer, queryClient]
   );
 
   /** Put what the user typed back in the composer after a start was cancelled. */
@@ -515,42 +542,6 @@ function App({ onAppearanceChange }) {
     }
   };
 
-  const fetchUserChats = useCallback(async (userId) => {
-    try {
-      // Get auth token from localStorage
-      const token = localStorage.getItem('access_token');
-      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-      
-      const response = await fetch(apiUrl(`/api/user/${userId}/chats?include_archived=false`), {
-        headers
-      });
-      const data = await response.json();
-      // Filter out any archived chats on client side as extra safety
-      const activeChats = (data.chats || []).filter(chat => !chat.archived);
-      setUserChats(activeChats);
-    } catch (error) {
-      console.error("Error fetching user chats:", error);
-    }
-  }, []);
-
-  const fetchArchivedChats = useCallback(async (userId) => {
-    try {
-      // Get auth token from localStorage
-      const token = localStorage.getItem('access_token');
-      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-      
-      const response = await fetch(apiUrl(`/api/user/${userId}/chats?include_archived=true`), {
-        headers
-      });
-      const data = await response.json();
-      // Filter to only get archived chats
-      const archived = (data.chats || []).filter(chat => chat.archived);
-      setArchivedChats(archived);
-    } catch (error) {
-      console.error("Error fetching archived chats:", error);
-    }
-  }, []);
-
   /**
    * "New chat": cancel a start that is still waiting for the server (its text goes back to the
    * composer), reset local state and show the empty state at /chat. Always works.
@@ -567,6 +558,8 @@ function App({ onAppearanceChange }) {
     }
     setTimeout(() => inputRef.current && inputRef.current.focus(), 0);
   }, [navigate, isMobile, cancelPendingStart, resetChatState, restoreComposer]);
+  const handleNewChatRef = useRef(null);
+  handleNewChatRef.current = handleNewChat;
 
   const loadChatHistory = async (chatId) => {
     let loaded = false;
@@ -677,22 +670,8 @@ function App({ onAppearanceChange }) {
       return;
     }
     try {
-      await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}`), {
-        method: 'PUT',
-        headers: { 
-          'Content-Type': 'application/json',
-          ...getAuthHeaders(),
-        },
-        body: JSON.stringify({ chat_name: newName })
-      });
-      
-      // Update local state
-      setUserChats(prevChats => 
-        prevChats.map(chat => 
-          chat.chat_id === chatId ? { ...chat, chat_name: newName } : chat
-        )
-      );
-      
+      // The sidebar row updates at once; it goes back to the old name if the server refuses.
+      await renameChatMutation.mutateAsync({ chatId, name: newName });
       setRenamingChatId(null);
       setRenameValue('');
     } catch (error) {
@@ -709,28 +688,13 @@ function App({ onAppearanceChange }) {
     });
 
   const handleDeleteChat = async (chatId) => {
-    const userId = getUserId();
-
     try {
-      const response = await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}`), {
-        method: 'DELETE',
-        headers: getAuthHeaders()
-      });
+      await deleteChatMutation.mutateAsync({ chatId });
+      forgetLocalChat(chatId);
 
-      if (response.ok) {
-        forgetLocalChat(chatId);
-        // Refresh both lists from server
-        await fetchUserChats(userId);
-        if (showArchivedChats) {
-          await fetchArchivedChats(userId);
-        }
-
-        // If we deleted the current chat, go back to the empty new-chat state (nothing is created)
-        if (currentChatId === chatId) {
-          handleNewChat();
-        }
-      } else {
-        console.error('Failed to delete chat');
+      // If we deleted the current chat, go back to the empty new-chat state (nothing is created)
+      if (currentChatId === chatId) {
+        handleNewChat();
       }
     } catch (error) {
       console.error('Error deleting chat:', error);
@@ -747,29 +711,13 @@ function App({ onAppearanceChange }) {
   };
 
   const handleArchiveChat = async (chatId) => {
-    const userId = getUserId();
-    
     try {
-      const response = await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}/archive`), {
-        method: 'POST',
-        headers: getAuthHeaders()
-      });
-      
-      if (response.ok) {
-        forgetLocalChat(chatId);
-        // Refresh both lists from server to ensure consistency
-        await fetchUserChats(userId);
-        if (showArchivedChats) {
-          await fetchArchivedChats(userId);
-        }
-        
-        // If we archived the current chat, go back to the empty new-chat state
-        if (currentChatId === chatId) {
-          handleNewChat();
-        }
-        
-      } else {
-        console.error('Failed to archive chat');
+      await archiveChatMutation.mutateAsync({ chatId });
+      forgetLocalChat(chatId);
+
+      // If we archived the current chat, go back to the empty new-chat state
+      if (currentChatId === chatId) {
+        handleNewChat();
       }
     } catch (error) {
       console.error('Error archiving chat:', error);
@@ -777,22 +725,8 @@ function App({ onAppearanceChange }) {
   };
 
   const handleUnarchiveChat = async (chatId) => {
-    const userId = getUserId();
-    
     try {
-      const response = await fetch(apiUrl(`/api/user/${userId}/chats/${chatId}/unarchive`), {
-        method: 'POST',
-        headers: getAuthHeaders()
-      });
-      
-      if (response.ok) {
-        // Refresh both lists from server to ensure consistency
-        await fetchUserChats(userId);
-        await fetchArchivedChats(userId);
-        
-      } else {
-        console.error('Failed to unarchive chat');
-      }
+      await unarchiveChatMutation.mutateAsync({ chatId });
     } catch (error) {
       console.error('Error unarchiving chat:', error);
     }
@@ -811,6 +745,15 @@ function App({ onAppearanceChange }) {
   useEffect(() => {
     userIdRef.current = (user && user.id) || null;
   }, [user]);
+  const sessionUserId = (user && user.id) || null;
+  useEffect(() => {
+    // A new session (login, logout, other account) is not a reconnect: its first socket must not resync.
+    socketOpensRef.current = 0;
+    resyncOnReadyRef.current = false;
+  }, [sessionUserId]);
+  useEffect(() => {
+    setChatModelAsyncRef.current = setChatModelMutation.mutateAsync;
+  }, [setChatModelMutation.mutateAsync]);
   useEffect(() => {
     failStartRef.current = failPendingStart;
   }, [failPendingStart]);
@@ -843,8 +786,8 @@ function App({ onAppearanceChange }) {
   useEffect(
     () => () => {
       clearStartTimer();
-      listRefreshTimersRef.current.forEach(clearTimeout);
-      listRefreshTimersRef.current = [];
+      clearTimeout(listFallbackTimerRef.current);
+      listFallbackTimerRef.current = null;
       if (draftChatIdRef.current) discardDraft(draftChatIdRef.current);
     },
     [clearStartTimer, discardDraft]
@@ -956,6 +899,11 @@ function App({ onAppearanceChange }) {
     let authRefreshInFlight = false;
 
     socket.current.onopen = () => {
+      // Resource events are delivered at most once: after a reconnect something may have been missed, so
+      // everything is refetched once the server reports `ready` on the new connection (that frame comes
+      // after authentication, so nothing that happens later can slip through the gap).
+      socketOpensRef.current += 1;
+      if (socketOpensRef.current > 1) resyncOnReadyRef.current = true;
       setConnectionStatus('Connected');
       setReconnectionAttempts(0);
       setReconnectionError(null);
@@ -1009,6 +957,19 @@ function App({ onAppearanceChange }) {
 
     socket.current.onmessage = (event) => {
       const data = JSON.parse(event.data);
+
+      // Server push about stored resources. It carries chat_id null, so it is handled before the
+      // chat-id filter below and can never be dropped by it.
+      if (data.type === 'resource_event') {
+        applyResourceEvent(queryClient, data, { userId: userIdRef.current });
+        // The open chat was deleted in another tab or device: leave it instead of showing a
+        // transcript that no longer exists.
+        const ev = data.data || {};
+        if (ev.resource === 'chat' && ev.action === 'deleted' && ev.id && ev.id === currentChatIdRef.current) {
+          handleNewChatRef.current?.();
+        }
+        return;
+      }
       
       // Validate message metadata for chat-specific messages
       const messageChatId = data.chat_id;
@@ -1052,6 +1013,11 @@ function App({ onAppearanceChange }) {
           setToolsReady(true);
           toolsReadyRef.current = true;
           setTotalTools(data.data.tools_loaded);
+          if (resyncOnReadyRef.current) {
+            resyncOnReadyRef.current = false;
+            // The model list is static per deploy and expensive to rebuild: everything else is refetched.
+            queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== qk.models()[0] });
+          }
           
           // Refetch resources and prompts now that tools are loaded
           const refetchResourcesAndPrompts = async () => {
@@ -1106,18 +1072,13 @@ function App({ onAppearanceChange }) {
           setIsLoadingChat(false); // Clear loading state
           if (data.data.model) {
             setCurrentModel(data.data.model);
-            setUserChats((prev) =>
-              prev.map((chat) =>
-                chat.chat_id === readyChatId
-                  ? { ...chat, model: data.data.model }
-                  : chat
-              )
-            );
+            const readyUserId = userIdRef.current;
+            if (readyUserId) {
+              queryClient.setQueryData(qk.chats.active(readyUserId), (list) =>
+                setModelInList(list, readyChatId, data.data.model)
+              );
+            }
           }
-
-          // Refresh chat list to show the new/updated chat
-          const userId = getUserId();
-          setTimeout(() => fetchUserChats(userId), 1000);
 
           // Apply the model picked before the chat existed, then flush queued messages.
           // The queue is a ref and entries are removed before sending, so a duplicate chat_ready
@@ -1128,11 +1089,8 @@ function App({ onAppearanceChange }) {
               if (!pm.promise) {
                 pm.promise = (async () => {
                   try {
-                    await updateChatModel(getUserId(), readyChatId, pm.model);
+                    await setChatModelAsyncRef.current({ chatId: readyChatId, model: pm.model });
                     setCurrentModel(pm.model);
-                    setUserChats((prev) =>
-                      prev.map((chat) => (chat.chat_id === readyChatId ? { ...chat, model: pm.model } : chat))
-                    );
                   } catch (error) {
                     console.error('Failed to apply selected model:', error);
                     setChatMessages((prev) => [
@@ -1161,15 +1119,21 @@ function App({ onAppearanceChange }) {
           setIsTyping(false); // Stop typing on actual message
           {
             const replyText = (data.data && data.data.text) || '';
-            // The server titles a new chat after the first reply, asynchronously: refresh the list
-            // shortly after, and once more in case the rename lands later.
+            // The server titles a new chat after the first reply, asynchronously, and says so with
+            // chat resource events. In case none arrives (older server, lost event) the list is refetched
+            // once now and once more a few seconds later; a rename that lands later is picked up by the
+            // events or the next focus refetch.
             if (namePendingRef.current && namePendingRef.current === currentChatIdRef.current) {
               namePendingRef.current = null;
-              const refreshUserId = getUserId();
-              listRefreshTimersRef.current.push(
-                setTimeout(() => fetchUserChats(refreshUserId), 800),
-                setTimeout(() => fetchUserChats(refreshUserId), 5800)
-              );
+              const refreshUserId = userIdRef.current;
+              if (refreshUserId) {
+                queryClient.invalidateQueries({ queryKey: qk.chats.all(refreshUserId) });
+                clearTimeout(listFallbackTimerRef.current);
+                listFallbackTimerRef.current = setTimeout(
+                  () => queryClient.invalidateQueries({ queryKey: qk.chats.all(refreshUserId) }),
+                  CHAT_LIST_FALLBACK_MS
+                );
+              }
             }
             // Empty model replies still clear thinking; show a visible placeholder.
             setChatMessages(prev => [...prev, {
@@ -1363,35 +1327,12 @@ function App({ onAppearanceChange }) {
     };
   }, [isOnChatRoute, token, refreshAccessToken, logout]); // eslint-disable-line react-hooks/exhaustive-deps -- Reconnect on chat-route enter/leave or auth change
 
-  // Fetch chats on mount
+  // Keep the current model only if the server still offers it, else fall back to the server default.
   useEffect(() => {
-    const userId = getUserId();
-    fetchUserChats(userId);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Load available LLM models for the chat header picker
-  useEffect(() => {
-    if (!token) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const data = await fetchModels();
-        if (cancelled) return;
-        setAvailableModels(data.models || []);
-        if (data.default) {
-          setDefaultModel(data.default);
-          // Keep the current selection only if the server still offers it.
-          const ids = (data.models || []).map((m) => m.id);
-          setCurrentModel((prev) => (prev && ids.includes(prev) ? prev : data.default));
-        }
-      } catch (error) {
-        console.error('Error fetching models:', error);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
+    if (!modelsData || !modelsData.default) return;
+    const ids = (modelsData.models || []).map((m) => m.id);
+    setCurrentModel((prev) => (prev && ids.includes(prev) ? prev : modelsData.default));
+  }, [modelsData]);
 
   // Keep header model in sync with the selected chat metadata
   useEffect(() => {
@@ -1432,14 +1373,8 @@ function App({ onAppearanceChange }) {
     setCurrentModel(nextModel);
     setModelUpdating(true);
     try {
-      const userId = getUserId();
-      await updateChatModel(userId, chatId, nextModel);
+      await setChatModelMutation.mutateAsync({ chatId, model: nextModel });
       rememberModel(nextModel);
-      setUserChats((prev) =>
-        prev.map((chat) =>
-          chat.chat_id === chatId ? { ...chat, model: nextModel } : chat
-        )
-      );
       playSound?.('success');
     } catch (error) {
       console.error('Failed to update chat model:', error);
@@ -1601,6 +1536,11 @@ function App({ onAppearanceChange }) {
         ...prev,
         [chatId]: { title: provisionalTitle(messageData.text), at: new Date().toISOString() },
       }));
+      // The chat is not in the server list yet: show it right away. The server row replaces it.
+      const firstUserId = userIdRef.current;
+      if (firstUserId) {
+        queryClient.setQueryData(qk.chats.active(firstUserId), (list) => addOptimisticRow(list, chatId));
+      }
     }
     setComposerNotice(null);
 
@@ -1770,19 +1710,6 @@ function App({ onAppearanceChange }) {
       ? displayChatName(titleChat)
       : displayChatName({ chat_id: currentChatId, chat_name: localChatName || DEFAULT_CHAT_NAME })
     : '';
-  // A chat whose first message was just sent is not in the server list yet: show it right away.
-  const sidebarChats = (() => {
-    const known = new Set([...userChats, ...archivedChats].map((c) => c.chat_id));
-    const optimistic = Object.entries(localChats)
-      .filter(([id]) => !known.has(id) && id !== draftChatId)
-      .map(([id, local]) => ({
-        chat_id: id,
-        chat_name: DEFAULT_CHAT_NAME,
-        updated_at: local.at,
-        optimistic: true,
-      }));
-    return optimistic.length ? [...optimistic, ...userChats] : userChats;
-  })();
   const isAdmin = Boolean(user && user.roles && user.roles.includes('admin'));
 
   // Empty state: no messages and nothing loading. A chat that exists only because a file was attached
@@ -1823,7 +1750,7 @@ function App({ onAppearanceChange }) {
 
   const sidebar = (
     <Sidebar
-      chats={sidebarChats}
+      chats={userChats}
       archivedChats={archivedChats}
       currentChatId={currentChatId}
       hiddenChatId={draftChatId}
@@ -1841,9 +1768,6 @@ function App({ onAppearanceChange }) {
       showArchived={showArchivedChats}
       onToggleArchived={() => {
         setShowArchivedChats(!showArchivedChats);
-        if (!showArchivedChats) {
-          fetchArchivedChats(getUserId());
-        }
       }}
       onSelectChat={handleSwitchChat}
       onNewChat={() => handleNewChat()}

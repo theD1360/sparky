@@ -6,6 +6,7 @@ import CssBaseline from '@mui/material/CssBaseline';
 import App from './App';
 import { Admin } from './pages';
 import { AuthProvider } from './components/auth/AuthProvider';
+import { QueryProvider } from './query/QueryProvider';
 import Login from './components/auth/Login';
 import Register from './components/auth/Register';
 import ProtectedRoute from './components/auth/ProtectedRoute';
@@ -32,49 +33,51 @@ function Root() {
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <AuthProvider>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          {/* Home page is public - no authentication required */}
-          <Route
-            path="/"
-            element={<App onAppearanceChange={onAppearanceChange} />}
-          />
-          {/* Chat routes require authentication */}
-          <Route
-            path="/chat"
-            element={
-              <ProtectedRoute>
-                <App onAppearanceChange={onAppearanceChange} />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/chat/:chatId"
-            element={
-              <ProtectedRoute>
-                <App onAppearanceChange={onAppearanceChange} />
-              </ProtectedRoute>
-            }
-          />
-          {/* Admin routes require authentication and admin role */}
-          <Route
-            path="/admin"
-            element={
-              <ProtectedRoute requireAdmin>
-                <Admin />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/admin/*"
-            element={
-              <ProtectedRoute requireAdmin>
-                <Admin />
-              </ProtectedRoute>
-            }
-          />
-        </Routes>
+        <QueryProvider>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            {/* Home page is public - no authentication required */}
+            <Route
+              path="/"
+              element={<App onAppearanceChange={onAppearanceChange} />}
+            />
+            {/* Chat routes require authentication */}
+            <Route
+              path="/chat"
+              element={
+                <ProtectedRoute>
+                  <App onAppearanceChange={onAppearanceChange} />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/chat/:chatId"
+              element={
+                <ProtectedRoute>
+                  <App onAppearanceChange={onAppearanceChange} />
+                </ProtectedRoute>
+              }
+            />
+            {/* Admin routes require authentication and admin role */}
+            <Route
+              path="/admin"
+              element={
+                <ProtectedRoute requireAdmin>
+                  <Admin />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/*"
+              element={
+                <ProtectedRoute requireAdmin>
+                  <Admin />
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </QueryProvider>
       </AuthProvider>
     </ThemeProvider>
   );

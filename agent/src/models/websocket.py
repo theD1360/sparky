@@ -96,6 +96,15 @@ class TokenEstimatePayload(BaseModel):
     source: str = Field(description="Source of the estimate (e.g., 'history', 'message', 'thought', 'tool_call')")
 
 
+class ResourceEventPayload(BaseModel):
+    """Invalidation signal: which resource changed. Never carries resource content."""
+
+    resource: str = Field(description="chat, chat_list, mcp_server, user, env, tool_cache or knowledge")
+    action: str = Field(description="created, updated, deleted, archived, unarchived or reloaded")
+    id: Optional[str] = Field(None, description="Resource id or name; null for list-level events")
+    scope: str = Field("user", description="'user' (owner's tabs) or 'admin' (admins' tabs)")
+
+
 Payload = Union[
     PersonalityPayload,
     ChatMessagePayload,
@@ -112,6 +121,7 @@ Payload = Union[
     ChatReadyPayload,
     TokenUsagePayload,
     TokenEstimatePayload,
+    ResourceEventPayload,
 ]
 
 
@@ -208,6 +218,8 @@ class WSMessage(BaseModel):
             else:
                 # Fallback - shouldn't happen
                 payload = TokenEstimatePayload(estimated_tokens=0, source="unknown")
+        elif mt == MessageType.resource_event:
+            payload = ResourceEventPayload.model_validate(data if isinstance(data, dict) else {})
         else:
             # Fallback shouldn't happen due to Enum, but keep for safety
             payload = StatusPayload(message=str(data))
@@ -291,6 +303,13 @@ class WSMessage(BaseModel):
             data = {
                 "estimated_tokens": self.data.estimated_tokens,
                 "source": self.data.source,
+            }
+        elif isinstance(self.data, ResourceEventPayload):
+            data = {
+                "resource": self.data.resource,
+                "action": self.data.action,
+                "id": self.data.id,
+                "scope": self.data.scope,
             }
         else:
             # As last resort

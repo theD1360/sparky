@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from database.auth_models import User
+from events.resource_events import emit_resource_event
 from middleware.auth_middleware import get_current_active_user, get_db, require_admin
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -126,6 +127,34 @@ SENSITIVE_KEYS = {
 }
 
 
+async def _emit_admin_mcp_event(
+    action: str, server_name: Optional[str], *, tool_cache: bool = True
+) -> None:
+    """Tell admins' tabs an MCP server (and so the tool cache) changed; never raises.
+
+    ``tool_cache=False`` announces only the server (the toolchain reload has not
+    happened, or failed).
+
+    Admin scope only: ordinary users are not notified (their server list refreshes on
+    their next reload), as nothing else in the server notifies them either.
+    """
+    await emit_resource_event("mcp_server", action, id=server_name, scope="admin")
+    if tool_cache:
+        await emit_resource_event("tool_cache", "reloaded", scope="admin")
+
+
+async def _reload_and_announce(reason: str, action: str, server_name: str) -> int:
+    """After a config write succeeded: announce the server change, reload toolchains.
+
+    The ``mcp_server/*`` event goes out before the reload, so it is emitted even when
+    the reload raises; ``tool_cache/reloaded`` only follows a successful reload.
+    """
+    await _emit_admin_mcp_event(action, server_name, tool_cache=False)
+    reloaded = await _reload_all_toolchains(reason)
+    await emit_resource_event("tool_cache", "reloaded", scope="admin")
+    return reloaded
+
+
 async def _reload_all_toolchains(reason: str = "mcp-config-change") -> int:
     """Recreate active LangChain toolchains after mcp.json changes."""
     from servers.chat.chat_server import _connection_manager
@@ -200,7 +229,7 @@ async def create_mcp_server(
         )
 
     saved = config.upsert_server(name, definition)
-    reloaded = await _reload_all_toolchains("mcp-create")
+    reloaded = await _reload_and_announce("mcp-create", "created", name)
     return {
         "success": True,
         "server": {"name": name, **{k: v for k, v in saved.items() if k != "name"}},
@@ -228,7 +257,7 @@ async def update_mcp_server(
 
     definition = body.model_dump(exclude_none=True, exclude={"name"})
     saved = config.upsert_server(server_name, definition)
-    reloaded = await _reload_all_toolchains("mcp-update")
+    reloaded = await _reload_and_announce("mcp-update", "updated", server_name)
     return {
         "success": True,
         "server": {
@@ -255,7 +284,7 @@ async def set_mcp_server_disabled(
         saved = config.set_server_disabled(server_name, body.disabled)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
-    reloaded = await _reload_all_toolchains("mcp-disable")
+    reloaded = await _reload_and_announce("mcp-disable", "updated", server_name)
     return {
         "success": True,
         "server": saved,
@@ -277,7 +306,7 @@ async def delete_mcp_server(
     deleted = config.delete_server(server_name)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
-    reloaded = await _reload_all_toolchains("mcp-delete")
+    reloaded = await _reload_and_announce("mcp-delete", "deleted", server_name)
     return {
         "success": True,
         "server_name": server_name,
@@ -293,6 +322,7 @@ async def reload_mcp_toolchains(
 ) -> Dict[str, Any]:
     """Reload all active toolchains from the current mcp.json."""
     reloaded = await _reload_all_toolchains("mcp-reload")
+    await _emit_admin_mcp_event("reloaded", None)
     return {
         "success": True,
         "message": f"Reloaded {reloaded} active toolchain(s)",
@@ -352,6 +382,7 @@ async def reload_server(
     """Force reload MCP toolchains for all active connections."""
     try:
         reloaded_count = await _reload_all_toolchains(f"reload:{server_name}")
+        await _emit_admin_mcp_event("reloaded", server_name)
         if reloaded_count > 0:
             return ServerReloadResponse(
                 success=True,
@@ -419,6 +450,8 @@ async def update_env_var(
             )
 
         os.environ[key] = update.value
+        # Only the key name is announced, never the value.
+        await emit_resource_event("env", "updated", id=key, scope="admin")
 
         return {
             "success": True,
