@@ -93,3 +93,14 @@ def test_messages_route_requires_authentication():
     from servers.chat.chat_server import app
 
     assert TestClient(app).get("/api/chats/c1/messages").status_code in (401, 403)
+
+
+async def test_messages_route_returns_whole_chat_by_default():
+    """The UI loads a chat in one request, so no default cap may hide the tail."""
+    svc = _svc(True)
+    repo = MagicMock(get_chat_messages=AsyncMock(return_value=[]))
+    with patch.object(chats_routes, "get_database_manager", return_value=MagicMock()), \
+         patch.object(chats_routes, "KnowledgeRepository", return_value=repo), \
+         patch.object(chats_routes, "ChatService", return_value=svc):
+        await chats_routes.get_chat_messages("c1", current_user=BOB)
+    repo.get_chat_messages.assert_awaited_once_with("c1", limit=None, offset=0)

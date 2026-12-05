@@ -1,6 +1,6 @@
 """Chat-specific API endpoints."""
 
-from typing import List
+from typing import List, Optional
 
 from database.database import get_database_manager
 from database.repository import KnowledgeRepository
@@ -45,7 +45,7 @@ class ChatMessagesResponse(BaseModel):
 @router.get("/{chat_id}/messages", response_model=ChatMessagesResponse)
 async def get_chat_messages(
     chat_id: str,
-    limit: int = 100,
+    limit: Optional[int] = None,
     offset: int = 0,
     current_user=Depends(get_current_user),
 ):
@@ -54,7 +54,9 @@ async def get_chat_messages(
 
     Args:
         chat_id: The chat ID to retrieve messages for
-        limit: Maximum number of messages to return (default: 100)
+        limit: Maximum number of messages to return (default: all of them;
+            the web UI loads a chat in one request, so a default cap would
+            silently hide the newest messages of a long chat)
         offset: Number of messages to skip for pagination (default: 0)
 
     Returns:
