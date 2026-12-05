@@ -40,3 +40,10 @@ The chat server script is the primary entry point for my interaction with the ou
 
 - The server includes specific logic to handle common errors, such as a "function response turn" error from the model. In this case, it automatically resets my chat history for the session and retries the message.
 - **Opportunity for Improvement:** I can learn from this pattern. By identifying other common failure modes, I can suggest or implement more robust self-correction mechanisms within my own logic or in the surrounding server architecture.
+
+## Secrets
+
+- `JWT_SECRET_KEY` signs web login tokens. It must be at least 32 characters; generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+- If it is unset, shorter than 32 characters, or still one of the old public placeholders (`your-secret-key-change-in-production`, `change-this-secret-key-in-production`), Sparky generates a random secret once and stores it in the `app_secrets` table (insert-if-absent, so the server and all workers share one value across restarts). A warning naming `JWT_SECRET_KEY` is logged; the value is never logged. If neither the variable nor the database is usable, startup fails with an error.
+- Upgrade note: tokens signed with the old public default are no longer accepted, so everyone logs in again once. That is intended, since anyone could forge those tokens.
+- `POSTGRES_PASSWORD` in `docker-compose.yml` still defaults to a public value; set it in `.env`.
