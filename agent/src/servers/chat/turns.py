@@ -17,6 +17,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from models import (
     WSMessage,
 )
 from sparky.agent_runtime import MAX_AUTO_REJECTS, NO_APPROVER_MESSAGE  # noqa: E402,F401
+from sparky.turn_notes import CURRENT_TURN, TurnControl, shielded_cleanup
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("sparky.approvals")
@@ -46,6 +48,14 @@ NEW_MESSAGE_REJECTION = "user sent a new message"
 RUN_TTL_SECONDS = 60 * 60
 MAX_TOOL_STEPS = 50
 PAUSE_SETTLE_SECONDS = 10.0  # how long a decision waits for the pausing turn to finish
+DEFAULT_TURN_TIMEOUT_SECONDS = 30 * 60  # SPARKY_TURN_TIMEOUT_SECONDS; 0 disables
+DEFAULT_RESEARCH_TIMEOUT_SECONDS = 3 * 60 * 60  # SPARKY_RESEARCH_TIMEOUT_SECONDS; 0 disables
+CANCEL_SETTLE_SECONDS = 10.0  # how long a stop / shutdown waits for the turn to clean up
+STOP_REJECTION = "the user pressed stop"
+UNRECORDED_MESSAGE = (
+    "Your last message did not reach the assistant: it was stopped while the chat was "
+    "starting. Please send it again."
+)
 
 EMPTY_REPLY_FALLBACK = (
     "I didn't produce a text reply for that turn. "
@@ -76,6 +86,18 @@ class TurnInfo:
     started_at: float = field(default_factory=time.time)
     tool_steps: List[str] = field(default_factory=list)
     superseded: bool = False  # cancelled because a newer message took over the chat
+    # Why the turn is being cancelled (superseded, stopped, shutdown, timeout); the
+    # provider reads it from the same object (see ``sparky.turn_notes``).
+    control: TurnControl = field(default_factory=TurnControl)
+    timer: Any = None  # the turn-timeout handle
+    kind: str = "chat"  # "chat" | "research" | "mcp": which time limit applies (see ``_timeout_for``)
+    # What a turn cancelled before its own code ran needs to record the question.
+    text: str = ""
+    file_id: Optional[str] = None
+    source: Optional[Dict[str, Any]] = None
+    resume: bool = False
+    began: bool = False  # ``_run`` started
+    ending: bool = False  # the turn's last frame is out (or going out): no longer "working"
 
     @property
     def latest_tool(self) -> Optional[str]:
@@ -318,6 +340,50 @@ def _audit(event: str, record: Dict[str, Any], decision: Optional[str] = None, b
     )
 
 
+def turn_timeout_seconds() -> float:
+    """``SPARKY_TURN_TIMEOUT_SECONDS``: a turn running longer is cancelled (0 disables)."""
+    try:
+        return float(os.getenv("SPARKY_TURN_TIMEOUT_SECONDS", DEFAULT_TURN_TIMEOUT_SECONDS))
+    except ValueError:
+        return float(DEFAULT_TURN_TIMEOUT_SECONDS)
+
+
+def research_timeout_seconds() -> float:
+    """``SPARKY_RESEARCH_TIMEOUT_SECONDS``: limit of a ``/research`` run (0 disables)."""
+    try:
+        return float(os.getenv("SPARKY_RESEARCH_TIMEOUT_SECONDS", DEFAULT_RESEARCH_TIMEOUT_SECONDS))
+    except ValueError:
+        return float(DEFAULT_RESEARCH_TIMEOUT_SECONDS)
+
+
+def _kind_of(text: str, source: Optional[Dict[str, Any]]) -> str:
+    """Which limit a new turn gets. MCP runs have none (as before turns were limited),
+    ``/research`` has its own, every other (interactive) turn the chat limit."""
+    if isinstance(source, dict) and source.get("kind") == "mcp":
+        return "mcp"
+    from sparky.agent_orchestrator import RESEARCH_PREFIX
+
+    stripped = (text or "").lstrip()
+    if stripped[: len(RESEARCH_PREFIX)].lower() == RESEARCH_PREFIX:
+        return "research"
+    return "chat"
+
+
+def _timeout_for(kind: str) -> float:
+    if kind == "mcp":
+        return 0.0
+    return research_timeout_seconds() if kind == "research" else turn_timeout_seconds()
+
+
+def _cancelled_text(reason: Optional[str]) -> str:
+    return {
+        "chat_deleted": "The run was cancelled: the chat was deleted.",
+        "stopped": "The run was cancelled: you pressed stop.",
+        "shutdown": "The run was cancelled: the server was shutting down.",
+        "timeout": "The run was cancelled: it ran longer than the time limit.",
+    }.get(reason or "", "The run was cancelled.")
+
+
 def _iso(ts: float) -> str:
     return datetime.utcfromtimestamp(ts).isoformat(timespec="seconds") + "Z"
 
@@ -335,6 +401,8 @@ class TurnRunner:
         self.manager = manager
         self.store = store or RunStore()
         self.approvals = ApprovalStore(self)
+        self._frame_locks: Dict[Tuple[str, str], asyncio.Lock] = {}
+        self._background: set = set()  # clean-up tasks that outlive the call that started them
 
     # -- public API -------------------------------------------------------------
 
@@ -395,6 +463,7 @@ class TurnRunner:
             old_info = manager.turn_info.get(key)
             if old_info is not None:
                 old_info.superseded = True  # the new turn's frames end the typing state
+                old_info.control.cancel_for("superseded")  # first reason wins (a stop stays a stop)
             running.cancel()
             try:
                 await running
@@ -403,8 +472,19 @@ class TurnRunner:
                     raise
             except Exception:
                 pass
+            # The old turn writes its note into the thread in shielded clean-up: the new
+            # turn starts only after that, so the two never write one thread together.
+            await self._wait_cleanup(old_info, user_id, chat_id)
         run_id = uuid.uuid4().hex
-        info = TurnInfo(run_id=run_id, user_id=user_id, chat_id=chat_id)
+        info = TurnInfo(
+            run_id=run_id,
+            user_id=user_id,
+            chat_id=chat_id,
+            kind=_kind_of(text, source),
+            text=text,
+            file_id=file_id,
+            source=source,
+        )
         record = {
             "run_id": run_id,
             "user_id": user_id,
@@ -420,15 +500,157 @@ class TurnRunner:
             self._run(info, record, text, file_id, source, deliver, origin=origin),
             name=f"turn-{run_id}",
         )
+        self._register(info, task, record)
+        return TurnHandle(run_id=run_id, task=task)
+
+    def _register(self, info: TurnInfo, task: "asyncio.Task", record: Dict[str, Any]) -> None:
+        """Put a started turn on the manager (no await: callers rely on it being atomic)."""
+        manager = self.manager
+        key = (info.user_id, info.chat_id)
         manager.turns[key] = task
         manager.turn_info[key] = info
-        manager.run_tasks[run_id] = task
+        manager.run_tasks[info.run_id] = task
+        timeout = _timeout_for(info.kind)
+        if timeout > 0:
+            info.timer = asyncio.get_running_loop().call_later(
+                timeout, self._on_timeout, info, task
+            )
         # A task cancelled before its first step never runs ``_run`` (so never its
         # ``finally``): the callback still releases the bookkeeping and saves the record.
-        task.add_done_callback(
-            lambda t, _i=info, _r=record: self._on_task_done(t, _i, _r)
-        )
-        return TurnHandle(run_id=run_id, task=task)
+        task.add_done_callback(lambda t, _i=info, _r=record: self._on_task_done(t, _i, _r))
+
+    def _on_timeout(self, info: TurnInfo, task: "asyncio.Task") -> None:
+        if task.done():
+            return
+        logger.warning("[%s:%s] Turn timed out; cancelling it", info.user_id, info.chat_id)
+        info.control.cancel_for("timeout")
+        task.cancel()
+
+    async def cancel_turn(
+        self, user_id: str, chat_id: str, reason: str = "stopped", *, wait: bool = False
+    ) -> bool:
+        """Cancel the chat's running turn (the user pressed stop). True when one was cancelled.
+
+        Any socket of the user can stop a turn another socket started: it belongs to the
+        ``(user, chat)``. A turn that is only waiting for an approval is closed instead
+        (its commands rejected). Returns at once: the turn cleans up in the background and
+        sends its ``cancelled`` status when it is done, so a socket's receive loop is never
+        held up. ``wait`` (deleting a chat or user) waits for the clean-up, bounded.
+        """
+        key = (user_id, chat_id)
+        task = self.manager.turns.get(key)
+        info = self.manager.turn_info.get(key)
+        if task is not None and not task.done():
+            logger.info("[%s:%s] Cancelling the turn (%s)", user_id, chat_id, reason)
+            if info is not None:
+                info.control.cancel_for(reason)
+            task.cancel()
+            if wait:
+                await self._settle(task, info, user_id, chat_id)
+            return True
+        if await self.approvals.load(user_id, chat_id) is None:
+            return False
+        closing = self.reject_pending(user_id, chat_id, STOP_REJECTION, "denied")
+        if wait:
+            return await closing
+        self._spawn(closing)
+        return True
+
+    async def cancel_user_turns(self, user_id: str, reason: str, *, wait: bool = True) -> int:
+        """Cancel every running turn of one user (the user is being deleted)."""
+        count = 0
+        for (uid, chat_id), task in list(self.manager.turns.items()):
+            if uid == user_id and not task.done():
+                if await self.cancel_turn(uid, chat_id, reason, wait=wait):
+                    count += 1
+        return count
+
+    def _spawn(self, coro: Awaitable[Any]) -> None:
+        task = asyncio.ensure_future(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _settle(
+        self, task: "asyncio.Task", info: Optional[TurnInfo], user_id: str, chat_id: str
+    ) -> None:
+        """Wait (bounded) for a cancelled turn and its clean-up."""
+        await asyncio.wait({task}, timeout=CANCEL_SETTLE_SECONDS)
+        await self._wait_cleanup(info, user_id, chat_id)
+
+    async def _wait_cleanup(
+        self, info: Optional[TurnInfo], user_id: str, chat_id: str
+    ) -> None:
+        """Wait for the shielded clean-up of a cancelled turn (its checkpoint write)."""
+        if info is None:
+            return
+        pending = [t for t in info.control.cleanup if not t.done()]
+        if not pending:
+            return
+        _done, still = await asyncio.wait(pending, timeout=CANCEL_SETTLE_SECONDS)
+        if still:
+            logger.warning(
+                "[%s:%s] The cancelled turn's clean-up is still running after %.0fs",
+                user_id,
+                chat_id,
+                CANCEL_SETTLE_SECONDS,
+            )
+
+    async def shutdown(self) -> int:
+        """Cancel every running turn (server shutdown); each leaves its note. Returns how many."""
+        tasks, infos = [], []
+        for key, task in list(self.manager.turns.items()):
+            if task.done():
+                continue
+            info = self.manager.turn_info.get(key)
+            if info is not None:
+                info.control.cancel_for("shutdown")
+                infos.append(info)
+            task.cancel()
+            tasks.append(task)
+        if tasks:
+            await asyncio.wait(tasks, timeout=CANCEL_SETTLE_SECONDS)
+            for info in infos:
+                await self._wait_cleanup(info, info.user_id, info.chat_id)
+        if self._background:
+            await asyncio.wait(list(self._background), timeout=CANCEL_SETTLE_SECONDS)
+        return len(tasks)
+
+    def is_running(self, user_id: str, chat_id: str) -> bool:
+        task = self.manager.turns.get((user_id, chat_id))
+        return task is not None and not task.done()
+
+    def _frame_lock(self, key: Tuple[str, str]) -> asyncio.Lock:
+        """Orders a chat's last frame of a turn against the state a socket is told when
+        it binds to the chat (see ``replay_state``)."""
+        return self._frame_locks.setdefault(key, asyncio.Lock())
+
+    def _is_working(self, key: Tuple[str, str]) -> bool:
+        task = self.manager.turns.get(key)
+        info = self.manager.turn_info.get(key)
+        return task is not None and not task.done() and not (info is not None and info.ending)
+
+    async def replay_state(
+        self, user_id: str, chat_id: str, send: Callable[[str], Awaitable[None]]
+    ) -> None:
+        """Tell one socket what the chat is doing (open / switch / reconnect): ``running``
+        while a turn is in progress, ``idle`` when none is (so the tab clears a stale
+        "working"), then a pending approval as its request.
+
+        The decision and the frame are one step under the chat's frame lock, and a turn
+        takes the same lock to send its last frame: a turn that ended after the socket was
+        bound has already delivered that frame to it, and ``idle`` follows; one that ends
+        later sends its frame after ``running``. Either way the tab ends up idle.
+        """
+        key = (user_id, chat_id)
+        async with self._frame_lock(key):
+            if self._is_working(key):
+                state, message = "running", "Working on it."
+            else:
+                state, message = "idle", "Nothing is running."
+            await send(
+                _frame(MessageType.status, StatusPayload(message=message, state=state), user_id, chat_id)
+            )
+        await self.replay_pending(user_id, chat_id, send)
 
     def _touch(self, user_id: str) -> None:
         """Mark the user active (keeps the session out of cleanup; MCP-only users get one)."""
@@ -442,10 +664,24 @@ class TurnRunner:
     ) -> None:
         manager = self.manager
         key = (info.user_id, info.chat_id)
+        if info.timer is not None:
+            info.timer.cancel()
         if manager.turns.get(key) is task:
             manager.turns.pop(key, None)
             manager.turn_info.pop(key, None)
         manager.run_tasks.pop(info.run_id, None)
+        lock = self._frame_locks.get(key)
+        if lock is not None and not lock.locked() and manager.turns.get(key) is None:
+            self._frame_locks.pop(key, None)
+        if task.cancelled() and not info.began and not info.resume:
+            # Cancelled before ``_run`` took its first step: nothing of it ran, yet the
+            # user's message is on screen. Record it (and end "working") like any cancel.
+            cleanup = asyncio.get_running_loop().create_task(self._finish_unstarted(info))
+            info.control.cleanup.append(cleanup)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error(
+                "[%s:%s] Turn task failed: %s", info.user_id, info.chat_id, task.exception()
+            )
         if record.get("status") == "running":
             # ``_run`` never reached its ``finally`` (cancelled before it started).
             record.update(status="cancelled", reply=None, error=None, finished_at=time.time())
@@ -482,16 +718,27 @@ class TurnRunner:
         user_id, chat_id = info.user_id, info.chat_id
         key = (user_id, chat_id)
         task = asyncio.current_task()
+        info.began = True
+        info.resume = resume is not None
         status, reply, error = "error", None, None
         bot: Any = None
         resume_started = False
+        agent_called = False  # the bot's own turn (which keeps its trace) has begun
         self._touch(user_id)
+        CURRENT_TURN.set(info.control)  # the provider reads the cancel reason from it
 
         async def send(frame: str) -> None:
             if deliver is not None:
                 await deliver(frame, chat_id)
             else:
                 await manager.send_to_chat(user_id, chat_id, frame)
+
+        async def send_last(frame: str) -> None:
+            """The turn's closing frame (reply, error, cancelled): after it the chat is no
+            longer "working". Under the frame lock, see ``replay_state``."""
+            async with self._frame_lock(key):
+                info.ending = True
+                await send(frame)
 
         try:
             await self.store.save(record)
@@ -531,6 +778,7 @@ class TurnRunner:
                 if resume is None:
                     await self._maybe_autoname(user_id, chat_id, bot, text)
                 try:
+                    agent_called = True
                     if resume is not None:
                         resume_started = True
                         response = await bot.resume_approval(
@@ -561,7 +809,9 @@ class TurnRunner:
                         if source and source.get("kind") == "mcp":
                             await bot.abandon_approval(NO_APPROVER_MESSAGE)
                             raise RuntimeError("too many rejected approval requests")
-                        await self._request_approval(info, record, pending, source, send)
+                        async with self._frame_lock(key):
+                            info.ending = True  # paused: the request, not "working", is shown
+                            await self._request_approval(info, record, pending, source, send)
                         status = "awaiting_approval"
                         break
                 finally:
@@ -586,7 +836,7 @@ class TurnRunner:
                 )
                 reply = response
                 status = "done"
-                await send(
+                await send_last(
                     _frame(
                         MessageType.message,
                         ChatMessagePayload(text=response),
@@ -621,7 +871,7 @@ class TurnRunner:
                     logger.warning(f"[{user_id}:{chat_id}] Failed to deliver reply: {e}")
                 else:
                     logger.error(f"[{user_id}:{chat_id}] Error processing message: {e}")
-                    await send(
+                    await send_last(
                         _frame(
                             MessageType.error,
                             ErrorPayload(message=f"Error processing message: {error}"),
@@ -630,21 +880,36 @@ class TurnRunner:
                         )
                     )
                     reply = None
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as cancelled:
             status = "cancelled"
-            if not info.superseded:
+            if resume is None and not agent_called and not info.control.leaves_no_trace:
+                # Cancelled while the chat was getting ready (tools, naming): the agent has
+                # not seen the message yet, so give its thread the message and a note.
+                recorded = await self._record_unstarted(info, bot, cancelled)
+                if not recorded and info.control.reason != "superseded":
+                    try:
+                        await asyncio.shield(
+                            asyncio.wait_for(
+                                send_last(
+                                    _frame(
+                                        MessageType.error,
+                                        ErrorPayload(message=UNRECORDED_MESSAGE),
+                                        user_id,
+                                        chat_id,
+                                    )
+                                ),
+                                5,
+                            )
+                        )
+                    except BaseException:
+                        pass  # best effort
+            if info.control.reason != "superseded":
                 # Tabs showing "typing" need a frame that ends the turn (`status` does).
+                # Superseded turns send nothing: the new turn's frames take over.
                 try:
                     await asyncio.shield(
                         asyncio.wait_for(
-                            send(
-                                _frame(
-                                    MessageType.status,
-                                    StatusPayload(message="The run was cancelled."),
-                                    user_id,
-                                    chat_id,
-                                )
-                            ),
+                            send_last(self._cancelled_frame(info)),
                             5,
                         )
                     )
@@ -663,6 +928,8 @@ class TurnRunner:
                 await asyncio.shield(self.store.save(record))
             except BaseException:  # pragma: no cover - never mask the turn's outcome
                 pass
+            if info.timer is not None:
+                info.timer.cancel()
             if manager.turns.get(key) is task:
                 manager.turns.pop(key, None)
                 manager.turn_info.pop(key, None)
@@ -675,6 +942,59 @@ class TurnRunner:
             error=error if status == "error" else None,
             tool_steps=list(info.tool_steps),
         )
+
+    @staticmethod
+    def _cancelled_frame(info: TurnInfo) -> str:
+        return _frame(
+            MessageType.status,
+            StatusPayload(message=_cancelled_text(info.control.reason), state="cancelled"),
+            info.user_id,
+            info.chat_id,
+        )
+
+    async def _record_unstarted(self, info: TurnInfo, bot: Any, exc: BaseException) -> bool:
+        """Give the agent's thread the question of a turn that was cancelled before the
+        agent's own turn began (and a note). Gets the chat's bot when the turn never had
+        one. False when that was not possible. Bounded and shielded: a second cancel
+        cannot cut it short."""
+        done: List[bool] = []
+
+        async def work() -> None:
+            target = bot or await self._get_bot(info.user_id, info.chat_id)
+            await target.record_unstarted_turn(
+                info.text, exc, file_id=info.file_id, source=info.source
+            )
+            done.append(True)
+
+        await shielded_cleanup(
+            work(), timeout=CANCEL_SETTLE_SECONDS, what=f"unstarted turn {info.chat_id}"
+        )
+        return bool(done)
+
+    async def _finish_unstarted(self, info: TurnInfo) -> None:
+        """A turn cancelled before ``_run`` ran: record its question, send the cancelled
+        status. Runs as a background task of the turn (a replacing turn waits for it)."""
+        CURRENT_TURN.set(info.control)
+        try:
+            if not info.control.leaves_no_trace:
+                recorded = await self._record_unstarted(info, None, asyncio.CancelledError())
+                if not recorded and info.control.reason != "superseded":
+                    await self.manager.send_to_chat(
+                        info.user_id,
+                        info.chat_id,
+                        _frame(
+                            MessageType.error,
+                            ErrorPayload(message=UNRECORDED_MESSAGE),
+                            info.user_id,
+                            info.chat_id,
+                        ),
+                    )
+            if info.control.reason != "superseded":
+                await self.manager.send_to_chat(
+                    info.user_id, info.chat_id, self._cancelled_frame(info)
+                )
+        except Exception as exc:  # pragma: no cover - best effort
+            logger.warning("[%s:%s] Could not finish the cancelled turn: %s", info.user_id, info.chat_id, exc)
 
     # -- approvals --------------------------------------------------------------
 
@@ -732,6 +1052,7 @@ class TurnRunner:
             "created_at": now,
             "expires_at": now + approval_ttl_seconds(),
             "source": source,
+            "kind": info.kind,
         }
         await self.approvals.save(pending_record)
         _audit("request", pending_record)
@@ -986,10 +1307,14 @@ class TurnRunner:
         announce: str,
     ) -> TurnHandle:
         """Register the resumed turn synchronously (no await: the claim is already made)."""
-        manager = self.manager
-        key = (user_id, chat_id)
         run_id = run["run_id"]
-        info = TurnInfo(run_id=run_id, user_id=user_id, chat_id=chat_id)
+        info = TurnInfo(
+            run_id=run_id,
+            user_id=user_id,
+            chat_id=chat_id,
+            kind=claimed.get("kind") or _kind_of("", claimed.get("source")),
+            resume=True,
+        )
         task = asyncio.create_task(
             self._run(
                 info,
@@ -1004,10 +1329,7 @@ class TurnRunner:
             ),
             name=f"turn-{run_id}",
         )
-        manager.turns[key] = task
-        manager.turn_info[key] = info
-        manager.run_tasks[run_id] = task
-        task.add_done_callback(lambda t, _i=info, _r=run: self._on_task_done(t, _i, _r))
+        self._register(info, task, run)
         return TurnHandle(run_id=run_id, task=task)
 
     async def _get_bot(self, user_id: str, chat_id: str) -> Any:

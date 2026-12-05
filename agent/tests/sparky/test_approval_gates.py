@@ -18,6 +18,7 @@ from test_checkpointed_provider import RecordingModel
 from test_orchestrator_real_provider import build, new_model, settle
 
 from sparky.agent_runtime import build_interrupt_on
+from sparky.turn_notes import is_turn_note
 
 
 async def build_gated(monkeypatch, **kw):
@@ -207,6 +208,23 @@ async def test_abandoned_approval_then_normal_message_works(monkeypatch, workspa
 
 
 @pytest.mark.asyncio
+async def test_repair_never_touches_a_thread_that_is_legitimately_paused(monkeypatch, workspace):
+    model = shell_model(execute("touch marker.txt"), AIMessage(content="done"))
+    bot, model, _, _ = await build_gated(monkeypatch, model=model, every=0)
+    await bot.send_message("run it")
+    assert bot.pending_interrupt is not None  # the paused tool call has no result yet
+    before = await bot.provider.get_thread_messages("chat-1")
+    assert isinstance(before[-1], AIMessage) and before[-1].tool_calls
+
+    assert await bot.provider.repair_interrupted_thread("chat-1") is False
+
+    assert [m.id for m in await bot.provider.get_thread_messages("chat-1")] == [m.id for m in before]
+    assert await bot.provider.get_pending_actions("chat-1")  # still waiting for the decision
+    assert await bot.resume_approval([{"type": "approve"}]) == "done"  # and it still resumes
+    assert (workspace / "marker.txt").exists()
+
+
+@pytest.mark.asyncio
 async def test_a_new_message_closes_a_still_paused_thread_by_itself(monkeypatch, workspace):
     # The pending record may be gone (restart): the provider closes the paused turn.
     model = shell_model(execute("touch marker.txt"), AIMessage(content="fresh"))
@@ -241,7 +259,11 @@ async def test_failed_resume_after_the_command_ran_keeps_its_record(monkeypatch,
         "HumanMessage", "AIMessage", "ToolMessage", "AIMessage"
     ]
     assert messages[1].tool_calls[0]["args"] == {"command": "touch marker.txt"}
-    assert "approved command ran" in messages[-1].content and "model exploded" in messages[-1].content
+    assert messages[-1].content == (
+        "[This turn failed with an error after running some tools and before I replied: "
+        "RuntimeError: model exploded. The completed tool calls above did happen.]"
+    )
+    assert is_turn_note(messages[-1])
     assert_valid_history(messages)
     assert bot.pending_interrupt is None
     assert await bot.send_message("again") == "echo:again"
@@ -249,7 +271,7 @@ async def test_failed_resume_after_the_command_ran_keeps_its_record(monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_failed_resume_before_anything_ran_rolls_back_to_the_turn_start(monkeypatch, workspace):
+async def test_failed_resume_before_anything_ran_keeps_the_question_and_notes_the_failure(monkeypatch, workspace):
     # Earlier history exists; the anchor (message count at turn start) is what is kept,
     # not "everything before the last user message".
     script = iter([AIMessage(content="first reply"), execute("touch marker.txt")])
@@ -269,8 +291,19 @@ async def test_failed_resume_before_anything_ran_rolls_back_to_the_turn_start(mo
     with pytest.raises(RuntimeError, match="model exploded"):
         await bot.resume_approval([{"type": "reject", "message": "no"}], anchor=2)
 
+    # The question stays, the completed (rejected) call pair stays, a note says why. Nothing
+    # ran, so the note does not claim tools did.
     messages = await bot.provider.get_thread_messages("chat-1")
-    assert [m.content for m in messages] == ["hello", "first reply"]
+    assert [type(m).__name__ for m in messages] == [
+        "HumanMessage", "AIMessage", "HumanMessage", "AIMessage", "ToolMessage", "AIMessage"
+    ]
+    assert [m.content for m in messages[:3]] == ["hello", "first reply", "run it"]
+    assert messages[3].tool_calls[0]["args"] == {"command": "touch marker.txt"}
+    assert messages[4].status == "error" and "User rejected" in messages[4].content
+    assert messages[5].content == (
+        "[This turn failed with an error before I replied: RuntimeError: model exploded.]"
+    )
+    assert_valid_history(messages)
     assert not (workspace / "marker.txt").exists()
 
 

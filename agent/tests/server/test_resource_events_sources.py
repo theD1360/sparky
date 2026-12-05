@@ -79,6 +79,7 @@ def _run_one_turn(repo, bot):
             assert ws.receive_json()["type"] == "ready"
             ws.send_json({"type": "start_chat", "data": {"chat_id": "c1"}})
             assert ws.receive_json()["type"] == "chat_ready"
+            assert ws.receive_json()["data"]["state"] == "idle"  # told nothing is running
             ws.send_json({"type": "message", "data": {"text": "plan my trip"}})
             return ws.receive_json()
 

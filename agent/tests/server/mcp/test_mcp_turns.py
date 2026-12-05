@@ -389,16 +389,15 @@ async def test_websocket_handler_runs_messages_through_the_runner(make_chat, wor
 
     done = asyncio.Event()
     started: list[tuple] = []
-    real_run_turn = cm.turn_runner.run_turn
+    real_start_turn = cm.turn_runner.start_turn
 
     async def spy(*args, **kwargs):
         started.append((args, kwargs))
-        try:
-            return await real_run_turn(*args, **kwargs)
-        finally:
-            done.set()
+        handle = await real_start_turn(*args, **kwargs)  # detached: the socket does not wait
+        handle.task.add_done_callback(lambda _t: done.set())
+        return handle
 
-    monkeypatch.setattr(cm.turn_runner, "run_turn", spy)
+    monkeypatch.setattr(cm.turn_runner, "start_turn", spy)
 
     ws = ScriptedSocket(
         [

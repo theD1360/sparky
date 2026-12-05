@@ -34,3 +34,4 @@ class MessageType(str, Enum):
     approval_request = "approval_request"
     approval_decision = "approval_decision"
     approval_resolved = "approval_resolved"
+    stop = "stop"  # client -> server: cancel the running turn of ``chat_id``

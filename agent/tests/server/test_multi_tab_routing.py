@@ -252,6 +252,7 @@ def _open(client, chat_id):
     assert ws.receive_json()["type"] == "ready"
     ws.send_json({"type": "start_chat", "data": {"chat_id": chat_id}})
     assert ws.receive_json()["type"] == "chat_ready"
+    assert ws.receive_json()["data"]["state"] == "idle"  # told nothing is running
     return ctx, ws
 
 
