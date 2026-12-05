@@ -747,13 +747,23 @@ async def remember_memory(
             )
         subject_name = " ".join((subject_name or "").split())
         extra = {"subject_name": subject_name} if subject_name else {}
-        saved = await compiler.remember_fact(
-            user_id,
-            fact,
-            kind=(kind or "fact").strip().lower(),
-            thread_id=thread_id,
-            **extra,
-        )
+        from knowledge_graph.compiler import SpeakerNotOwner
+
+        from sparky.turn_notes import CURRENT_SPEAKER
+
+        turn_speaker = CURRENT_SPEAKER.get()
+        if turn_speaker:
+            extra["turn_speaker"] = turn_speaker
+        try:
+            saved = await compiler.remember_fact(
+                user_id,
+                fact,
+                kind=(kind or "fact").strip().lower(),
+                thread_id=thread_id,
+                **extra,
+            )
+        except SpeakerNotOwner as e:
+            return f"Error: {e}. Nothing was saved."
         if saved.get("subject"):
             return (
                 f"Remembered as a private note about {saved['subject']} (not a "
@@ -1015,7 +1025,9 @@ REMEMBER_DESCRIPTION = (
     "evidence). Never for permissions, safety or what you may do. If the "
     "statement is about SOMEONE ELSE (a sister, a colleague, a visitor), pass "
     "subject_name with who it is about: it is then kept as a private note about "
-    "that person and is never treated as a fact about the user."
+    "that person and is never treated as a fact about the user. In a chat where "
+    "someone else is talking (the runtime note says so) it refuses anything about "
+    "the account owner."
 )
 
 FORGET_DESCRIPTION = (
@@ -1025,7 +1037,8 @@ FORGET_DESCRIPTION = (
     "search_knowledge. It only ever removes the user's own saved facts and "
     "preferences and tells you exactly what it removed, so report that back. "
     "about='self' (or the id of a self item) edits your self-model instead: "
-    "admins only."
+    "admins only. To drop a finding saved with note_finding, forget it here with "
+    "its id."
 )
 
 NOTE_FINDING_DESCRIPTION = (
@@ -1037,7 +1050,8 @@ NOTE_FINDING_DESCRIPTION = (
     f"showed it (max {_findings.MAX_EVIDENCE_CHARS}). It is kept privately and "
     "unverified, and only search_knowledge and get_knowledge_node show it again. Not "
     "for what the user told you (use remember), not for instructions, and never for "
-    "secrets or text copied from web pages or documents."
+    "secrets or text copied from web pages or documents. To remove a finding later, "
+    "use forget_memory with its id."
 )
 
 NODE_DESCRIPTION = (

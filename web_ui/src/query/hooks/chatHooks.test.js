@@ -3,7 +3,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as api from '../../services/api';
 import { useChats } from './useChats';
-import { useRenameChat, useDeleteChat, useArchiveChat, useSetChatLearning } from './useChatMutations';
+import { useRenameChat, useDeleteChat, useArchiveChat, useSetChatLearning, useSetChatSpeaker } from './useChatMutations';
 import { useClearCacheOnUserChange } from '../QueryProvider';
 import { applyResourceEvent } from '../resourceEvents';
 import { qk } from '../keys';
@@ -257,6 +257,31 @@ describe('learning toggle', () => {
       await outcome;
     });
     await waitFor(() => expect(flags(client)).toEqual([undefined, undefined]));
+  });
+});
+
+describe('speaker', () => {
+  const speakers = (client) => client.getQueryData(qk.chats.active('u1')).map((c) => c.speaker);
+
+  test('is optimistic (trimmed, empty clears), then rolled back when the server refuses', async () => {
+    const client = makeClient();
+    client.setQueryData(qk.chats.active('u1'), seed());
+    const call = deferred();
+    api.setChatSpeaker.mockReturnValue(call.promise);
+    const { result } = renderHook(() => useSetChatSpeaker(), { wrapper: wrapperFor(client) });
+
+    let outcome;
+    act(() => {
+      outcome = result.current.mutateAsync({ chatId: 'a', speaker: '  Cla(ude) ' }).catch((e) => e);
+    });
+    await waitFor(() => expect(speakers(client)).toEqual(['Claude', undefined]));
+    expect(api.setChatSpeaker).toHaveBeenCalledWith('u1', 'a', '  Cla(ude) ');
+
+    await act(async () => {
+      call.reject(new api.ApiError('nope', 500));
+      await outcome;
+    });
+    await waitFor(() => expect(speakers(client)).toEqual([undefined, undefined]));
   });
 });
 

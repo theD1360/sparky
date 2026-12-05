@@ -36,9 +36,10 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
-| `GET /api/user/{user_id}/chats?limit=100&offset=0&include_archived=false` | token | Your chats: `{user_id, chats: [{chat_id, chat_name, created_at, updated_at, archived, model, scheduled_task, learning_enabled, unread_count, unread}]}`. `unread_count` is the number of assistant text messages saved after the chat's `last_read_at`; `unread` is `unread_count > 0`. A chat with no `last_read_at` (every chat created before the feature) counts as read. |
+| `GET /api/user/{user_id}/chats?limit=100&offset=0&include_archived=false` | token | Your chats: `{user_id, chats: [{chat_id, chat_name, created_at, updated_at, archived, model, scheduled_task, learning_enabled, speaker, unread_count, unread}]}`. `unread_count` is the number of assistant text messages saved after the chat's `last_read_at`; `unread` is `unread_count > 0`. A chat with no `last_read_at` (every chat created before the feature) counts as read. |
 | `PUT /api/user/{user_id}/chats/{chat_id}` | token | Rename. Body `{chat_name}`. |
 | `PUT /api/user/{user_id}/chats/{chat_id}/model` | token | Set the chat's model. Body `{model}`. `400` if the model is not allowed. |
+| `PATCH /api/user/{user_id}/chats/{chat_id}/speaker` | token | Name who is talking when it is not the account owner. Body `{"speaker": "Claude"}`; `null` or `""` clears it. The name is cleaned to one line of at most 60 characters. Returns `{chat_id, speaker}`; another user's chat id is a 404. The chat list returns `speaker` (null when the owner speaks). |
 | `PATCH /api/user/{user_id}/chats/{chat_id}/learning` | token | Set "Don't learn from this chat". Body `{"enabled": false}` stops learning; `true` turns it back on. The chat list returns `learning_enabled`. |
 | `POST /api/user/{user_id}/chats/{chat_id}/read` | token | Mark the chat read: `last_read_at` becomes now. Idempotent. Returns `{chat_id, read: true}`. A chat you do not own is a `404`. Leaves `updated_at` alone. |
 | `DELETE /api/user/{user_id}/chats/{chat_id}/read` | token | "Mark as unread": moves `last_read_at` to just before the newest assistant message. Returns `{chat_id, read: false}`. |

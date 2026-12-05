@@ -7,6 +7,10 @@ import {
   setModelInList,
   setLearningInList,
   isLearningEnabled,
+  chatSpeaker,
+  speakerHelp,
+  cleanSpeaker,
+  isReservedSpeaker,
   addOptimisticRow,
   removeOptimisticRow,
   mergeServerChats,
@@ -104,5 +108,30 @@ describe('learning flag', () => {
     expect(isLearningEnabled({ learning_enabled: true })).toBe(true);
     expect(isLearningEnabled({})).toBe(true);
     expect(isLearningEnabled(undefined)).toBe(true);
+  });
+});
+
+describe('speaker', () => {
+  test('chatSpeaker is the name, or empty when the owner is talking', () => {
+    expect(chatSpeaker({ speaker: 'Claude' })).toBe('Claude');
+    expect(chatSpeaker({ speaker: null })).toBe('');
+    expect(chatSpeaker({})).toBe('');
+    expect(chatSpeaker(undefined)).toBe('');
+  });
+
+  test('cleanSpeaker mirrors the server rules', () => {
+    expect(cleanSpeaker('  Cla(ude): [bot]\n *x* ')).toBe('Claude bot x');
+    expect(cleanSpeaker('a'.repeat(100))).toHaveLength(60);
+    expect(cleanSpeaker(null)).toBe('');
+  });
+
+  test('reserved names are recognised case-insensitively', () => {
+    expect(isReservedSpeaker('The Account Owner')).toBe(true);
+    expect(isReservedSpeaker('(User)')).toBe(true);
+    expect(isReservedSpeaker('Claude')).toBe(false);
+  });
+
+  test('the chip help names the speaker', () => {
+    expect(speakerHelp('Claude')).toMatch(/^Claude is talking, not you/);
   });
 });

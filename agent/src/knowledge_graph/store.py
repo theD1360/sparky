@@ -1039,6 +1039,25 @@ class KGStore:
             ).first()
         return not (row is not None and row[0] == "false")
 
+    async def chat_speaker(self, thread_id: str, *, session: Any = None) -> Optional[str]:
+        """Who is talking in the chat when it is not the account owner (the
+        ``speaker`` property of the chat node), else None. Worker task threads
+        follow their chat. Errors propagate."""
+        chat_id = str(thread_id).split(":task:", 1)[0]
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT CAST(properties AS jsonb)->>'speaker' "
+                        "FROM nodes WHERE id = :id"
+                    ),
+                    {"id": f"chat:{chat_id}"},
+                )
+            ).first()
+        from knowledge_graph.schema import clean_chat_speaker
+
+        return clean_chat_speaker(row[0]) if row is not None else None
+
     async def get_or_create_user_anchor(
         self, user_id: str, session: Any = None
     ) -> uuid.UUID:

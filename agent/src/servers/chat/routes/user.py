@@ -47,6 +47,8 @@ class ChatInfo(BaseModel):
     model: Optional[str] = None
     scheduled_task: Optional[ScheduledTaskMarker] = None
     learning_enabled: bool = True
+    # Someone other than the owner is driving this chat (None = the owner).
+    speaker: Optional[str] = None
     # Assistant messages saved after the user last viewed the chat (0 for legacy chats).
     unread_count: int = 0
     unread: bool = False
@@ -69,6 +71,12 @@ class UpdateChatLearningRequest(BaseModel):
     """Request model for the per-chat "Don't learn from this chat" flag."""
 
     enabled: bool
+
+
+class UpdateChatSpeakerRequest(BaseModel):
+    """Request model for the per-chat "someone else is talking" name."""
+
+    speaker: Optional[str] = Field(default=None, max_length=200)
 
 
 class UpdateChatModelRequest(BaseModel):
@@ -152,6 +160,7 @@ async def get_user_chats(
                 model=chat.get("model"),
                 scheduled_task=chat.get("scheduled_task"),
                 learning_enabled=chat.get("learning_enabled", True),
+                speaker=chat.get("speaker"),
                 unread_count=chat.get("unread_count", 0),
                 unread=chat.get("unread_count", 0) > 0,
             )
@@ -257,6 +266,54 @@ async def update_chat_learning(
         )
     try:
         return await set_chat_learning_impl(user_id, chat_id, request.enabled)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+
+
+async def set_chat_speaker_impl(
+    user_id: str, chat_id: str, speaker: Optional[str], current_user: Any = None
+) -> Dict[str, Any]:
+    """Name who is talking when it is not the owner (None/empty clears it).
+    Owner only (anyone else gets a 404)."""
+    from knowledge_graph.schema import check_chat_speaker
+
+    owner_names = [
+        getattr(current_user, attr, None)
+        for attr in ("username", "display_name", "full_name", "name")
+    ]
+    try:
+        speaker = check_chat_speaker(speaker, owner_names)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    repository = await _ensure_db()
+    chat_service = ChatService(repository)
+    await _require_chat_owner(chat_service, chat_id, user_id)
+    updated = await chat_service.set_chat_speaker(chat_id, speaker)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+    await emit_resource_event("chat", "updated", id=chat_id, user_id=user_id)
+    return {"chat_id": chat_id, "speaker": speaker}
+
+
+@router.patch("/{user_id}/chats/{chat_id}/speaker")
+async def update_chat_speaker(
+    user_id: str,
+    chat_id: str,
+    request: UpdateChatSpeakerRequest,
+    current_user=Depends(get_current_user),
+):
+    """Set or clear who is talking in this chat when it is not the account owner."""
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only update your own chats",
+        )
+    try:
+        return await set_chat_speaker_impl(
+            user_id, chat_id, request.speaker, current_user
+        )
     except HTTPException:
         raise
     except Exception as e:

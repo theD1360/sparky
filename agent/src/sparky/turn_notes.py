@@ -64,6 +64,22 @@ class TurnControl:
         return self.reason in NO_TRACE_REASONS
 
 
+# Who is talking in the turn in progress when it is not the account owner (the chat's
+# speaker when the turn began, None = the owner). Stamped on the turn's human message so
+# the knowledge compiler attributes each turn on its own, whatever the chat says later.
+CURRENT_SPEAKER: ContextVar[Optional[str]] = ContextVar("sparky_current_speaker", default=None)
+SPEAKER_KEY = "sparky_speaker"  # key in ``additional_kwargs`` of a speaker-stamped human message
+
+
+def human_message(content: str) -> Any:
+    """A human message, stamped with the turn's non-owner speaker when there is one."""
+    from langchain_core.messages import HumanMessage
+
+    speaker = CURRENT_SPEAKER.get()
+    extra = {"additional_kwargs": {SPEAKER_KEY: speaker}} if speaker else {}
+    return HumanMessage(content=content, **extra)
+
+
 CURRENT_TURN: ContextVar[Optional[TurnControl]] = ContextVar(
     "sparky_current_turn", default=None
 )

@@ -446,6 +446,16 @@ entirely (no persona, self, episode or conversation-derived knowledge; skip reas
 later, and the idle sweeper drops its marker. What was already learned stays (delete it
 from the Brain); the agent's explicit `remember` tool still works.
 
+### Who is speaking
+
+Sometimes the account owner is not the one typing: another AI assistant, signed in as the owner, drives a chat on their behalf. Left alone, the compiler would label every human turn "User:" and write "the user said X" about things the owner never said. A chat's owner can therefore name the speaker (`PATCH /api/user/{user_id}/chats/{chat_id}/speaker` with `{"speaker": "Claude"}`; `null` or an empty string clears it; another user's chat id is a 404). The name is stored as `speaker` in the chat node's properties (no migration; a missing value means the owner speaks), is cleaned to one line of at most 60 characters with no control characters, quotes, brackets or `:;*#`, and is returned as `speaker` by the chat list. Names that mean the owner or the system (`user`, `owner`, `me`, `system`, `assistant`, `sparky`, `human` and similar) and the account's own username or display name are refused with a 422. The name is stamped on each human message when it is sent, so every turn keeps its own speaker whatever the chat says later (clearing the name does not re-attribute earlier turns; a turn sent before it was set stays the owner's). For turns with a speaker:
+
+* The transcript labels each such human turn `<speaker> (not the account owner):` and the extraction prompt says nothing those people say is a fact, preference or trait of the owner.
+* In code, when a compile chunk contains any speaker-stamped turn, persona nodes about the owner are dropped from its extraction (drop reason `speaker_not_owner`, also counted in `persona_dropped`), so no owner fact or preference is stored from it whatever the model returned. A note about the speaker as a person, and conversation-derived domain notes and entities, work as before.
+* The episode summary is written about the speaker, not "the user", and its provenance records `speaker`. If the summary omits the name or says "user", the compiler prefixes it with `<speaker> (not the account owner): `.
+* `remember` about the owner is refused with a clear message; `remember` about a project, system or another person, and `note_finding`, are unchanged.
+* The per-turn Runtime lines gain `You are talking with "<speaker>", not the account owner; do not treat their statements as the owner's.` The name is data: it is a single quoted, length-capped line. The persona stays injected.
+
 Every graph mutation emits a content-free `knowledge` resource event after commit (see
 [WebSocket protocol](../reference/websocket.md#resource-events)), at most one per compile, from the worker through Redis to the
 server's WebSockets; the open Brain page refetches and merges the result in place.

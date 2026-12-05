@@ -70,6 +70,14 @@ Details:
 
 ![The chat menu with Don't learn from this chat checked and the Not learning label in the header](../assets/screenshots/learning-off.png)
 
+## When someone else is talking
+
+If another assistant (or a visitor) writes in a chat on your behalf, Sparky should not credit you with what they say. Open the chat menu and select **Someone else is talking…**, type a name and save. The name appears as a small chip in the header; select the menu item again and choose **Clear** to say it is you again.
+
+- Nothing that person says is stored as a fact or preference about you, and `remember` refuses to save facts about you in that chat.
+- The chat summary is written about them by name. Notes about your projects and systems are still kept.
+- It applies per chat and, like the learning switch, only to what is said from then on.
+
 ## What conversation-derived knowledge is
 
 Sometimes you tell Sparky a durable fact or decision about your own projects, with no web page to cite: "We decided to use Postgres advisory locks for the job queue." That is not general knowledge, so it must not be shared. Sparky stores it as a **private conversation-derived note**:
