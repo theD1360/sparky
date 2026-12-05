@@ -258,6 +258,7 @@ function Composer({
                   value={modelValue}
                   onChange={onModelChange}
                   disabled={modelDisabled}
+                  onPicked={() => inputRef?.current?.focus()}
                 />
               ) : null}
               <SpeechInput
