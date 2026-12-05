@@ -2,6 +2,7 @@
 
 from .admin import router as admin_router
 from .auth import router as auth_router
+from .brain import router as brain_router
 from .chats import router as chats_router
 from .health import router as health_router
 from .models import router as models_router
@@ -26,5 +27,6 @@ __all__ = [
     "oauth_apps_router",
     "scheduled_tasks_router",
     "self_model_router",
+    "brain_router",
 ]
 

@@ -62,6 +62,7 @@ from servers.chat.routes import (
     resources_router,
     scheduled_tasks_router,
     self_model_router,
+    brain_router,
     user_management_router,
     user_router,
 )
@@ -1277,6 +1278,7 @@ app.include_router(user_management_router)
 app.include_router(oauth_apps_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(self_model_router)
+app.include_router(brain_router)
 
 # Remote MCP server: OAuth routes + /mcp. Registered here (before the SPA catch-all at
 # the bottom of this module) so root-level paths like /authorize and

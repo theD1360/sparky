@@ -37,6 +37,9 @@ import { createChatReadiness } from './utils/chatReadiness';
 import { readDraft, writeDraft, clearDraft, isStale, DRAFT_HEARTBEAT_MS } from './utils/draftStorage';
 import { readPreferredModel, writePreferredModel } from './utils/preferredModel';
 
+// three.js lives in this lazy chunk, so the chat bundle does not pay for it.
+const Brain = React.lazy(() => import('./pages/Brain'));
+
 const SIDEBAR_WIDTH = 268;
 const MAX_TOKENS = 1000000; // 1M token context window
 // Fallback refetch of the chat list after a new chat's first reply (normally resource events do it).
@@ -742,7 +745,9 @@ function App({ onAppearanceChange }) {
   // The Tasks page shares the shell and the one chat socket: scheduled-task resource events and chat
   // list updates keep arriving there, and moving between /chat and /tasks does not reconnect.
   const isOnTasksRoute = location.pathname.startsWith('/tasks');
-  const socketWanted = isOnChatRoute || isOnTasksRoute;
+  // The Brain page also stays on the socket, for `knowledge` resource events (they keep the map fresh).
+  const isOnBrainRoute = location.pathname.startsWith('/brain');
+  const socketWanted = isOnChatRoute || isOnTasksRoute || isOnBrainRoute;
 
   // Keep refs in sync for WebSocket handlers (avoid stale closures).
   useEffect(() => {
@@ -1796,7 +1801,7 @@ function App({ onAppearanceChange }) {
   // Opens a chat from anywhere. On /tasks the chat may already be the loaded one, which handleSwitchChat
   // ignores, so the URL is changed here.
   const openChat = (chatId) => {
-    if (isOnTasksRoute && chatId === currentChatId) navigate(`/chat/${chatId}`);
+    if ((isOnTasksRoute || isOnBrainRoute) && chatId === currentChatId) navigate(`/chat/${chatId}`);
     else handleSwitchChat(chatId);
     if (isMobile) setMobileLeftDrawerOpen(false);
   };
@@ -1807,7 +1812,7 @@ function App({ onAppearanceChange }) {
     <Sidebar
       chats={userChats}
       archivedChats={archivedChats}
-      currentChatId={isOnTasksRoute ? null : currentChatId}
+      currentChatId={isOnTasksRoute || isOnBrainRoute ? null : currentChatId}
       hiddenChatId={draftChatId}
       getChatTitle={displayChatName}
       busy={isLoadingChat}
@@ -1831,6 +1836,11 @@ function App({ onAppearanceChange }) {
         if (isMobile) setMobileLeftDrawerOpen(false);
       }}
       tasksActive={isOnTasksRoute}
+      onOpenBrain={() => {
+        navigate('/brain');
+        if (isMobile) setMobileLeftDrawerOpen(false);
+      }}
+      brainActive={isOnBrainRoute}
       tasksIndicator={tasksIndicator}
       unseenRunIds={unseenRunIds}
       onGoHome={() => handleNewChat()}
@@ -1899,11 +1909,11 @@ function App({ onAppearanceChange }) {
           {/* Main column */}
           <Box component="main" sx={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
             <ChatHeader
-              title={isOnTasksRoute ? 'Scheduled tasks' : headerTitle}
+              title={isOnTasksRoute ? 'Scheduled tasks' : isOnBrainRoute ? 'Brain' : headerTitle}
               showSidebarToggle={isMobile || !leftSidebarOpen}
               onToggleSidebar={openSidebar}
               onOpenTitleMenu={
-                !isOnTasksRoute && titleChat && !isDraftChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
+                !isOnTasksRoute && !isOnBrainRoute && titleChat && !isDraftChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
               }
               onOpenHelp={() => setShowHelpModal(true)}
               tokenUsage={tokenUsage}
@@ -1914,6 +1924,10 @@ function App({ onAppearanceChange }) {
 
             {isOnTasksRoute ? (
               <Tasks onOpenChat={openChat} />
+            ) : isOnBrainRoute ? (
+              <React.Suspense fallback={<Box role="status" aria-label="Loading the brain" sx={{ flex: 1 }} />}>
+                <Brain />
+              </React.Suspense>
             ) : (
               <React.Fragment>
             {!isEmptyChat && (

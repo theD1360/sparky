@@ -70,7 +70,8 @@ export function invalidationsFor(event, { userId } = {}) {
       }
       break;
     case 'knowledge':
-      // Reserved: no knowledge queries exist yet. Add their keys here when they do.
+      // The brain map (graph and node details) shows the knowledge graph.
+      if (userId) keys.push(qk.brain(userId));
       break;
     default:
       break;

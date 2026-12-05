@@ -19,6 +19,7 @@ import {
   Close as CloseIcon,
   ExpandMore as ExpandMoreIcon,
   EventRepeatOutlined as TasksIcon,
+  HubOutlined as BrainIcon,
   HelpOutline as HelpIcon,
   ManageAccountsOutlined as AccountIcon,
   MoreHoriz as MoreIcon,
@@ -202,6 +203,8 @@ function Sidebar({
   onOpenTasks,
   tasksActive = false,
   tasksIndicator = 'none',
+  onOpenBrain,
+  brainActive = false,
   unseenRunIds = null,
   onGoHome,
   onCollapse,
@@ -313,6 +316,17 @@ function Sidebar({
               </Box>
             </>
           )}
+        </ButtonBase>
+      )}
+
+      {onOpenBrain && (
+        <ButtonBase
+          onClick={onOpenBrain}
+          aria-current={brainActive ? 'page' : undefined}
+          sx={{ height: 44, px: 1.25, gap: 1.25, justifyContent: 'flex-start', borderRadius: '10px', fontSize: 14, color: 'text.primary', bgcolor: brainActive ? 'surface.hover' : 'transparent', '&:hover': { bgcolor: 'surface.hover' } }}
+        >
+          <BrainIcon sx={{ fontSize: 18 }} />
+          Brain
         </ButtonBase>
       )}
 

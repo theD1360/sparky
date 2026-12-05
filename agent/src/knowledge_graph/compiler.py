@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from pydantic import BaseModel, ValidationError
 
 from events.resource_events import emit_resource_event
+from knowledge_graph.brain import invalidate_brain_cache
 from knowledge_graph.schema import (
     PERSONA_DEFAULT_RELATION,
     USER_ANCHOR_KEY,
@@ -1021,6 +1022,14 @@ class GraphCompiler:
                 logger.warning("Failed to invalidate persona cache", exc_info=True)
             # Persona changed (domain-only changes have no list view yet).
             await emit_resource_event("knowledge", "updated", user_id=user_id)
+        if status == "compiled":
+            # Brain map cache: one bump per compile. A domain change affects every
+            # user's map (global version); self changes bump it in self_changed();
+            # a persona-only change retires just that user's graphs.
+            if result.get("domain_changed"):
+                await asyncio.to_thread(invalidate_brain_cache)
+            elif result.get("persona_changed") and user_id and not result.get("self_changed"):
+                await asyncio.to_thread(invalidate_brain_cache, user_id)
         if status == "compiled" and result.get("self_changed"):
             await self.self_changed()
         self._log_result(thread_id, checkpoint_id, mode, user_id, result, started)
@@ -1332,6 +1341,7 @@ class GraphCompiler:
                     session=session,
                 )
                 domain_ids[node.key] = node_id
+                stats["domain_changed"] = True
                 if created:
                     stats["nodes_created"] += 1
                     new_domain_ids.append(node_id)
@@ -1408,6 +1418,8 @@ class GraphCompiler:
                     ] += 1
                     if namespace == "persona":
                         stats["persona_changed"] = True
+                    else:
+                        stats["domain_changed"] = True
             if episode is not None:
                 _, created = await self.store.upsert_episode(
                     user_id,
@@ -1620,6 +1632,7 @@ class GraphCompiler:
             await asyncio.to_thread(self._get_redis().delete, SELF_CACHE_KEY)
         except Exception:
             logger.warning("Failed to invalidate self cache", exc_info=True)
+        await asyncio.to_thread(invalidate_brain_cache)
         await emit_resource_event("knowledge", "updated", scope="admin")
 
     # -- explicit "remember" ----------------------------------------------------
@@ -1706,6 +1719,7 @@ class GraphCompiler:
             )
         except Exception:
             logger.warning("Failed to invalidate persona cache", exc_info=True)
+        await asyncio.to_thread(invalidate_brain_cache, user_id)
         await emit_resource_event("knowledge", "updated", user_id=user_id)
 
     @staticmethod
@@ -1862,6 +1876,7 @@ def _stats() -> Dict[str, Any]:
         "edges_reinforced": 0,
         "proposals": 0,
         "persona_changed": False,
+        "domain_changed": False,
         "persona_dropped": 0,
         "explicit_downgraded": 0,
         "self_changed": False,
@@ -1891,6 +1906,7 @@ def _merge_stats(total: Dict[str, Any], part: Dict[str, Any]) -> None:
         total[k] = total.get(k, 0) + part.get(k, 0)
     total["persona_changed"] = bool(total.get("persona_changed") or part.get("persona_changed"))
     total["self_changed"] = bool(total.get("self_changed") or part.get("self_changed"))
+    total["domain_changed"] = bool(total.get("domain_changed") or part.get("domain_changed"))
     if part.get("episode"):
         total["episode"] = part["episode"]
 

@@ -68,6 +68,15 @@ function Root() {
                 </ProtectedRoute>
               }
             />
+            {/* The brain map lives in the app shell too (sidebar, header, the socket for knowledge events). */}
+            <Route
+              path="/brain"
+              element={
+                <ProtectedRoute>
+                  <App onAppearanceChange={onAppearanceChange} />
+                </ProtectedRoute>
+              }
+            />
             {/* OAuth consent: standalone (no chat UI). After login the visitor returns here with ?req= intact. */}
             <Route
               path="/oauth/consent"

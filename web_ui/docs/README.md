@@ -24,6 +24,11 @@ Welcome to the Sparky Studio web UI documentation! This directory contains all t
    - Performance optimization
    - Accessibility
 
+### Pages
+
+- **[BRAIN.md](./BRAIN.md)** - The 3D map of what Sparky knows (`/brain`)
+- **[SERVER_STATE.md](./SERVER_STATE.md)** - TanStack Query server state and resource events
+
 ### Recent Changes
 
 3. **[REORGANIZATION_SUMMARY.md](./REORGANIZATION_SUMMARY.md)** - Recent refactoring

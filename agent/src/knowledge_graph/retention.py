@@ -205,4 +205,10 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
     except Exception:
         logger.warning("Could not delete persona cache of %s", user_id, exc_info=True)
         result["errors"] += 1
+    try:
+        from knowledge_graph.brain import invalidate_brain_cache
+
+        await asyncio.to_thread(invalidate_brain_cache, user_id)
+    except Exception:
+        logger.warning("Could not invalidate brain cache of %s", user_id, exc_info=True)
     return result
