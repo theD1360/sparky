@@ -212,7 +212,11 @@ async def all_persona(db_manager):
 
 async def edge_count(db_manager):
     async with db_manager.get_session() as s:
-        return (await s.execute(text("SELECT count(*) FROM kg_edges"))).scalar_one()
+        # ABOUT edges (note -> entity) are not anchor edges: the owner's evidence
+        # gate only counts the edges that start at the user anchor.
+        return (await s.execute(
+            text("SELECT count(*) FROM kg_edges WHERE relation <> 'ABOUT'")
+        )).scalar_one()
 
 
 @pytest.mark.integration
@@ -621,8 +625,13 @@ class TestWithDatabase:
         (shown,) = [n for n in mine["nodes"] if n["id"] == nid]
         assert shown["label"].startswith("Christopher Walken") and shown["namespace"] == "persona"
         assert "not you" in shown["summary"]
-        assert not [l for l in mine["links"] if nid in (l["source"], l["target"])
-                    and l["kind"] == "edge"]
+        # no anchor edge: the only edge is note -> the person entity (ABOUT)
+        edges = [l for l in mine["links"] if nid in (l["source"], l["target"])
+                 and l["kind"] == "edge"]
+        assert [l["relation"] for l in edges] == ["ABOUT"]
+        ent = next(n for n in mine["nodes"] if n["id"] == edges[0]["target"])
+        assert ent["type"] == "entity" and ent["kind"] == "person"
+        assert ent["label"] == "Christopher Walken"
         theirs = await brain.build_graph(store, "bob", False, list(brain.NAMESPACES), 100)
         assert nid not in {n["id"] for n in theirs["nodes"]}
         assert await brain.get_node_detail(store, "bob", False, nid) is None

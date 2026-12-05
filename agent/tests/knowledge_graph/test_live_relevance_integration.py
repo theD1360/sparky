@@ -105,7 +105,13 @@ async def test_graph_links_carry_relevance_and_null_similarity(store, world):
     assert edge["similarity"] == pytest.approx(0.8, abs=1e-3)
     assert edge["relevance"] == pytest.approx(0.8 * math.log1p(1.0) / math.log1p(5.0), abs=1e-3)
     sim_link = next(l for l in body["links"] if l["kind"] == "similar")
-    assert sim_link["relevance"] == sim_link["weight"] == sim_link["similarity"]
+    # a computed link carries relevance from the similarity alone, on the edge scale
+    # (cosine x a once-seen edge's strength), no longer the raw cosine
+    assert sim_link["relevance"] == sim_link["weight"]
+    assert sim_link["relevance"] == pytest.approx(
+        sim_link["similarity"] * math.log1p(1.0) / math.log1p(5.0), abs=1e-3
+    )
+    assert sim_link["relevance"] < sim_link["similarity"]
     # B's anchor has no embedding -> neutral similarity, flagged null
     anchor_edge = next(
         l for l in body["links"]

@@ -47,6 +47,9 @@ class ChatInfo(BaseModel):
     model: Optional[str] = None
     scheduled_task: Optional[ScheduledTaskMarker] = None
     learning_enabled: bool = True
+    # Assistant messages saved after the user last viewed the chat (0 for legacy chats).
+    unread_count: int = 0
+    unread: bool = False
 
 
 class UserChatsResponse(BaseModel):
@@ -149,6 +152,8 @@ async def get_user_chats(
                 model=chat.get("model"),
                 scheduled_task=chat.get("scheduled_task"),
                 learning_enabled=chat.get("learning_enabled", True),
+                unread_count=chat.get("unread_count", 0),
+                unread=chat.get("unread_count", 0) > 0,
             )
             for chat in chats
         ]
@@ -252,6 +257,56 @@ async def update_chat_learning(
         )
     try:
         return await set_chat_learning_impl(user_id, chat_id, request.enabled)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+
+
+async def set_chat_read_impl(user_id: str, chat_id: str, unread: bool) -> Dict[str, Any]:
+    """Mark a chat read (or unread again). Owner only (anyone else gets a 404)."""
+    repository = await _ensure_db()
+    chat_service = ChatService(repository)
+    # Strict: a chat with no recorded owner is not anyone's to change.
+    if not await chat_service.user_owns_chat(chat_id, user_id, strict=True):
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+    updated = await chat_service.mark_chat_read(chat_id, unread=unread)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Chat '{chat_id}' not found")
+    await emit_resource_event("chat_list", "updated", user_id=user_id)
+    return {"chat_id": chat_id, "read": not unread}
+
+
+@router.post("/{user_id}/chats/{chat_id}/read")
+async def mark_chat_read(
+    user_id: str, chat_id: str, current_user=Depends(get_current_user)
+):
+    """The user viewed the chat: ``last_read_at`` = now (idempotent)."""
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only update your own chats",
+        )
+    try:
+        return await set_chat_read_impl(user_id, chat_id, unread=False)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+
+
+@router.delete("/{user_id}/chats/{chat_id}/read")
+async def mark_chat_unread(
+    user_id: str, chat_id: str, current_user=Depends(get_current_user)
+):
+    """"Mark as unread": ``last_read_at`` goes just before the newest assistant message."""
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only update your own chats",
+        )
+    try:
+        return await set_chat_read_impl(user_id, chat_id, unread=True)
     except HTTPException:
         raise
     except Exception as e:

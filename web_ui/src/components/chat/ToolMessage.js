@@ -5,6 +5,7 @@ import {
   ErrorOutline as ErrorIcon,
   ExpandMore as ExpandMoreIcon,
 } from '@mui/icons-material';
+import { toolLabel } from './toolLabels';
 
 /** One line summary of the arguments: first string value, otherwise compact JSON. */
 export function summarizeArgs(args) {
@@ -115,7 +116,7 @@ const ToolMessage = React.memo(function ToolMessage({ step }) {
       >
         <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0 }}>
           <Box component="span" sx={{ fontFamily: 'var(--sp-font-mono)', color: 'text.muted', flexShrink: 0 }}>
-            {name}
+            {toolLabel(name)}
           </Box>
           <Box
             component="span"

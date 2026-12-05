@@ -122,7 +122,7 @@ SENSITIVE_WRITE_PATHS = (
 )
 
 # Git MCP server: default deny. Every tool whose name starts with ``git_`` (the server's
-# own tool names; with SPARKY_MCP_TOOL_NAME_PREFIX they are ``git_git_*``) needs approval
+# own tool names, exposed as they are: ``git_status``, never ``git_git_status``) needs approval
 # unless it is in this allow-set of read-only tools (status, diffs, log, show, branch
 # and remote listing). A tool added later is gated automatically.
 GIT_TOOL_PREFIX = "git_"
@@ -434,15 +434,14 @@ def _is_git_tool(name: str, origins: Optional[dict] = None) -> bool:
 
 def _is_git_read_only(name: str, origins: Optional[dict] = None) -> bool:
     origin = _origin_of(name, origins)
-    if origin and origin[2]:
-        # the un-prefixed tool name as the git server itself names it
-        return origin[1] in GIT_READ_ONLY_TOOLS
-    # No origin known: only the exact server-less name or the default-server prefix
-    # (``git_git_status``) is trusted as read-only; anything else is gated.
-    return name in GIT_READ_ONLY_TOOLS or (
-        name.startswith(GIT_TOOL_PREFIX)
-        and name[len(GIT_TOOL_PREFIX) :] in GIT_READ_ONLY_TOOLS
-    )
+    if origin:
+        # Decided by identity: only a tool of the git server, by the name the git
+        # server itself defines. A same-named tool of any other server is never trusted.
+        return bool(origin[2]) and origin[1] in GIT_READ_ONLY_TOOLS
+    # No origin known: only the exact git tool name is trusted as read-only (a
+    # user-added server can never be exposed under it, see ``sparky.tool_names``);
+    # anything else, including the retired ``git_git_status`` form, is gated.
+    return name in GIT_READ_ONLY_TOOLS
 
 
 def git_gated_tool_names(

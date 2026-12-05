@@ -60,6 +60,7 @@ async def create_langchain_toolchain(
             servers = all_servers
 
         # Merge user extras (remote only); never override system servers
+        user_server_names: set = set()
         if extra_servers:
             from badmcp.config import MCPServerConfig
 
@@ -82,6 +83,7 @@ async def create_langchain_toolchain(
                         f"[{log_prefix}] Rejecting user MCP '{name}': url required"
                     )
                     continue
+                user_server_names.add(name)
                 servers[name] = MCPServerConfig(
                     name=name,
                     command=None,
@@ -111,6 +113,7 @@ async def create_langchain_toolchain(
                     f"({safe_url_label(cfg.url)}): {res}"
                 )
                 del servers[name]
+                user_server_names.discard(name)
             elif isinstance(res, BaseException):
                 raise res
 
@@ -124,7 +127,9 @@ async def create_langchain_toolchain(
             f"{', '.join(servers.keys())}"
         )
 
-        toolchain = LangChainToolchain.from_mcp_config(servers)
+        toolchain = LangChainToolchain.from_mcp_config(
+            servers, user_servers=user_server_names
+        )
         await log_mcp_startup_diagnostics()
         logger.info(f"[{log_prefix}] LangChain toolchain created successfully")
 

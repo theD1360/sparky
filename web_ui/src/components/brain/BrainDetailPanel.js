@@ -4,7 +4,16 @@ import { Close as CloseIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../common';
 import { announce } from '../chat/announce';
 import { useBrainNode, useForgetBrainNode } from '../../query/hooks/useBrain';
-import { namespaceColor, namespaceLabel, relevanceLabel, safeHttpUrl, typeLabel } from '../../utils/brain';
+import {
+  entityNoteGroups,
+  filterNeighboursByMinRelevance,
+  forgetMessage,
+  namespaceColor,
+  namespaceLabel,
+  relevanceLabel,
+  safeHttpUrl,
+  typeLabel,
+} from '../../utils/brain';
 
 const formatDate = (iso) => {
   const d = iso ? new Date(iso) : null;
@@ -12,14 +21,21 @@ const formatDate = (iso) => {
 };
 
 /** Detail of the selected node: summary, evidence, sources, neighbours, and Forget when allowed. */
-function BrainDetailPanel({ id, includeEpisodes = false, palette, sx, onClose, onSelectNeighbour, onForgotten }) {
+function BrainDetailPanel({ id, includeEpisodes = false, minRelevance = 0, palette, sx, onClose, onSelectNeighbour, onForgotten }) {
   const { data, isPending, isError, error, refetch } = useBrainNode(id, includeEpisodes);
   const forget = useForgetBrainNode();
   const [confirm, setConfirm] = useState(false);
   const [actionError, setActionError] = useState('');
 
   const node = data && data.node;
-  const neighbors = (data && data.neighbors) || [];
+  const allNeighbors = (data && data.neighbors) || [];
+  const isEntity = Boolean(node && node.type === 'entity');
+  // The list follows the "Minimum connection strength" slider, like the lines on the map.
+  const neighbors = filterNeighboursByMinRelevance(allNeighbors, minRelevance);
+  const noteGroups = isEntity ? entityNoteGroups(allNeighbors, minRelevance) : [];
+  const noteIds = new Set(noteGroups.flatMap((g) => g.notes.map((nb) => nb.id)));
+  const otherNeighbors = isEntity ? neighbors.filter((nb) => !noteIds.has(nb.id)) : neighbors;
+  const hiddenCount = allNeighbors.length - neighbors.length;
   const notFound = isError && error && error.status === 404;
 
   const doForget = async () => {
@@ -71,10 +87,15 @@ function BrainDetailPanel({ id, includeEpisodes = false, palette, sx, onClose, o
                 label={namespaceLabel(node.namespace)}
                 icon={<Box aria-hidden="true" sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: namespaceColor(node.namespace, palette), ml: '8px !important' }} />}
               />
-              <Chip size="small" variant="outlined" label={typeLabel(node.type)} />
+              <Chip size="small" variant="outlined" label={isEntity ? `Entity: ${node.kind || 'other'}` : typeLabel(node.type)} />
               {node.active === false && <Chip size="small" variant="outlined" label="Pending" />}
             </Box>
-            <Typography sx={{ fontSize: 14, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{node.summary}</Typography>
+            {node.summary && <Typography sx={{ fontSize: 14, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{node.summary}</Typography>}
+            {isEntity && (node.aliases || []).length > 0 && (
+              <Typography sx={{ fontSize: 13, color: 'text.muted', overflowWrap: 'anywhere' }}>
+                {`Also called ${node.aliases.join(', ')}`}
+              </Typography>
+            )}
             <Typography sx={{ fontSize: 12, color: 'text.muted' }}>
               {`Seen ${node.evidence ?? 0} ${node.evidence === 1 ? 'time' : 'times'}`}
               {formatDate(node.updated_at) ? ` · Updated ${formatDate(node.updated_at)}` : ''}
@@ -104,11 +125,49 @@ function BrainDetailPanel({ id, includeEpisodes = false, palette, sx, onClose, o
               </Box>
             )}
 
-            {neighbors.length > 0 && (
+            {isEntity && (
+              <Box component="section" aria-label={`Everything known about ${node.label}`}>
+                <Typography component="h3" sx={{ fontSize: 12, fontWeight: 600, color: 'text.muted', mb: 0.5, overflowWrap: 'anywhere' }}>
+                  {`Everything known about ${node.label}`}
+                </Typography>
+                {noteGroups.length === 0 && (
+                  <Typography sx={{ fontSize: 13, color: 'text.muted' }}>
+                    {allNeighbors.length ? 'No notes at this connection strength.' : 'No notes linked yet.'}
+                  </Typography>
+                )}
+                {noteGroups.map((g) => (
+                  <Box key={g.type} sx={{ mb: 1 }}>
+                    <Typography sx={{ fontSize: 11, fontWeight: 600, color: 'text.muted' }}>{`${g.label} · ${g.notes.length}`}</Typography>
+                    <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none' }}>
+                      {g.notes.map((nb) => (
+                        <Box component="li" key={nb.id}>
+                          <ButtonBase
+                            onClick={() => onSelectNeighbour(nb.id)}
+                            sx={{ width: '100%', minHeight: 44, justifyContent: 'flex-start', textAlign: 'left', gap: 1, px: 1, borderRadius: '10px', '&:hover': { bgcolor: 'surface.hover' } }}
+                          >
+                            <Box aria-hidden="true" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: namespaceColor(nb.namespace, palette), flexShrink: 0 }} />
+                            <Box sx={{ minWidth: 0 }}>
+                              <Typography sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>{nb.label}</Typography>
+                              {typeof nb.relevance === 'number' && (
+                                <Typography sx={{ fontSize: 11, color: 'text.muted' }} title={`Connection strength ${nb.relevance.toFixed(2)}`}>
+                                  {relevanceLabel(nb.relevance)}
+                                </Typography>
+                              )}
+                            </Box>
+                          </ButtonBase>
+                        </Box>
+                      ))}
+                    </Box>
+                  </Box>
+                ))}
+              </Box>
+            )}
+
+            {otherNeighbors.length > 0 && (
               <Box component="section" aria-label="Connected to">
                 <Typography component="h3" sx={{ fontSize: 12, fontWeight: 600, color: 'text.muted', mb: 0.5 }}>Connected to</Typography>
                 <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none' }}>
-                  {neighbors.map((nb) => (
+                  {otherNeighbors.map((nb) => (
                     <Box component="li" key={nb.id}>
                       <ButtonBase
                         onClick={() => onSelectNeighbour(nb.id)}
@@ -134,6 +193,12 @@ function BrainDetailPanel({ id, includeEpisodes = false, palette, sx, onClose, o
               </Box>
             )}
 
+            {hiddenCount > 0 && (
+              <Typography sx={{ fontSize: 12, color: 'text.muted' }}>
+                {`${hiddenCount} weaker ${hiddenCount === 1 ? 'connection is' : 'connections are'} hidden by the strength slider.`}
+              </Typography>
+            )}
+
             {data.can_forget && (
               <Box>
                 <Button variant="outlined" color="error" onClick={() => setConfirm(true)}>
@@ -147,7 +212,7 @@ function BrainDetailPanel({ id, includeEpisodes = false, palette, sx, onClose, o
       <ConfirmDialog
         open={confirm}
         title="Forget this?"
-        message={node ? `Sparky will forget "${node.label}". This can't be undone.` : ''}
+        message={forgetMessage(node)}
         confirmLabel="Forget"
         destructive
         busy={forget.isPending}

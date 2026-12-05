@@ -61,7 +61,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import text
 
 from knowledge_graph import relevance as _relevance
-from knowledge_graph.schema import ORIGIN_CONVERSATION, PERSONA_NODE_TYPES
+from knowledge_graph.schema import ENTITY_NODE_TYPE, ORIGIN_CONVERSATION, PERSONA_NODE_TYPES
 from knowledge_graph.self_model import SELF_NAMESPACE
 from knowledge_graph.store import EDGE_WEIGHT_MAX, persona_min_evidence
 
@@ -77,6 +77,8 @@ DEFAULT_LIMIT = 1500
 MAX_LIMIT = 5000
 SUMMARY_CHARS = 280
 MAX_NEIGHBORS = 30
+# An entity is a hub: its detail lists every note about it, up to this many.
+MAX_ENTITY_NEIGHBORS = 100
 SIMILAR_PER_NODE = 3
 DEFAULT_SIM_THRESHOLD = 0.6
 DEFAULT_CACHE_TTL = 60
@@ -251,7 +253,9 @@ def _scored_cte(namespaces: Sequence[str], include_episodes: bool = False) -> Op
                         THEN provenance->'subject'->>'name' END AS subject_name,
                    CASE WHEN namespace = CAST('domain' AS kg_namespace)
                              AND user_id IS NOT NULL
-                        THEN provenance->>'origin' END AS origin
+                        THEN provenance->>'origin' END AS origin,
+                   CASE WHEN node_type = 'entity'
+                        THEN provenance->'entity'->>'kind' END AS kind
             FROM kg_nodes WHERE {pred}
         ), pairs AS (
             SELECT e.source_id, e.target_id, e.evidence_count
@@ -320,7 +324,7 @@ async def load_visible(
             cte
             + f"""
             SELECT v.id, v.namespace, v.node_type, v.label, v.summary, v.created_at,
-                   v.updated_at, v.subject_name, v.origin,
+                   v.updated_at, v.subject_name, v.origin, v.kind,
                    coalesce(d.degree, 0) AS degree,
                    coalesce(d.evidence, 0) AS evidence,
                    count(*) OVER () AS total,
@@ -353,6 +357,8 @@ async def load_visible(
             }
             if r["origin"] == ORIGIN_CONVERSATION:
                 nodes[str(r["id"])]["origin"] = ORIGIN_CONVERSATION
+            if r["node_type"] == ENTITY_NODE_TYPE:
+                nodes[str(r["id"])]["kind"] = r["kind"] or "other"
     sql_ids = set(nodes)
     if SELF_NAMESPACE in namespaces:
         for sid, r in (await _visible_self(store, admin)).items():
@@ -654,6 +660,8 @@ def _public_node(n: Dict[str, Any], pos: Optional[List[float]]) -> Dict[str, Any
     }
     if n.get("origin") == ORIGIN_CONVERSATION:
         out["origin"] = ORIGIN_CONVERSATION  # private, learned from a chat
+    if n.get("kind"):
+        out["kind"] = n["kind"]  # entities: person, project, organisation, ...
     return out
 
 
@@ -686,8 +694,10 @@ def _layout_and_links(
             "target": b,
             "kind": "similar",
             "relation": "",
-            "weight": round(max(0.0, min(1.0, s)), 4),
-            "relevance": round(max(0.0, min(1.0, s)), 4),
+            # Computed, not stored: relevance from the similarity alone, on the
+            # same 0..1 scale as stored edges (see relevance.similar_relevance).
+            "weight": round(_relevance.similar_relevance(s), 4),
+            "relevance": round(_relevance.similar_relevance(s), 4),
             "similarity": round(max(0.0, min(1.0, s)), 4),
         }
         for a, b, s in similar
@@ -873,6 +883,13 @@ async def get_node_detail(
             ):
                 node["origin"] = ORIGIN_CONVERSATION
                 node["speaker"] = prov.get("speaker")
+            if r["node_type"] == ENTITY_NODE_TYPE and isinstance(prov, dict):
+                ent = prov.get("entity") if isinstance(prov.get("entity"), dict) else {}
+                node["kind"] = ent.get("kind") or "other"
+                node["aliases"] = [
+                    _clip(a, 80) for a in (ent.get("aliases") or []) if isinstance(a, str)
+                ][:10]
+                node["label"] = ent.get("canonical") or node["label"]
     if node is None:
         return None
 
@@ -881,7 +898,7 @@ async def get_node_detail(
         f"""
         SELECT e.id, e.source_id, e.target_id, e.relation, e.weight, e.evidence_count,
                o.id AS oid, CAST(o.namespace AS text) AS ons, o.node_type AS otype,
-               o.label AS olabel,
+               o.label AS olabel, o.provenance->'subject'->>'name' AS osubject,
                {_relevance.relevance_sql("e", "s", "o")} AS relevance,
                {_relevance.similarity_sql("s", "o")} AS similarity
         FROM kg_edges e
@@ -909,7 +926,11 @@ async def get_node_detail(
         out.append(
             {
                 "id": other,
-                "label": _label(r["ons"], r["otype"], r["olabel"]),
+                "label": (
+                    f"{_clip(r['osubject'], 80)}: {r['olabel'] or ''}"
+                    if r["ons"] == "persona" and r["osubject"]
+                    else _label(r["ons"], r["otype"], r["olabel"])
+                ),
                 "namespace": r["ons"],
                 "type": r["otype"],
                 "kind": "edge",
@@ -920,8 +941,9 @@ async def get_node_detail(
                 "similarity": None if r["similarity"] is None else _unit(r["similarity"]),
             }
         )
-    out = out[:MAX_NEIGHBORS]
-    room = MAX_NEIGHBORS - len(out)
+    cap = MAX_ENTITY_NEIGHBORS if node.get("kind") else MAX_NEIGHBORS
+    out = out[:cap]
+    room = cap - len(out)
     if room > 0:
         sql = text(
             f"""
@@ -967,12 +989,12 @@ async def get_node_detail(
                     "kind": "similar",
                     "relation": "",
                     "direction": "none",
-                    "weight": round(max(0.0, min(1.0, sim)), 4),
-                    "relevance": _unit(sim),
+                    "weight": _unit(_relevance.similar_relevance(sim)),
+                    "relevance": _unit(_relevance.similar_relevance(sim)),
                     "similarity": _unit(sim),
                 }
             )
-            if len(out) >= MAX_NEIGHBORS:
+            if len(out) >= cap:
                 break
     if node["namespace"] == "persona" and node["type"] != "user":
         node["active"] = node["evidence"] >= persona_min_evidence()
@@ -986,6 +1008,9 @@ async def get_node_detail(
         public["origin"] = ORIGIN_CONVERSATION
         public["speaker"] = node.get("speaker") or "user"
         public["uncited"] = True
+    if node.get("kind"):
+        public["kind"] = node["kind"]
+        public["aliases"] = node.get("aliases") or []
     return {"node": public, "neighbors": out, "can_forget": can_forget(node, admin)}
 
 

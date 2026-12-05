@@ -12,7 +12,7 @@ export const NAMESPACES = [
 
 /** Known types per namespace; the order picks the shade. Unknown types hash to a shade. */
 export const KNOWN_TYPES = {
-  domain: ['concept', 'fact', 'proposal'],
+  domain: ['concept', 'fact', 'proposal', 'entity'],
   persona: ['preference', 'trait', 'goal', 'style', 'fact', 'episode', 'user'],
   self: ['lesson', 'self_trait', 'value', 'self_fact'],
 };
@@ -34,9 +34,21 @@ export const DEFAULT_FILTERS = {
 
 export const namespaceLabel = (id) => (NAMESPACES.find((n) => n.id === id) || { label: String(id || 'Other') }).label;
 
-/** "self_trait" -> "Self trait" (sentence case, text only). */
+/** What an entity is (the API's `kind`); the order picks the shade of its colour. */
+export const ENTITY_KINDS = ['person', 'project', 'organisation', 'product', 'system', 'place', 'file', 'other'];
+const ENTITY_PREFIX = 'entity:';
+
+/**
+ * Key of a node's type for filters, counts, the legend and colours. Entities are told apart by kind
+ * ("entity:person"), so each kind gets its own chip and shade; everything else is its type.
+ */
+export const nodeTypeKey = (n) => (n && n.type === 'entity' ? `${ENTITY_PREFIX}${n.kind || 'other'}` : (n && n.type) || 'other');
+
+/** "self_trait" -> "Self trait"; "entity:person" -> "Entity: person" (sentence case, text only). */
 export const typeLabel = (type) => {
-  const t = String(type || 'other').replace(/_/g, ' ').trim();
+  const raw = String(type || 'other');
+  if (raw.startsWith(ENTITY_PREFIX)) return `Entity: ${raw.slice(ENTITY_PREFIX.length).replace(/_/g, ' ') || 'other'}`;
+  const t = raw.replace(/_/g, ' ').trim();
   return t.charAt(0).toUpperCase() + t.slice(1);
 };
 
@@ -96,6 +108,15 @@ export function namespaceColor(namespace, palette) {
  */
 export function typeColor(namespace, type, palette) {
   if (namespace === 'persona' && type === 'episode' && palette && palette.episode) return palette.episode;
+  if (String(type).startsWith(ENTITY_PREFIX)) {
+    // Entities have their own token colour, shaded by kind (the shape differs too, see BrainGraph3D).
+    const kindIndex = Math.max(0, ENTITY_KINDS.indexOf(String(type).slice(ENTITY_PREFIX.length)));
+    const ergb = toRgb((palette && palette.entity) || namespaceColor(namespace, palette));
+    if (!ergb) return (palette && palette.entity) || namespaceColor(namespace, palette);
+    const [eh, es, el] = rgbToHsl(ergb);
+    const l3 = clamp(el + SHADES[kindIndex % SHADES.length], 0.25, 0.8);
+    return `hsl(${Math.round(eh)}, ${Math.round(es * 100)}%, ${Math.round(l3 * 100)}%)`;
+  }
   const base = namespaceColor(namespace, palette);
   const rgb = toRgb(base);
   if (!rgb) return base;
@@ -123,6 +144,7 @@ export function readBrainPalette(el, mode = 'dark') {
     persona: get('--sp-brain-persona', fallback.brainPersona),
     self: get('--sp-brain-self', fallback.brainSelf),
     episode: get('--sp-brain-episode', fallback.brainEpisode),
+    entity: get('--sp-brain-entity', fallback.brainEntity),
     muted: get('--sp-text-muted', fallback.textMuted),
     text: get('--sp-text', fallback.text),
     bg: get('--sp-bg', fallback.bg),
@@ -144,6 +166,7 @@ export function normalizeNode(n) {
     type: typeof n.type === 'string' && n.type ? n.type : 'other',
     label: typeof n.label === 'string' && n.label ? n.label : String(n.id),
     summary: typeof n.summary === 'string' ? n.summary : '',
+    kind: typeof n.kind === 'string' && n.kind ? n.kind : undefined,
     weight: clamp(num(n.weight, 0.3), 0, 1),
     evidence: num(n.evidence, 0),
     active: n.active !== false,
@@ -178,12 +201,14 @@ export function shapeGraph(data) {
 export function typeCounts(nodes, stats) {
   const counted = {};
   nodes.forEach((n) => {
-    counted[n.type] = (counted[n.type] || 0) + 1;
+    const key = nodeTypeKey(n);
+    counted[key] = (counted[key] || 0) + 1;
   });
   const byType = (stats && stats.by_type) || {};
+  // stats.by_type counts entities as one type; their kinds are counted from the nodes.
   return Object.keys(counted)
     .sort((a, b) => counted[b] - counted[a] || a.localeCompare(b))
-    .map((type) => ({ type, count: typeof byType[type] === 'number' ? byType[type] : counted[type] }));
+    .map((type) => ({ type, count: typeof byType[type] === 'number' && !type.startsWith(ENTITY_PREFIX) ? byType[type] : counted[type] }));
 }
 
 export function namespaceCounts(nodes, stats) {
@@ -203,7 +228,7 @@ export function namespaceCounts(nodes, stats) {
 export function filterGraph(graph, filters = DEFAULT_FILTERS) {
   const f = { ...DEFAULT_FILTERS, ...filters, namespaces: { ...DEFAULT_FILTERS.namespaces, ...(filters.namespaces || {}) } };
   const hidden = new Set(f.hiddenTypes || []);
-  const nodes = graph.nodes.filter((n) => f.namespaces[n.namespace] !== false && !hidden.has(n.type));
+  const nodes = graph.nodes.filter((n) => f.namespaces[n.namespace] !== false && !hidden.has(nodeTypeKey(n)));
   const ids = new Set(nodes.map((n) => n.id));
   const links = graph.links.filter(
     (l) => (f.showSimilar || l.kind !== 'similar') && ids.has(l.source) && ids.has(l.target)
@@ -531,10 +556,10 @@ export function mergeGraph(prev, next, now = Date.now(), { live = true } = {}) {
       o.goneAt = undefined;
       visualChanged = true;
     }
-    ['namespace', 'type', 'label', 'weight', 'active'].forEach((k) => {
+    ['namespace', 'type', 'kind', 'label', 'weight', 'active'].forEach((k) => {
       if (o[k] !== n[k]) visualChanged = true;
     });
-    ['namespace', 'type', 'label', 'summary', 'weight', 'evidence', 'active', 'updated_at'].forEach((k) => {
+    ['namespace', 'type', 'kind', 'label', 'summary', 'weight', 'evidence', 'active', 'updated_at'].forEach((k) => {
       o[k] = n[k];
     });
     // The semantic position the layout is pulled towards; the live x/y/z stay with the simulation.
@@ -639,6 +664,47 @@ export function filterLinksByMinRelevance(links, min) {
   });
 }
 
+/** Neighbours (detail panel list) weaker than `min` are hidden, like links on the map; unknown strength stays. */
+export function filterNeighboursByMinRelevance(neighbors, min) {
+  if (!(min > 0)) return neighbors;
+  return neighbors.filter((nb) => typeof nb.relevance !== 'number' || nb.relevance >= min);
+}
+
+/**
+ * "Everything known about <entity>": the notes linked to it (relation ABOUT, pointing at the entity), grouped by
+ * type and ordered by connection strength (strongest first; groups by their strongest note), weak notes hidden
+ * below `min`. Returns [{ type, label, notes: [neighbour...] }].
+ */
+export function entityNoteGroups(neighbors, min = 0) {
+  const notes = filterNeighboursByMinRelevance(
+    (neighbors || []).filter((nb) => nb.relation === 'ABOUT' && nb.direction === 'in'),
+    min
+  );
+  const by = new Map();
+  notes.forEach((nb) => {
+    const key = `${nb.namespace}:${nb.type}`;
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(nb);
+  });
+  const strength = (nb) => (typeof nb.relevance === 'number' ? nb.relevance : 0);
+  return Array.from(by.entries())
+    .map(([key, list]) => {
+      const sorted = [...list].sort((a, b) => strength(b) - strength(a) || a.label.localeCompare(b.label));
+      const first = sorted[0];
+      return { type: key, label: `${typeLabel(first.type)}${first.namespace === 'persona' ? ' (about a person)' : ''}`, notes: sorted };
+    })
+    .sort((a, b) => strength(b.notes[0]) - strength(a.notes[0]) || a.label.localeCompare(b.label));
+}
+
+/** Confirm text of Forget: an entity goes without its notes, and the text says so. */
+export function forgetMessage(node) {
+  if (!node) return '';
+  if (node.type === 'entity') {
+    return `Sparky will forget "${node.label}" as a thing and drop its links to the notes about it. The notes themselves stay. This can't be undone.`;
+  }
+  return `Sparky will forget "${node.label}". This can't be undone.`;
+}
+
 /** `color` with an alpha (hex colours only; anything else is returned as it is). */
 export function withAlpha(color, alpha) {
   const rgb = toRgb(color);
@@ -677,14 +743,14 @@ export function groupForList(nodes) {
   ordered.forEach((ns) => {
     const inNs = nodes.filter((n) => n.namespace === ns);
     if (!inNs.length) return;
-    const types = Array.from(new Set(inNs.map((n) => n.type))).sort();
+    const types = Array.from(new Set(inNs.map(nodeTypeKey))).sort();
     out.push({
       namespace: ns,
       label: namespaceLabel(ns),
       count: inNs.length,
       types: types.map((type) => ({
         type,
-        nodes: inNs.filter((n) => n.type === type).sort((a, b) => b.weight - a.weight || a.label.localeCompare(b.label)),
+        nodes: inNs.filter((n) => nodeTypeKey(n) === type).sort((a, b) => b.weight - a.weight || a.label.localeCompare(b.label)),
       })),
     });
   });

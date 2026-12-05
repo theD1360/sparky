@@ -279,7 +279,7 @@ async def test_toolchain_skips_unsafe_servers_with_warning_and_loads_the_rest(mo
 
     class TC:
         @staticmethod
-        def from_mcp_config(servers):
+        def from_mcp_config(servers, **_kw):
             captured.update(servers)
             return "toolchain"
 

@@ -137,6 +137,10 @@ async def _persona_changed(user_id: str) -> None:
         )
     except Exception:
         logger.warning("Failed to invalidate the persona cache", exc_info=True)
+    try:  # an entity no note is about any more has nothing left to show
+        await _store().prune_orphan_entities(user_id)
+    except Exception:
+        logger.warning("Failed to prune orphan entities", exc_info=True)
     await asyncio.to_thread(brain.invalidate_brain_cache, user_id)
     await emit_resource_event("knowledge", "deleted", user_id=user_id)
 

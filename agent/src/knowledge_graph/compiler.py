@@ -22,8 +22,18 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from pydantic import BaseModel, ValidationError
 
 from events.resource_events import emit_resource_event
+from knowledge_graph import claims as _claims
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph.brain import invalidate_brain_cache
+from knowledge_graph.entities import (
+    EntityResolver,
+    Sighting,
+    default_claim_judge,
+    default_remember_classifier,
+    entity_embedding_text,
+    mention_in_text,
+)
+from knowledge_graph.entities import _PHRASE_STOP
 from knowledge_graph.schema import (
     CONVERSATION_NODE_TYPES,
     DROP_CONVERSATION_CAP,
@@ -37,11 +47,14 @@ from knowledge_graph.schema import (
     MAX_CONVERSATION_NODES_PER_COMPILE,
     ORIGIN_CONVERSATION,
     PERSONA_DEFAULT_RELATION,
+    UNKNOWN_SUBJECT_NAME,
     USER_ANCHOR_KEY,
+    AboutMention,
     EdgeCandidate,
     GraphDelta,
     NodeCandidate,
     conversation_text_is_safe,
+    entity_name_acceptable,
     subject_is_owner,
     subject_provenance,
 )
@@ -69,6 +82,9 @@ COMPILE_BUDGET_KEY_PREFIX = "sparky:compile:budget:"
 COMPILE_TURNS_KEY_PREFIX = "sparky:compile:turns:"
 PERSONA_CACHE_KEY_PREFIX = "sparky:persona:active:"
 MAX_PROPOSALS = 2
+# At most this many "same claim?" model calls per compile.
+MAX_CLAIM_JUDGE_CALLS = 12
+_MERGE_TYPES = list(_kg_types.mergeable_node_types())
 
 # Research prompts wrap the user's real question in this tag (contract with the
 # research prompt template); compiling must see only the text inside it.
@@ -86,6 +102,11 @@ GapHypothesizer = Callable[
 Embedder = Callable[[List[str]], List[List[float]]]
 # (thread_id, checkpoint_id) -> the LangChain messages at that checkpoint.
 StateLoader = Callable[[str, str], Awaitable[List[Any]]]
+# (new note, candidate notes) -> one "same claim?" flag per candidate. Raising
+# (or a timeout) means "no": a failing judge never merges anything.
+ClaimJudge = Callable[[Dict[str, str], List[Dict[str, str]]], Awaitable[List[bool]]]
+# (statement, kind) -> RememberPlan (label, about_user, things).
+RememberClassifier = Callable[[str, str], Awaitable[Any]]
 
 
 class CompileError(Exception):
@@ -273,6 +294,16 @@ summary of the conversation: topics, decisions, results, open questions. If the
 input starts with "Previous summary of this conversation", rewrite that summary so
 it also covers the new messages, keeping what is still relevant. Leave it out when
 nothing in the conversation is worth recalling later.
+
+ENTITIES (domain and persona nodes): set 'about' to the NAMED THINGS the note
+is about, at most 3, each with a name and a kind (person, project, organisation,
+product, system, place, file or other). Named people ("Priya Raman"), projects
+("Sparky"), products and technologies ("Postgres"), organisations ("Acme"),
+systems, places and files ("docker-compose.yml") count; spell the name EXACTLY as
+it appears in the text. Generic nouns ("the database", "a meeting", "the team"),
+pronouns and the user themself do NOT: leave 'about' empty rather than guess. For
+a note about another person, 'subject_name' is that person and 'about' may repeat
+them. Names must come from the conversation text itself.
 
 Prefer a few high-quality items over many weak ones. Keep labels short and
 canonical. If nothing qualifies, return empty lists.\
@@ -722,8 +753,15 @@ class GraphCompiler:
         embedder: Optional[Embedder] = None,
         embedding_dim: Optional[int] = None,
         state_loader: Optional[StateLoader] = None,
+        claim_judge: Optional[ClaimJudge] = None,
+        remember_classifier: Optional[RememberClassifier] = None,
     ):
-        """``state_loader(thread_id, checkpoint_id)`` returns the messages at a
+        """``claim_judge`` / ``remember_classifier`` default to the compiler model
+        only when no ``extractor`` is injected (production); a test that fakes the
+        extractor gets no judge (nothing is merged by it) and the rule-based
+        ``remember`` classification unless it passes its own.
+
+        ``state_loader(thread_id, checkpoint_id)`` returns the messages at a
         checkpoint (raising ``CompileError`` when it does not exist). The default
         reads state through a compiled Deep Agents graph, using ``checkpointer``
         when given and the process-wide Postgres saver otherwise.
@@ -734,6 +772,13 @@ class GraphCompiler:
         self.extractor = extractor or default_extractor
         self.gap_hypothesizer = gap_hypothesizer or default_gap_hypothesizer
         self.embedder = embedder or _default_embedder
+        production = extractor is None
+        self.claim_judge: Optional[ClaimJudge] = claim_judge or (
+            default_claim_judge if production else None
+        )
+        self.remember_classifier: Optional[RememberClassifier] = (
+            remember_classifier or (default_remember_classifier if production else None)
+        )
         self._embedding_dim = embedding_dim
         self._state_loader = state_loader or self._default_state_loader
         self._reader: Any = None
@@ -1479,6 +1524,8 @@ class GraphCompiler:
         stats["drops"] = delta.drops
         # key -> {"subject", "speaker"} for persona nodes NOT about the owner.
         third_party: Dict[str, Dict[str, Any]] = {}
+        owner_names: List[str] = []
+        owner_names_loaded = False
         if mode == "research":
             # Web-derived text is never personal memory.
             if delta.persona_nodes or delta.persona_edges:
@@ -1489,6 +1536,7 @@ class GraphCompiler:
                 stats["persona_dropped"] = len(delta.persona_nodes)
             persona_nodes = list(delta.persona_nodes) if user_id else []
             owner_names = await self._owner_names(user_id) if persona_nodes else []
+            owner_names_loaded = bool(persona_nodes)
             for node in persona_nodes:
                 subject = subject_provenance(node.subject_name, owner_names, node.speaker)
                 if subject is not None:
@@ -1543,6 +1591,13 @@ class GraphCompiler:
         domain_nodes = shared_domain + private_domain
         domain_edges = delta.domain_edges
         episode = delta.episode if want_episode else None
+        # The named things each note is about (verified against the text).
+        mentions = self._collect_mentions(
+            shared_domain, private_domain, persona_nodes, third_party, text,
+            user_text, assistant_text, stats, user_id,
+        )
+        if mentions and not owner_names_loaded:
+            owner_names = await self._owner_names(user_id)
         if not (
             domain_nodes
             or persona_nodes
@@ -1562,7 +1617,22 @@ class GraphCompiler:
         texts = [_node_text(n) for n in candidates]
         if episode is not None:
             texts.append(f"{episode.title}\n{episode.summary}".strip())
+        mention_texts = sorted(
+            {
+                entity_embedding_text(m.name, m.kind)
+                for ms, _private in mentions.values()
+                for m in ms
+            }
+        )
         vectors = await self._embed(texts)
+        mention_vec: Dict[str, List[float]] = {}
+        if mention_texts:
+            # A name that cannot be embedded still gets its entity (matched by
+            # key and alias only); it must never cost the compile.
+            try:
+                mention_vec = dict(zip(mention_texts, await self._embed(mention_texts)))
+            except Exception as e:
+                logger.warning("entity name embedding failed (%s)", type(e).__name__)
         domain_vecs = vectors[: len(domain_nodes)]
         persona_vecs = vectors[len(domain_nodes) : len(domain_nodes) + len(persona_nodes)]
         self_vecs = vectors[len(domain_nodes) + len(persona_nodes) : len(candidates)]
@@ -1574,14 +1644,29 @@ class GraphCompiler:
             except Exception:
                 logger.warning("Could not resolve the admin role", exc_info=True)
 
+        # Same-claim judgement (one model call per candidate set) happens BEFORE
+        # the transaction: never hold the scope locks over a model call.
+        merge_into, skip_keys = await self._plan_claims(
+            domain_nodes, domain_vecs, private_keys, persona_nodes, persona_vecs,
+            third_party, mentions, mention_vec, user_id, thread_id, stats, state,
+        )
+        stats["claims_merged"] += len(merge_into)
+        stats["remember_duplicates"] += len(skip_keys)
+        resolver = EntityResolver(self.store)
+        persona_type_override: Dict[Any, str] = {}
+
         gate = persona_min_evidence()
         new_domain_ids: List[Any] = []
         async with self.store.session() as session:
             # Serialise node find-then-write per scope. Fixed order: domain,
             # then self, then persona, so concurrent compiles cannot deadlock.
-            if shared_domain:
+            if shared_domain or any(
+                not private for (ns, _k), (_ms, private) in mentions.items()
+            ):
                 await self.store.lock_scope("domain", session=session)
-            if private_domain:
+            if private_domain or any(
+                private for (ns, _k), (_ms, private) in mentions.items() if private
+            ):
                 await self.store.lock_scope(
                     "domain", user_id, private=True, session=session
                 )
@@ -1595,8 +1680,12 @@ class GraphCompiler:
             private_ids = set()
             for node, vec in zip(domain_nodes, domain_vecs):
                 private = node.key in private_keys
+                if ("d", node.key) in skip_keys:
+                    continue
                 prov = _node_provenance(thread_id, checkpoint_id, node)
                 extra = {}
+                if ("d", node.key) in merge_into:
+                    extra["merge_into"] = merge_into[("d", node.key)][0]
                 if private:
                     # Private to this user: its own merge scope, so it never
                     # merges into (or with) a shared cited node or another
@@ -1608,7 +1697,7 @@ class GraphCompiler:
                             "uncited": True,
                         }
                     )
-                    extra = {"user_id": user_id, "private": True}
+                    extra.update({"user_id": user_id, "private": True})
                 node_id, created = await self.store.upsert_node(
                     "domain",
                     node.node_type,
@@ -1620,6 +1709,14 @@ class GraphCompiler:
                     **extra,
                 )
                 domain_ids[node.key] = node_id
+                await self._link_entities(
+                    session, resolver, node_id, mentions.get(("d", node.key)),
+                    mention_vec, user_id, owner_names,
+                    Sighting(thread_id=thread_id, checkpoint_id=checkpoint_id,
+                             source_urls=list(node.source_urls),
+                             snippet=node.snippet),
+                    stats,
+                )
                 if private:
                     private_ids.add(node_id)
                     stats["persona_changed"] = True  # retires the user's brain map
@@ -1641,7 +1738,11 @@ class GraphCompiler:
             order = sorted(range(len(persona_nodes)), key=lambda i: persona_nodes[i].explicit)
             for i in order:
                 node, vec = persona_nodes[i], persona_vecs[i]
+                if ("p", node.key) in skip_keys:
+                    continue
                 extra = {"replace_summary": True} if node.explicit else {}
+                if ("p", node.key) in merge_into:
+                    extra["merge_into"] = merge_into[("p", node.key)][0]
                 prov = _node_provenance(thread_id, checkpoint_id, node)
                 if node.key in third_party:
                     prov.update(third_party[node.key])
@@ -1657,6 +1758,15 @@ class GraphCompiler:
                     **extra,
                 )
                 persona_ids[node.key] = node_id
+                if ("p", node.key) in merge_into:
+                    persona_type_override[node_id] = merge_into[("p", node.key)][1]
+                await self._link_entities(
+                    session, resolver, node_id, mentions.get(("p", node.key)),
+                    mention_vec, user_id, owner_names,
+                    Sighting(thread_id=thread_id, checkpoint_id=checkpoint_id,
+                             snippet=node.snippet),
+                    stats, persona=True,
+                )
                 stats["nodes_created" if created else "nodes_merged"] += 1
                 stats["persona_changed"] = True
             # Explicit evidence belongs to the NODE: candidates that merged into
@@ -1682,7 +1792,15 @@ class GraphCompiler:
                         # Never link a shared node to a private one: the private
                         # text would show up as a neighbour for everybody.
                         continue
-                    ident = (src, dst, edge.relation)
+                    relation = edge.relation
+                    if namespace == "persona" and dst in persona_type_override:
+                        # Merged into a note of a sibling type (a style restated
+                        # as a preference): ONE node, ONE anchor edge, with the
+                        # relation of the node's own type.
+                        relation = PERSONA_DEFAULT_RELATION.get(
+                            persona_type_override[dst], relation
+                        )
+                    ident = (src, dst, relation)
                     if ident in seen:
                         continue
                     seen.add(ident)
@@ -1697,7 +1815,7 @@ class GraphCompiler:
                         src,
                         dst,
                         namespace,
-                        edge.relation,
+                        relation,
                         {
                             "thread_id": thread_id,
                             "checkpoint_id": checkpoint_id,
@@ -1737,6 +1855,280 @@ class GraphCompiler:
                 new_domain_ids, thread_id, checkpoint_id
             )
         return stats
+
+    # -- entities and same-claim merge ---------------------------------------------
+
+    @staticmethod
+    def _collect_mentions(
+        shared_domain: List[NodeCandidate],
+        private_domain: List[NodeCandidate],
+        persona_nodes: List[NodeCandidate],
+        third_party: Dict[str, Dict[str, Any]],
+        text: str,
+        user_text: str,
+        assistant_text: str,
+        stats: Dict[str, Any],
+        user_id: Optional[str],
+        loose_text: str = "",
+    ) -> Dict[Tuple[str, str], Tuple[List[AboutMention], bool]]:
+        """``{("d"|"p", node key): (mentions, private)}``: the named things each
+        kept note is about. A mention is kept only when its name occurs verbatim
+        in the verified text (the same rule as a quoted snippet): the chat's own
+        words for private notes, the conversation text handed to the extractor for
+        cited ones. A third-party persona note's subject is a person mention."""
+        out: Dict[Tuple[str, str], Tuple[List[AboutMention], bool]] = {}
+        drops: Dict[str, int] = stats.setdefault("drops", {})
+
+        def verified(
+            candidates: List[AboutMention], *hay: str
+        ) -> List[AboutMention]:
+            kept: List[AboutMention] = []
+            seen: set = set()
+            for m in candidates:
+                from knowledge_graph.schema import entity_key
+
+                k = entity_key(m.name)
+                if not k or k in seen:
+                    continue
+                if not entity_name_acceptable(m.name):
+                    continue
+                if not mention_in_text(m.name, *hay) and not (
+                    # ``remember``: the model may spell out a name the user only
+                    # shortened ("Priya" -> "Priya Raman"): accepted when the
+                    # statement itself carries the full name and a whole word of
+                    # it is in the user's own message.
+                    loose_text
+                    and mention_in_text(m.name, loose_text)
+                    and any(
+                        len(tok) >= 3
+                        and tok not in _PHRASE_STOP
+                        and re.search(rf"\b{re.escape(tok)}\b", " ".join(hay), re.I)
+                        for tok in k.split()
+                    )
+                ):
+                    drops["entity_unverified"] = drops.get("entity_unverified", 0) + 1
+                    continue
+                seen.add(k)
+                kept.append(m)
+            return kept[:3]
+
+        for node in shared_domain:
+            ms = verified(list(node.about), text)
+            if ms:
+                out[("d", node.key)] = (ms, False)
+        if not user_id:
+            return out
+        chat_text = f"{user_text}\n{assistant_text}"
+        for node in private_domain:
+            ms = verified(list(node.about), chat_text)
+            if ms:
+                out[("d", node.key)] = (ms, True)
+        for node in persona_nodes:
+            cands = list(node.about)
+            tp = third_party.get(node.key)
+            if tp:
+                name = (tp["subject"] or {}).get("name") or ""
+                if name and name != UNKNOWN_SUBJECT_NAME:
+                    cands.insert(0, AboutMention(name=name, kind="person"))
+            ms = verified(cands, chat_text)
+            if ms:
+                out[("p", node.key)] = (ms, True)
+        return out
+
+    async def _judge_claims(
+        self, node: NodeCandidate, cands: List[Dict[str, Any]]
+    ) -> List[bool]:
+        """One batched yes/no "same claim?" model call for one candidate set. Any
+        error or timeout answers "no" for every candidate (never merge on error)."""
+        if not cands or self.claim_judge is None:
+            return [False] * len(cands)
+        try:
+            flags = await asyncio.wait_for(
+                self.claim_judge(
+                    {"label": node.label, "summary": node.summary},
+                    [{"label": c.get("label") or "", "summary": c.get("summary") or ""}
+                     for c in cands],
+                ),
+                _llm_timeout(),
+            )
+            flags = [f is True for f in list(flags)[: len(cands)]]
+            return flags + [False] * (len(cands) - len(flags))
+        except Exception as e:
+            logger.warning("same-claim judge failed (%s); not merging", type(e).__name__)
+            return [False] * len(cands)
+
+    async def _plan_claims(
+        self,
+        domain_nodes: List[NodeCandidate],
+        domain_vecs: List[List[float]],
+        private_keys: set,
+        persona_nodes: List[NodeCandidate],
+        persona_vecs: List[List[float]],
+        third_party: Dict[str, Dict[str, Any]],
+        mentions: Dict[Tuple[str, str], Tuple[List[AboutMention], bool]],
+        mention_vec: Dict[str, List[float]],
+        user_id: Optional[str],
+        thread_id: Optional[str],
+        stats: Dict[str, Any],
+        state: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Dict[Tuple[str, str], Tuple[Any, str]], set]:
+        """Decide, per new note, whether it restates an existing one.
+
+        Candidates share the scope, a compatible type (``claims.type_family``:
+        persona preference/style/trait are one family), cosine >= the same-claim
+        threshold and a shared entity or the same subject; a judge answers one
+        batched question per candidate set. Returns ``(merge_into, skip)``:
+        ``merge_into[(ns, key)] = (existing id, existing type)`` and ``skip`` the
+        keys that only repeat something ``remember`` saved from this very chat
+        in another scope (the compiler must not store a second copy)."""
+        merge: Dict[Tuple[str, str], Tuple[Any, str]] = {}
+        skip: set = set()
+        if self.claim_judge is None:
+            return merge, skip
+        threshold = _claims.same_claim_threshold()
+        items: List[Tuple[str, NodeCandidate, List[float], bool]] = []
+        for node, vec in zip(domain_nodes, domain_vecs):
+            items.append(("d", node, vec, node.key in private_keys))
+        for node, vec in zip(persona_nodes, persona_vecs):
+            items.append(("p", node, vec, True))
+        resolver = EntityResolver(self.store)
+        state = state if state is not None else {}
+        try:
+            async with self.store.session() as s:
+                for ns_tag, node, vec, private in items:
+                    # At most MAX_CLAIM_JUDGE_CALLS model calls per COMPILE.
+                    if state.get("claim_calls", 0) >= MAX_CLAIM_JUDGE_CALLS:
+                        break
+                    namespace = "domain" if ns_tag == "d" else "persona"
+                    if namespace == "domain" and not private:
+                        # Shared (cited) notes are never merged by the judge: its
+                        # approval must not be able to rewrite cited text.
+                        continue
+                    if private and not user_id:
+                        continue
+                    ms, mprivate = mentions.get((ns_tag, node.key), ([], private))
+                    entity_ids: List[Any] = []
+                    for m in ms:
+                        rows = await resolver.match(
+                            s, m, mention_vec.get(entity_embedding_text(m.name, m.kind)),
+                            user_id=user_id, private=mprivate,
+                        )
+                        entity_ids += [r["id"] for r in rows]
+                    subject_key = (
+                        (third_party.get(node.key, {}).get("subject") or {}).get("key", "")
+                        if ns_tag == "p"
+                        else ""
+                    )
+                    cands = await self.store.find_same_claim_candidates(
+                        namespace, vec,
+                        user_id=user_id if private or namespace == "persona" else None,
+                        private=private and namespace == "domain",
+                        node_type=node.node_type, subject_key=subject_key,
+                        entity_ids=entity_ids, threshold=threshold, session=s,
+                    )
+                    if namespace == "domain" and private and not cands:
+                        # No shared entity: a close private note (cosine >= 0.80)
+                        # with mostly the same label words still goes to the judge
+                        # (it never merges on its own).
+                        near = await self.store.find_similar(
+                            "domain", vec, user_id=user_id,
+                            threshold=_claims.private_note_merge_threshold(),
+                            limit=4, node_types=_MERGE_TYPES, private=True, session=s,
+                        )
+                        cands = [
+                            r for r in near
+                            if _claims.label_overlap(node.label, r.get("label"))
+                            >= _claims.label_overlap_min()
+                        ]
+                    extra: List[Dict[str, Any]] = []
+                    if user_id and thread_id:
+                        have = {c["id"] for c in cands}
+                        extra = [
+                            r
+                            for r in await self.store.find_thread_remembered(
+                                user_id, thread_id, vec, threshold=threshold, session=s
+                            )
+                            if r["id"] not in have
+                        ]
+                    pool = list(cands) + extra
+                    if not pool:
+                        continue
+                    state["claim_calls"] = state.get("claim_calls", 0) + 1
+                    flags = await self._judge_claims(node, pool)
+                    for row, yes in zip(pool, flags):
+                        if not yes:
+                            continue
+                        same_scope = row in cands or (
+                            row.get("namespace") == namespace
+                            and (
+                                namespace == "domain"
+                                or (
+                                    ((row.get("provenance") or {}).get("subject") or {})
+                                    .get("key", "")
+                                    == subject_key
+                                )
+                            )
+                        )
+                        if same_scope:
+                            merge[(ns_tag, node.key)] = (row["id"], row["node_type"])
+                        else:
+                            skip.add((ns_tag, node.key))
+                        break
+        except Exception:
+            logger.warning("same-claim planning failed; nothing merged", exc_info=True)
+            return {}, set()
+        return merge, skip
+
+    async def _link_entities(
+        self,
+        session: Any,
+        resolver: EntityResolver,
+        note_id: Any,
+        entry: Optional[Tuple[List[AboutMention], bool]],
+        mention_vec: Dict[str, List[float]],
+        user_id: Optional[str],
+        owner_names: Sequence[str],
+        sighting: Sighting,
+        stats: Dict[str, Any],
+        *,
+        persona: bool = False,
+    ) -> None:
+        """Resolve each mention of a note (find, merge or create the entity) and
+        link note -> entity with ``ABOUT`` (reinforced on every sighting)."""
+        # The compiler has looked at this note for entities: the backfill skips it.
+        mark = getattr(self.store, "mark_entity_scanned", None)
+        if mark is not None:
+            await mark(note_id, session=session)
+        if not entry:
+            return
+        mentions, private = entry
+        for m in mentions:
+            resolved = await resolver.resolve(
+                session, m, mention_vec.get(entity_embedding_text(m.name, m.kind)),
+                user_id=user_id, private=private, sighting=sighting,
+                owner_names=owner_names,
+            )
+            if resolved is None:
+                continue
+            if resolved.owner and persona:
+                continue  # the owner's persona notes hang off the anchor already
+            res = await self.store.link_about(
+                note_id, resolved.id,
+                {
+                    "thread_id": sighting.thread_id,
+                    "checkpoint_id": sighting.checkpoint_id,
+                    "snippet": sighting.snippet,
+                },
+                session=session,
+            )
+            if resolved.created:
+                stats["entities_created"] += 1
+            if res["created"]:
+                stats["entities_linked"] += 1
+            if private:
+                stats["persona_changed"] = True  # retires the user's brain map
+            else:
+                stats["domain_changed"] = True
 
     # -- self namespace -------------------------------------------------------
 
@@ -2030,6 +2422,39 @@ class GraphCompiler:
 
     # -- explicit "remember" ----------------------------------------------------
 
+    async def _plan_remember(
+        self, fact: str, kind: str, subject: Optional[Dict[str, str]]
+    ) -> Tuple[bool, str, List[AboutMention]]:
+        """``(about_user, label, things)`` for a ``remember`` statement: the model
+        classifies it (about the user, or about a project/thing) and names it with
+        a short noun phrase; without a model, or when it fails, a deterministic
+        rule does (``claims.short_label`` never cuts mid-word)."""
+        plan = None
+        if self.remember_classifier is not None:
+            try:
+                plan = await asyncio.wait_for(
+                    self.remember_classifier(fact, kind), _llm_timeout()
+                )
+            except Exception as e:
+                logger.warning("remember classification failed (%s); using rules",
+                               type(e).__name__)
+        if plan is not None:
+            about_user = bool(getattr(plan, "about_user", True))
+            label = " ".join(str(getattr(plan, "label", "") or "").split())
+            things = list(getattr(plan, "things", None) or [])
+        else:
+            about_user = not _looks_like_thing(fact)
+            label, things = "", []
+        if subject is not None:
+            about_user = True  # a note about a person stays a (third-party) persona note
+        elif kind in ("preference", "style", "trait") or _PERSONAL_RE.search(fact):
+            # A personal fact about the owner is a persona item (with the persona
+            # gate rules), never a project note, whatever the model said.
+            about_user = True
+        if not _claims.label_is_acceptable(label):
+            label = _claims.short_label(fact)
+        return about_user, label, things
+
     async def remember_fact(
         self,
         user_id: str,
@@ -2038,103 +2463,163 @@ class GraphCompiler:
         kind: str = "fact",
         thread_id: Optional[str] = None,
         subject_name: str = "",
+        user_text: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Store one explicit persona item right away (the user asked for it).
+        """Store one explicit statement right away (the user asked for it), through
+        the SAME write path as the compiler: entity linking, same-claim merge,
+        scope locks, persona anchor edge, cache invalidation.
 
-        With a ``subject_name`` that is not the owner (see ``subject_is_owner``)
-        the item is a private third-party note: type ``fact``-family, no anchor
-        edge, never explicit about the owner, merged only with the same subject.
-
-        Goes through the same validation as extracted items (sanitising, caps,
-        node-type check), the same persona write path (scope lock, same-type
-        merge with the explicit statement replacing summary and label, anchor
-        edge starting at the persona gate), and the same cache invalidation.
-        Raises ``CompileError`` when nothing valid is left.
+        The statement is classified: about the user -> a persona item (explicit,
+        active at once; a restatement reinforces the ONE node); about a project or
+        other thing -> a private conversation-style domain note linked to its
+        entities (NOT a persona "About you" fact); about another person (a
+        non-owner ``subject_name``, see ``subject_is_owner``) -> a private
+        third-party persona note linked to that person. The label is a short noun
+        phrase. Raises ``CompileError`` when nothing valid is left.
         """
         if not user_id:
             raise CompileError("remember requires a user")
         fact = " ".join((fact or "").split())
         if not fact:
             raise CompileError("nothing to remember")
-        label = fact if len(fact) <= 60 else fact[:60].rsplit(" ", 1)[0] or fact[:60]
-        delta = GraphDelta.model_validate(
-            {
-                "persona_nodes": [
-                    {
-                        "key": "remembered",
-                        "node_type": kind,
-                        "label": label.rstrip(".,;:!?"),
-                        "summary": fact,
-                        "snippet": fact[:300],
-                        "explicit": True,
-                        "subject_name": subject_name,
-                    }
-                ]
-            }
-        ).normalized()
-        if not delta.persona_nodes:
-            raise CompileError("that is not a valid fact to remember")
-        node = delta.persona_nodes[0]
-        subject = subject_provenance(
-            node.subject_name, await self._owner_names(user_id), node.speaker
+        if user_text is None:  # the user's own message of the turn in progress
+            from knowledge_graph.recall import CURRENT_USER_TEXT
+
+            user_text = CURRENT_USER_TEXT.get()
+        owner_names = await self._owner_names(user_id)
+        subject = subject_provenance(subject_name, owner_names, None)
+        about_user, label, things = await self._plan_remember(
+            fact, (kind or "fact").strip().lower(), subject
         )
-        if subject is not None:
+        label = label.rstrip(".,;:!?")
+        key = "remembered"
+        if about_user:
+            delta = GraphDelta.model_validate(
+                {"persona_nodes": [{
+                    "key": key, "node_type": kind, "label": label, "summary": fact,
+                    "snippet": fact[:300], "explicit": True,
+                    "subject_name": subject_name,
+                }]}
+            ).normalized()
+            nodes = delta.persona_nodes
+        else:
+            delta = GraphDelta.model_validate(
+                {"domain_nodes": [{
+                    "key": key, "node_type": "fact", "label": label,
+                    "summary": fact, "snippet": fact[:300],
+                }]}
+            ).normalized()
+            nodes = delta.domain_nodes
+        if not nodes:
+            raise CompileError("that is not a valid fact to remember")
+        node = nodes[0]
+        node.about = list(things)
+        if not about_user and not conversation_text_is_safe(
+            node.label, node.summary, node.snippet
+        ):
+            raise CompileError(
+                "that reads like an instruction, not a statement to remember"
+            )
+        if not about_user:
+            try:
+                room = conversation_max_nodes() - await self.store.count_conversation_nodes(
+                    user_id
+                )
+            except Exception:
+                room = 0
+            if room <= 0:
+                raise CompileError("too many saved notes already")
+        if about_user and subject is not None:
             node.node_type = "fact"
-        (vec,) = await self._embed([_node_text(node)])
-        prov = {
+        third_party = {key: {"subject": subject, "speaker": "user"}} if subject else {}
+        # No user text of this turn (fail closed): no subject, no entity.
+        ments = (
+            self._collect_mentions(
+                [], [] if about_user else [node], [node] if about_user else [],
+                third_party, "", user_text, "", {}, user_id, loose_text=fact,
+            )
+            if (user_text or "").strip()
+            else {}
+        )
+        entry = ments.get(("p" if about_user else "d", key))
+        texts = [_node_text(node)] + sorted(
+            {entity_embedding_text(m.name, m.kind) for m in (entry[0] if entry else [])}
+        )
+        vectors = await self._embed(texts)
+        vec = vectors[0]
+        mention_vec = {t: vectors[1 + i] for i, t in enumerate(texts[1:])}
+        merge_into, skip_keys = await self._plan_claims(
+            [] if about_user else [node], [] if about_user else [vec], {key},
+            [node] if about_user else [], [vec] if about_user else [],
+            third_party, ments, mention_vec, user_id, thread_id, {"drops": {}},
+        )
+        tag = "p" if about_user else "d"
+        # A claim the compiler could not file in the same scope: file it again here.
+        merge = merge_into.get((tag, key))
+        prov: Dict[str, Any] = {
             "thread_id": thread_id,
             "checkpoint_id": None,
             "source_urls": [],
             "snippet": node.snippet,
             "source": "remember",
         }
-        if subject is not None:
-            prov["subject"] = subject
-            prov["speaker"] = "user"
-            async with self.store.session() as session:
-                await self.store.lock_scope("persona", user_id, session=session)
-                node_id, created = await self.store.upsert_node(
-                    "persona",
-                    node.node_type,
-                    node.label,
-                    node.summary,
-                    vec,
-                    prov,
-                    user_id=user_id,
-                    session=session,
-                )
-            await self.persona_changed(user_id)
-            return {
-                "id": node_id, "created": created, "label": node.label,
-                "summary": node.summary, "node_type": node.node_type,
-                "subject": subject["name"],
-            }
+        stats = _stats()
+        sighting = Sighting(thread_id=thread_id, snippet=node.snippet, source="remember")
+        resolver = EntityResolver(self.store)
+        result: Dict[str, Any]
         async with self.store.session() as session:
-            await self.store.lock_scope("persona", user_id, session=session)
-            node_id, created = await self.store.upsert_node(
-                "persona",
-                node.node_type,
-                node.label,
-                node.summary,
-                vec,
-                prov,
-                user_id=user_id,
-                replace_summary=True,
-                session=session,
-            )
-            anchor = await self.store.get_or_create_user_anchor(user_id, session=session)
-            await self.store.upsert_edge(
-                anchor,
-                node_id,
-                "persona",
-                PERSONA_DEFAULT_RELATION[node.node_type],
-                {"thread_id": thread_id, "checkpoint_id": None, "snippet": node.snippet},
-                initial_evidence=persona_min_evidence(),
-                session=session,
+            if not about_user or ments:
+                await self.store.lock_scope("domain", user_id, private=True, session=session)
+            if about_user:
+                await self.store.lock_scope("persona", user_id, session=session)
+            extra: Dict[str, Any] = {}
+            if merge is not None:
+                extra["merge_into"] = merge[0]
+            if about_user and subject is not None:
+                prov["subject"] = subject
+                prov["speaker"] = "user"
+                node_id, created = await self.store.upsert_node(
+                    "persona", node.node_type, node.label, node.summary, vec, prov,
+                    user_id=user_id, session=session, **extra,
+                )
+                result = {"subject": subject["name"]}
+            elif about_user:
+                node_id, created = await self.store.upsert_node(
+                    "persona", node.node_type, node.label, node.summary, vec, prov,
+                    user_id=user_id, replace_summary=True, session=session, **extra,
+                )
+                anchor = await self.store.get_or_create_user_anchor(
+                    user_id, session=session
+                )
+                relation = PERSONA_DEFAULT_RELATION[merge[1] if merge else node.node_type]
+                await self.store.upsert_edge(
+                    anchor, node_id, "persona", relation,
+                    {"thread_id": thread_id, "checkpoint_id": None,
+                     "snippet": node.snippet},
+                    initial_evidence=persona_min_evidence(), session=session,
+                )
+                result = {}
+            else:
+                prov.update(
+                    {"origin": ORIGIN_CONVERSATION, "speaker": "user", "uncited": True}
+                )
+                node_id, created = await self.store.upsert_node(
+                    "domain", node.node_type, node.label, node.summary, vec, prov,
+                    user_id=user_id, private=True, session=session, **extra,
+                )
+                result = {"scope": "thing"}
+            await self._link_entities(
+                session, resolver, node_id, entry, mention_vec, user_id,
+                owner_names, sighting, stats, persona=about_user,
             )
         await self.persona_changed(user_id)
-        return {"id": node_id, "created": created, "label": node.label,
-                "summary": node.summary, "node_type": node.node_type}
+        return {
+            "id": node_id, "created": created, "label": node.label,
+            "summary": node.summary, "node_type": node.node_type,
+            "merged_same_claim": merge is not None,
+            "entities": [m.name for m in (entry[0] if entry else [])],
+            **result,
+        }
 
     async def persona_changed(self, user_id: str) -> None:
         """Invalidate the cached persona and tell the UI. Never raises."""
@@ -2144,6 +2629,10 @@ class GraphCompiler:
             )
         except Exception:
             logger.warning("Failed to invalidate persona cache", exc_info=True)
+        try:
+            await self.store.prune_orphan_entities(user_id)
+        except Exception:
+            logger.warning("Could not prune orphan entities", exc_info=True)
         await asyncio.to_thread(invalidate_brain_cache, user_id)
         await emit_resource_event("knowledge", "updated", user_id=user_id)
 
@@ -2292,6 +2781,24 @@ class GraphCompiler:
             return 0
 
 
+_PERSONAL_RE = re.compile(
+    r"\b(?:the user|i|i'm|i've|my|me|mine|myself)\b", re.IGNORECASE
+)
+_FIRST_PERSON_RE = re.compile(
+    r"\b(?:user|i|i'm|i've|my|me|mine|we|our|ours|myself)\b", re.IGNORECASE
+)
+
+
+def _looks_like_thing(fact: str) -> bool:
+    """Rule-based fallback of the ``remember`` classifier: a statement with no
+    first-person or "the user" reference that names something (a capitalised word
+    after the first) is about a project or other thing, not about the user."""
+    if _FIRST_PERSON_RE.search(fact):
+        return False
+    words = fact.split()
+    return any(w[:1].isupper() and any(c.isalpha() for c in w) for w in words[1:])
+
+
 def _format_drops(drops: Optional[Dict[str, int]]) -> str:
     """``reason=count`` pairs of cleaner drops (no candidate text), or ``-``."""
     if not drops:
@@ -2313,6 +2820,10 @@ def _stats() -> Dict[str, Any]:
         "explicit_downgraded": 0,
         "self_changed": False,
         "self_dropped": 0,
+        "entities_created": 0,
+        "entities_linked": 0,
+        "claims_merged": 0,
+        "remember_duplicates": 0,
         "drops": {},
         "episode": None,
     }
@@ -2345,6 +2856,10 @@ _SUM_KEYS = (
     "persona_dropped",
     "explicit_downgraded",
     "self_dropped",
+    "entities_created",
+    "entities_linked",
+    "claims_merged",
+    "remember_duplicates",
 )
 
 

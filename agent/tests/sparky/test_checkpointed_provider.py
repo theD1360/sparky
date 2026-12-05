@@ -249,7 +249,7 @@ def test_researcher_subagent_gets_only_web_tools():
         return q
 
     @tool
-    def fetch_page(url: str) -> str:
+    def fetch(url: str) -> str:
         """Fetch a page."""
         return url
 
@@ -259,7 +259,7 @@ def test_researcher_subagent_gets_only_web_tools():
         return x
 
     specs = LangChainProvider._resolve_subagents(
-        None, [web_search, fetch_page, delete_everything]
+        None, [web_search, fetch, delete_everything]
     )
     by_name = {s["name"]: s for s in specs}
     # The default general-purpose sub-agent is declared explicitly (so it can be
@@ -267,7 +267,7 @@ def test_researcher_subagent_gets_only_web_tools():
     assert set(by_name) == {"general-purpose", "researcher"}
     assert [t.name for t in by_name["researcher"]["tools"]] == [
         "web_search",
-        "fetch_page",
+        "fetch",
     ]
 
     # The registered sub-agent carries the safety rules about fetched content.
