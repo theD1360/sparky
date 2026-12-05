@@ -33,4 +33,4 @@ New terms are defined once on the [glossary](glossary.md).
 
 ## Source and license
 
-The code is at [github.com/theD1360/sparky](https://github.com/theD1360/sparky) under the MIT license. Report problems in the [issue tracker](https://github.com/theD1360/sparky/issues).
+The code is at [github.com/theD1360/sparky](https://github.com/theD1360/sparky) under the [PolyForm Noncommercial License 1.0.0](https://github.com/theD1360/sparky/blob/main/LICENSE). Noncommercial use is allowed, with attribution: keep the license terms and the `Required Notice:` line from `LICENSE` with every copy you share. Commercial use needs a separate license from the copyright holder; see [COMMERCIAL.md](https://github.com/theD1360/sparky/blob/main/COMMERCIAL.md). Versions published before this change remain under the MIT License. Report problems in the [issue tracker](https://github.com/theD1360/sparky/issues).

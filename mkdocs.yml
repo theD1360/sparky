@@ -5,7 +5,7 @@ site_author: theD1360
 repo_url: https://github.com/theD1360/sparky
 repo_name: theD1360/sparky
 edit_uri: edit/main/docs/
-copyright: Sparky is released under the MIT license.
+copyright: Sparky is licensed under the PolyForm Noncommercial License 1.0.0. Noncommercial use is allowed with attribution; commercial use needs a separate license (see COMMERCIAL.md).
 
 docs_dir: docs
 use_directory_urls: true

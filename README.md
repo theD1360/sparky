@@ -103,4 +103,4 @@ docker-compose.yml, Dockerfile, .env.example
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Sparky is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, copy, modify and share it for any noncommercial purpose, as long as you keep the license terms and the `Required Notice:` line from `LICENSE` with every copy (that line is the attribution). Commercial use needs a separate license from the copyright holder, Diego Alejos: see [COMMERCIAL.md](COMMERCIAL.md). Versions published before this change remain available under the MIT License.
