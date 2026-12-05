@@ -52,6 +52,7 @@ from ..gemini_schema import (
 from ..tool_names import is_researcher_tool
 from ..turn_notes import (
     CURRENT_TURN,
+    human_message,
     NOTE_MARKER,
     SIGNATURE_KEY,
     cancel_note,
@@ -698,7 +699,7 @@ class LangChainProvider(LLMProvider):
 
             if seed_messages and not before:
                 input_messages.extend(seed_messages)
-            input_messages.append(HumanMessage(content=message))
+            input_messages.append(human_message(message))
             for msg in input_messages:
                 if not getattr(msg, "id", None):
                     msg.id = str(uuid.uuid4())
@@ -1277,7 +1278,7 @@ class LangChainProvider(LLMProvider):
             inputs: List[Any] = []
             if seed_messages and not current:
                 inputs.extend(seed_messages)
-            inputs.append(HumanMessage(content=message))
+            inputs.append(human_message(message))
             for m in inputs:
                 if not getattr(m, "id", None):
                     m.id = str(uuid.uuid4())

@@ -25,6 +25,31 @@ export const setLearningInList = (list, chatId, enabled) =>
 /** Whether Sparky learns from this chat; on unless the server says otherwise (also for an unknown chat). */
 export const isLearningEnabled = (chat) => !chat || chat.learning_enabled !== false;
 
+export const MAX_SPEAKER_CHARS = 60;
+const RESERVED_SPEAKERS = [
+  'user', 'the user', 'owner', 'the owner', 'account owner', 'the account owner',
+  'me', 'i', 'system', 'assistant', 'sparky', 'human',
+];
+
+/** The server's cleaning of a speaker name: no quotes, brackets or punctuation like ():;*#, one line, 60 characters. */
+export const cleanSpeaker = (value) =>
+  String(value || '')
+    .replace(/[\p{C}"`<>():;[\]{}*#]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_SPEAKER_CHARS)
+    .trim();
+
+/** True for names the server refuses because they mean the owner or the system. */
+export const isReservedSpeaker = (value) => RESERVED_SPEAKERS.includes(cleanSpeaker(value).toLowerCase());
+
+/** The name of the non-owner talking in this chat, or '' when the owner is. */
+export const chatSpeaker = (chat) => (chat && typeof chat.speaker === 'string' ? chat.speaker : '');
+
+/** Tooltip text for the speaker chip in the chat header. */
+export const speakerHelp = (name) =>
+  `${name} is talking, not you. Sparky won't treat what they say as facts or preferences of yours.`;
+
 /** Tooltip text for the "not learning" indicator in the chat header. */
 export const LEARNING_OFF_HELP =
   "Sparky won't learn from this chat. What it already learned stays; delete it from the Brain to remove it.";

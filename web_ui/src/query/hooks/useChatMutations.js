@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { updateChatName, archiveChat, unarchiveChat, deleteChat, updateChatModel, setChatLearning, setChatRead } from '../../services/api';
+import { updateChatName, archiveChat, unarchiveChat, deleteChat, updateChatModel, setChatLearning, setChatSpeaker, setChatRead } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
-import { findRow, insertRow, patchRow, removeFromList } from '../chatCache';
+import { cleanSpeaker, findRow, insertRow, patchRow, removeFromList } from '../chatCache';
 
 /**
  * Builds a mutation that edits the chat lists optimistically, undoes just its own edit if the server
@@ -119,6 +119,13 @@ export const useSetChatLearning = () =>
   useOptimisticChatMutation({
     request: (userId, { chatId, enabled }) => setChatLearning(userId, chatId, enabled),
     patch: ({ enabled }) => ({ learning_enabled: enabled }),
+  });
+
+/** mutate({ chatId, speaker }): name who is talking when it is not the owner (null/'' clears it). */
+export const useSetChatSpeaker = () =>
+  useOptimisticChatMutation({
+    request: (userId, { chatId, speaker }) => setChatSpeaker(userId, chatId, speaker),
+    patch: ({ speaker }) => ({ speaker: cleanSpeaker(speaker) || null }),
   });
 
 /** mutate({ chatId }): the user viewed the chat. The indicator clears at once and comes back if the server refuses. */

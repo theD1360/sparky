@@ -4,7 +4,7 @@ Handles chat creation, renaming, archiving, and deletion operations.
 """
 
 import logging
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from database.models import Edge, Node
 from database.repository import KnowledgeRepository
@@ -223,6 +223,15 @@ class ChatService:
         except Exception as e:
             logger.error(f"Failed to set learning for chat {chat_id}: {e}", exc_info=True)
             return None
+
+    async def set_chat_speaker(self, chat_id: str, speaker: Any) -> Optional[Node]:
+        """Set (sanitised) or clear the chat's ``speaker``; None only if the chat is not found."""
+        from knowledge_graph.schema import clean_chat_speaker
+
+        # Database errors surface (the route turns them into a 500, not a 404).
+        return await self.repository.set_chat_speaker(
+            chat_id, clean_chat_speaker(speaker)
+        )
 
     async def mark_chat_read(self, chat_id: str, unread: bool = False) -> Optional[Node]:
         """Mark the chat read (``last_read_at`` = now) or, with ``unread``, unread again.

@@ -1,10 +1,11 @@
 import React from 'react';
 import { Box, ButtonBase, IconButton, Tooltip } from '@mui/material';
-import { LEARNING_OFF_HELP } from '../../query/chatCache';
+import { LEARNING_OFF_HELP, speakerHelp } from '../../query/chatCache';
 import {
   ExpandMore as ExpandMoreIcon,
   HelpOutline as HelpIcon,
   PsychologyAltOutlined as LearningIcon,
+  RecordVoiceOverOutlined as SpeakerIcon,
   ViewSidebarOutlined as SidebarIcon,
 } from '@mui/icons-material';
 
@@ -51,6 +52,7 @@ function ChatHeader({
   maxTokens,
   isSmallMobile,
   learningEnabled = true,
+  speaker = '',
   hasUnread = false,
 }) {
   const used = Math.max(tokenUsage.total_tokens, estimatedTokens);
@@ -111,6 +113,33 @@ function ChatHeader({
         ) : null}
       </Box>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+        {speaker && (
+          <Tooltip title={speakerHelp(speaker)}>
+            <Box
+              tabIndex={0}
+              role="img"
+              aria-label={speakerHelp(speaker)}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 0.5,
+                fontSize: 12,
+                color: 'text.muted',
+                px: 0.75,
+                py: 0.25,
+                borderRadius: '6px',
+                bgcolor: 'surface.hover',
+                minWidth: 0,
+                maxWidth: isSmallMobile ? 96 : 180,
+              }}
+            >
+              <SpeakerIcon sx={{ fontSize: 16, flexShrink: 0 }} />
+              <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {speaker}
+              </Box>
+            </Box>
+          </Tooltip>
+        )}
         {!learningEnabled && (
           <Tooltip title={LEARNING_OFF_HELP}>
             <Box

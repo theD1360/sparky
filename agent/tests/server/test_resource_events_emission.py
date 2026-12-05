@@ -16,7 +16,7 @@ from servers.chat import chat_server
 from servers.chat.chat_server import app
 from servers.chat.routes import admin as admin_routes
 from servers.chat.routes import user as user_routes
-from servers.chat.routes.user import UpdateChatLearningRequest, UpdateChatModelRequest, UpdateChatNameRequest, UserMCPServerDefinition
+from servers.chat.routes.user import UpdateChatLearningRequest, UpdateChatSpeakerRequest, UpdateChatModelRequest, UpdateChatNameRequest, UserMCPServerDefinition
 
 BOB = MagicMock(id="bob")
 
@@ -35,7 +35,7 @@ def _svc(*, owns=True, result=True, raises=None):
     svc.user_owns_chat = AsyncMock(return_value=owns)
     svc.get_chat = AsyncMock(return_value=MagicMock(properties={"user_id": "bob" if owns else "carol"}))
     node = MagicMock(updated_at=None, properties={})
-    for name in ("rename_chat", "archive_chat", "unarchive_chat", "set_chat_model", "set_chat_learning"):
+    for name in ("rename_chat", "archive_chat", "unarchive_chat", "set_chat_model", "set_chat_learning", "set_chat_speaker"):
         m = AsyncMock(return_value=node if result else None)
         if raises:
             m.side_effect = raises
@@ -58,6 +58,7 @@ def _chat_patches(svc, stack):
 CHAT_CALLS = {
     "rename": (lambda uid="bob": user_routes.update_chat_name(uid, "c1", UpdateChatNameRequest(chat_name="x"), BOB), "updated"),
     "model": (lambda uid="bob": user_routes.update_chat_model(uid, "c1", UpdateChatModelRequest(model="m"), BOB), "updated"),
+    "speaker": (lambda uid="bob": user_routes.update_chat_speaker(uid, "c1", UpdateChatSpeakerRequest(speaker="Claude"), BOB), "updated"),
     "learning": (lambda uid="bob": user_routes.update_chat_learning(uid, "c1", UpdateChatLearningRequest(enabled=False), BOB), "updated"),
     "archive": (lambda uid="bob": user_routes.archive_chat(uid, "c1", BOB), "archived"),
     "unarchive": (lambda uid="bob": user_routes.unarchive_chat(uid, "c1", BOB), "unarchived"),
