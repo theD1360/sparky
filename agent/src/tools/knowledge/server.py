@@ -1,10 +1,8 @@
-"""MCP server for tasks, workflows, thinking patterns and read-only knowledge search.
+"""MCP server for tasks and workflows (knowledge search is provided in-process).
 
 Tools:
 - Tasks: add_task, list_tasks, get_task, delete_task, update_task, get_task_stats
 - Workflows: save_workflow, list_workflows, get_workflow, delete_workflow
-- Thinking: create_thinking_pattern, apply_sequential_thinking,
-  get_thinking_patterns, save_problem_solution
 
 Knowledge search (search_knowledge, get_knowledge_node) is provided in-process by
 ``knowledge_graph.recall``, not by this server (see Section 6.1).
@@ -18,7 +16,6 @@ PROMPTS (guidance templates):
 RESOURCES (direct read-only access):
 - knowledge://workflows - List workflows
 - knowledge://workflow/{name} - Workflow definition
-- knowledge://thinking-patterns - Available thinking patterns
 - knowledge://plans - List plan files from plans/ directory
 """
 
@@ -519,254 +516,6 @@ async def delete_workflow(workflow_name: str, version: int = None) -> dict:
 
 
 # ============================================================================
-# SECTION 6.6: SEQUENTIAL THINKING TOOLS
-# ============================================================================
-
-
-@mcp.tool()
-async def create_thinking_pattern(
-    name: str, description: str, steps: List[str], applicable_to: List[str]
-) -> dict:
-    """Store a reusable thinking pattern for problem-solving.
-
-    Thinking patterns are structured approaches to reasoning that can be retrieved
-    and applied to similar problems in the future.
-
-    Args:
-        name: Pattern name (e.g., "debugging_approach", "feature_planning")
-        description: What the pattern is and when to use it
-        steps: List of reasoning steps (strings)
-        applicable_to: List of problem types this applies to
-
-    Returns:
-        The created thinking pattern node
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        # Validate inputs
-        if not isinstance(steps, list) or not steps:
-            return MCPResponse.error("steps must be a non-empty list").to_dict()
-        if not isinstance(applicable_to, list):
-            return MCPResponse.error("applicable_to must be a list").to_dict()
-
-        # Save pattern using repository
-        node = await _kb_repository.save_thinking_pattern(
-            name=name, description=description, steps=steps, applicable_to=applicable_to
-        )
-
-        result = node.to_dict()
-        return MCPResponse.success(
-            result=result, message=f"Created thinking pattern '{name}'"
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error creating thinking pattern: %s", e, exc_info=True)
-        return MCPResponse.error(
-            f"Failed to create thinking pattern: {str(e)}"
-        ).to_dict()
-
-
-@mcp.tool()
-async def apply_sequential_thinking(
-    problem: str, context: str = None, session_id: str = None
-) -> dict:
-    """Break down a problem using learned thinking patterns.
-
-    Searches the knowledge graph for similar past problems and thinking patterns,
-    then generates a structured step-by-step approach based on successful past reasoning.
-
-    Args:
-        problem: The problem to solve
-        context: Optional additional context
-        session_id: Optional session ID to track this thinking session
-
-    Returns:
-        Generated reasoning steps and related patterns
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        # Search for similar problems and patterns
-        search_query = f"{problem} {context or ''}"
-        patterns = await _kb_repository.get_thinking_patterns(search_query, limit=3)
-
-        # Generate steps based on patterns
-        if patterns:
-            # Use the top matching pattern
-            top_pattern = patterns[0]
-            pattern_props = top_pattern.properties or {}
-            pattern_steps = json.loads(pattern_props.get("steps", "[]"))
-            pattern_name = pattern_props.get("name")
-
-            steps = [
-                f"Based on '{pattern_name}' pattern:",
-                *pattern_steps,
-                "Apply these steps to your specific problem context.",
-            ]
-        else:
-            # Generic problem-solving approach
-            steps = [
-                "1. Understand the problem - What exactly needs to be solved?",
-                "2. Gather information - What do we know? What don't we know?",
-                "3. Break it down - Can this be split into smaller sub-problems?",
-                "4. Devise a plan - What approach should we take?",
-                "5. Execute the plan - Implement the solution step by step",
-                "6. Review and reflect - Did it work? What did we learn?",
-            ]
-            pattern_name = None
-
-        # Create thinking session node if session_id provided
-        if session_id:
-            await _kb_repository.create_thinking_session(
-                problem=problem,
-                session_id=session_id,
-                steps=steps,
-                pattern_name=pattern_name,
-            )
-
-        result = {
-            "problem": problem,
-            "steps": steps,
-            "pattern_used": pattern_name,
-            "similar_patterns": [
-                {
-                    "name": p.properties.get("name"),
-                    "description": p.content,
-                    "applicable_to": json.loads(
-                        p.properties.get("applicable_to", "[]")
-                    ),
-                }
-                for p in patterns[:3]
-            ],
-        }
-
-        return MCPResponse.success(
-            result=result,
-            message=f"Generated {len(steps)} reasoning steps for problem",
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error applying sequential thinking: %s", e, exc_info=True)
-        return MCPResponse.error(
-            f"Failed to apply sequential thinking: {str(e)}"
-        ).to_dict()
-
-
-@mcp.tool()
-async def get_thinking_patterns(
-    query: str, problem_type: str = None, limit: int = 5, offset: int = 0
-) -> dict:
-    """Retrieve thinking patterns similar to a query.
-
-    Uses vector-based natural language search to find relevant reasoning patterns based
-    on past successful problem-solving approaches.
-
-    Args:
-        query: Search query describing the type of problem
-        problem_type: Optional filter by specific problem type
-        limit: Maximum number of patterns to return
-        offset: Number of patterns to skip
-
-    Returns:
-        List of matching thinking patterns with usage statistics
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        # Get extra patterns for total count
-        all_patterns = await _kb_repository.get_thinking_patterns(
-            query, problem_type, limit + offset + 20
-        )
-        total_count = len(all_patterns)
-
-        # Get paginated patterns
-        patterns = await _kb_repository.get_thinking_patterns(
-            query, problem_type, limit, offset
-        )
-
-        if not patterns and offset == 0:
-            return MCPResponse.empty("No thinking patterns found").to_dict()
-
-        result = []
-        for pattern in patterns:
-            props = pattern.properties or {}
-            result.append(
-                {
-                    "name": props.get("name"),
-                    "description": pattern.content or "",
-                    "steps": json.loads(props.get("steps", "[]")),
-                    "applicable_to": json.loads(props.get("applicable_to", "[]")),
-                    "usage_count": props.get("usage_count", 0),
-                    "success_rate": props.get("success_rate", 0.0),
-                }
-            )
-
-        return MCPResponse.paginated_success(
-            result=result,
-            offset=offset,
-            limit=limit,
-            total_count=total_count,
-            message=f"Found {len(result)} thinking patterns (total: {total_count})",
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error getting thinking patterns: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to get thinking patterns: {str(e)}").to_dict()
-
-
-@mcp.tool()
-async def save_problem_solution(
-    problem: str,
-    approach_steps: List[str],
-    outcome: str,
-    lessons_learned: str,
-    session_id: str = None,
-) -> dict:
-    """Store a successful problem-solving approach for future reference.
-
-    Captures effective reasoning approaches so they can be retrieved and applied
-    to similar problems in the future.
-
-    Args:
-        problem: The problem that was solved
-        approach_steps: Steps taken to solve it (list of strings)
-        outcome: The result/solution
-        lessons_learned: Key insights and takeaways
-        session_id: Optional session ID to link to
-
-    Returns:
-        The created problem solution node
-    """
-    if not _kb_repository:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        # Validate inputs
-        if not isinstance(approach_steps, list) or not approach_steps:
-            return MCPResponse.error(
-                "approach_steps must be a non-empty list"
-            ).to_dict()
-
-        # Save solution using repository
-        node = await _kb_repository.save_problem_solution(
-            problem=problem,
-            approach_steps=approach_steps,
-            outcome=outcome,
-            lessons_learned=lessons_learned,
-            session_id=session_id,
-        )
-
-        result = node.to_dict()
-        return MCPResponse.success(
-            result=result, message="Saved problem solution for future reference"
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error saving problem solution: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to save problem solution: {str(e)}").to_dict()
-
-
-# ============================================================================
 # SECTION 6.7: PROMPTS FOR QUERY GUIDANCE
 # ============================================================================
 
@@ -790,13 +539,12 @@ def solve_problem(problem_description: str) -> str:
     return f"""I need to solve this problem: {problem_description}
 
 Follow this approach:
-1. Use apply_sequential_thinking to get relevant thinking patterns
-2. Break the problem into sub-problems
-3. Use search_knowledge to look for relevant prior knowledge (read-only)
-4. Execute the solution step by step
-5. Save the approach with save_problem_solution for future reference
+1. Break the problem into sub-problems
+2. Use search_knowledge to look for relevant prior knowledge (read-only)
+3. Execute the solution step by step
+4. Summarize the approach and the outcome
 
-Focus on learning from past patterns and building reusable knowledge."""
+Focus on learning from past experience."""
 
 
 @mcp.prompt()
@@ -820,12 +568,11 @@ def make_plan(problem_description: str) -> str:
     return f"""I need to create a plan to solve this problem: {problem_description}
 
 Follow this approach:
-1. Use apply_sequential_thinking to get relevant thinking patterns
-2. Break the problem into sub-problems and steps
-3. Use search_knowledge to look for relevant prior knowledge
-4. Identify required resources, tools, and dependencies
-5. Create a detailed markdown plan document
-6. Save the plan as a .md file in the plans/ directory with a descriptive name
+1. Break the problem into sub-problems and steps
+2. Use search_knowledge to look for relevant prior knowledge
+3. Identify required resources, tools, and dependencies
+4. Create a detailed markdown plan document
+5. Save the plan as a .md file in the plans/ directory with a descriptive name
 
 The plan should include:
 - Problem statement
@@ -850,7 +597,6 @@ Steps:
 4. Execute each step in the plan sequentially
 5. Track progress and document any deviations from the plan
 6. Update the plan file with execution results and learnings
-7. Save outcomes with save_problem_solution for future reference
 
 Follow the plan carefully and adapt as needed based on actual results."""
 
@@ -920,50 +666,6 @@ async def resource_workflow_definition(workflow_name: str) -> str:
         return json.dumps(result, indent=2)
     except Exception as e:
         logger.error("Error getting workflow resource: %s", e)
-        return json.dumps({"error": str(e)})
-
-
-@mcp.resource("knowledge://thinking-patterns")
-async def resource_thinking_patterns() -> str:
-    """Lists available thinking patterns for problem-solving."""
-    if not _kb_repository:
-        return json.dumps({"error": "Database not initialized"})
-
-    try:
-        patterns = await _kb_repository.get_thinking_patterns(
-            query="problem solving reasoning", limit=20
-        )
-        pattern_list = []
-        for p in patterns:
-            # Safely parse applicable_to field
-            applicable_to_raw = p.properties.get("applicable_to", "[]")
-            try:
-                # Handle empty strings and None values
-                if not applicable_to_raw or applicable_to_raw.strip() == "":
-                    applicable_to = []
-                else:
-                    applicable_to = json.loads(applicable_to_raw)
-            except (json.JSONDecodeError, TypeError) as e:
-                # Fallback to empty list if parsing fails
-                logger.error(
-                    f"Error parsing applicable_to for pattern {p.properties.get('name')}: {e}"
-                )
-                applicable_to = []
-
-            pattern_list.append(
-                {
-                    "name": p.properties.get("name"),
-                    "description": p.content or "",
-                    "applicable_to": applicable_to,
-                    "usage_count": p.properties.get("usage_count", 0),
-                }
-            )
-
-        return json.dumps(
-            {"patterns": pattern_list, "count": len(pattern_list)}, indent=2
-        )
-    except Exception as e:
-        logger.error("Error getting thinking patterns resource: %s", e)
         return json.dumps({"error": str(e)})
 
 

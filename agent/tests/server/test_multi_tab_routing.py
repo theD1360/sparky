@@ -91,10 +91,9 @@ async def _emit_all(handlers):
     await handlers[BotEvents.TOOL_RESULT]("search", "done", "ok")
     await handlers[BotEvents.THOUGHT]("hmm")
     await handlers[BotEvents.TOKEN_USAGE]({"input_tokens": 1, "output_tokens": 2})
-    await handlers[BotEvents.TOKEN_ESTIMATE](5, "est")
 
 
-EXPECTED = ["tool_use", "tool_result", "thought", "token_usage", "token_estimate"]
+EXPECTED = ["tool_use", "tool_result", "thought", "token_usage"]
 
 
 async def test_each_tab_only_gets_its_own_chat_frames(manager):

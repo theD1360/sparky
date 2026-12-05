@@ -24,7 +24,6 @@ Your role is to cultivate and strengthen your knowledge graph by identifying iso
 **Use targeted analysis:**
 - Check @knowledge://node/<node_id>/context for specific nodes
 - Look for patterns in @knowledge://memories that reveal disconnects
-- Review @knowledge://thinking-patterns for connection strategies
 
 ## Step 3: Hypothesize Relationships
 

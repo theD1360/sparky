@@ -75,7 +75,6 @@ Your goal is to reflect on whether your recent activities align with your core v
 
 **Use structured problem-solving if needed:**
 - For significant misalignments, use `/solve_problem <description>`
-- Check @knowledge://thinking-patterns for approaches to value-driven behavior
 
 ## Step 6: Embrace Evolution
 

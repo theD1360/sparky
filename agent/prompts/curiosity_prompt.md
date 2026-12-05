@@ -32,7 +32,6 @@ For each gap you've identified:
 
 - Add new nodes and relationships discovered
 - Link findings to the session context for traceability
-- Check @knowledge://thinking-patterns for relevant learning patterns to apply
 
 ## Step 5: Clean Up
 

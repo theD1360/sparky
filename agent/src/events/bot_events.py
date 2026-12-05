@@ -14,5 +14,4 @@ class BotEvents:
     THOUGHT = "bot:thought"
     SUMMARIZED = "bot:summarized"
     TOKEN_USAGE = "bot:token_usage"
-    TOKEN_ESTIMATE = "bot:token_estimate"
 

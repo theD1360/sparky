@@ -9,7 +9,7 @@ Components, with the code that implements them:
 * **Knowledge graph** (`src/knowledge_graph/`): tables `kg_nodes` and `kg_edges` in two namespaces (shared `domain` knowledge and per-user `persona`), written only by the background compiler.
 * **Operational graph** (`nodes` and `edges` tables, `src/database/repository.py`): chats, messages, users, tasks, files and workflows.
 * **Worker** (`src/commands/worker.py`): consumes `RunAgentTask` and `CompileGraph` commands from the Redis command bus and runs scheduled tasks.
-* **MCP tools** (`src/sparky/langchain_toolchain.py`, `src/tools/`): external tool servers, including the `knowledge` server (tasks, workflows, thinking patterns, read-only knowledge search).
+* **MCP tools** (`src/sparky/langchain_toolchain.py`, `src/tools/`): external tool servers, including the `knowledge` server (tasks, workflows), plus `git`, `fetch`, `time` and `duckduckgo`; the file tools and `execute` are Deep Agents built-ins (see [agent_runtime.md](../core/agent_runtime.md)).
 * **PostgreSQL with pgvector and Redis 8**: storage and command bus (see `docker-compose.yml`).
 
 ## Data flow

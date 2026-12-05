@@ -86,7 +86,6 @@ def create_services(
     token_service = None
     if events and provider:
         token_service = TokenUsageService(
-            token_estimator=message_service.token_estimator,
             events=events,
             provider=provider,
         )

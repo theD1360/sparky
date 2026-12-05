@@ -68,7 +68,6 @@ from sparky.middleware import (
     CommandPromptMiddleware,
     FileAttachmentMiddleware,
     ResourceFetchingMiddleware,
-    SelfModificationGuard,
 )
 from sparky.providers import LangChainProvider, ProviderConfig
 
@@ -637,25 +636,6 @@ class ConnectionManager:
                 except Exception as e:
                     logger.warning(f"Failed to send token usage: {e}")
 
-        async def send_token_estimate_notification(estimated_tokens, source):
-            if self.sockets_for_chat(user_id, chat_id):
-                try:
-                    from models import TokenEstimatePayload
-
-                    payload = TokenEstimatePayload(
-                        estimated_tokens=estimated_tokens,
-                        source=source,
-                    )
-                    msg = WSMessage(
-                        type=MessageType.token_estimate,
-                        data=payload,
-                        user_id=user_id,
-                        chat_id=chat_id,
-                    )
-                    await send_to_chat(msg.to_text())
-                except Exception as e:
-                    logger.warning(f"Failed to send token estimate: {e}")
-
         # Create LLM provider (per-chat model → AGENT_MODEL → default)
         from services.model_catalog import resolve_chat_model
 
@@ -704,7 +684,6 @@ class ConnectionManager:
             chat_service=services["chat_service"],
             token_service=services["token_service"],
             middlewares=[
-                SelfModificationGuard(),
                 FileAttachmentMiddleware(),
                 ResourceFetchingMiddleware(),
                 CommandPromptMiddleware(),
@@ -720,7 +699,6 @@ class ConnectionManager:
         bot.events.subscribe(BotEvents.TOOL_RESULT, send_tool_result_notification)
         bot.events.subscribe(BotEvents.THOUGHT, send_thought_notification)
         bot.events.subscribe(BotEvents.TOKEN_USAGE, send_token_usage_notification)
-        bot.events.subscribe(BotEvents.TOKEN_ESTIMATE, send_token_estimate_notification)
 
         # Note: Message persistence is handled automatically by AgentOrchestrator's
         # internal event handlers (_register_event_handlers), so no additional

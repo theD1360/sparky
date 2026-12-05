@@ -126,7 +126,8 @@ async def test_channel_values_do_not_hold_messages(saver, thread):
         {"configurable": {"thread_id": thread_id, "checkpoint_id": ids[-1]}}
     )
     values = tup.checkpoint["channel_values"]
-    assert "messages" not in values and not values, (
+    # (ModelCallLimitMiddleware keeps a small thread counter in channel_values.)
+    assert "messages" not in values, (
         "LangGraph now stores the messages channel inside checkpoint "
         "channel_values. GraphCompiler reads state through a compiled graph "
         "(aget_state), which still works; re-evaluate this assertion, but do "

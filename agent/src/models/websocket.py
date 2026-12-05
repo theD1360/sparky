@@ -91,11 +91,6 @@ class TokenUsagePayload(BaseModel):
     cached_tokens: Optional[int] = Field(None, description="Number of cached tokens (if applicable)")
 
 
-class TokenEstimatePayload(BaseModel):
-    estimated_tokens: int = Field(description="Estimated number of tokens")
-    source: str = Field(description="Source of the estimate (e.g., 'history', 'message', 'thought', 'tool_call')")
-
-
 class ResourceEventPayload(BaseModel):
     """Invalidation signal: which resource changed. Never carries resource content."""
 
@@ -120,7 +115,6 @@ Payload = Union[
     SwitchChatPayload,
     ChatReadyPayload,
     TokenUsagePayload,
-    TokenEstimatePayload,
     ResourceEventPayload,
 ]
 
@@ -212,12 +206,6 @@ class WSMessage(BaseModel):
             else:
                 # Fallback - shouldn't happen
                 payload = TokenUsagePayload(input_tokens=0, output_tokens=0, total_tokens=0)
-        elif mt == MessageType.token_estimate:
-            if isinstance(data, dict):
-                payload = TokenEstimatePayload.model_validate(data)
-            else:
-                # Fallback - shouldn't happen
-                payload = TokenEstimatePayload(estimated_tokens=0, source="unknown")
         elif mt == MessageType.resource_event:
             payload = ResourceEventPayload.model_validate(data if isinstance(data, dict) else {})
         else:
@@ -299,11 +287,6 @@ class WSMessage(BaseModel):
             }
             if self.data.cached_tokens is not None:
                 data["cached_tokens"] = self.data.cached_tokens
-        elif isinstance(self.data, TokenEstimatePayload):
-            data = {
-                "estimated_tokens": self.data.estimated_tokens,
-                "source": self.data.source,
-            }
         elif isinstance(self.data, ResourceEventPayload):
             data = {
                 "resource": self.data.resource,

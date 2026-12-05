@@ -28,21 +28,15 @@ class _ScriptedModel(GenericFakeChatModel):
 
 
 @tool
-def read_file(path: str) -> str:
-    """Sparky tool that clashes with the Deep Agents built-in."""
-    return f"sparky:{path}"
-
-
-@tool
 def list_directory(path: str) -> str:
     """List a workspace directory."""
     return f"listing:{path}"
 
 
 @tool
-def execute(code: str) -> str:
-    """Sparky tool whose name Deep Agents reserves for its sandbox shell."""
-    return f"ran:{code}"
+def fetch(url: str) -> str:
+    """Fetch a page (web tool the researcher gets)."""
+    return f"page:{url}"
 
 
 def _call(name: str, args: dict) -> AIMessage:
@@ -63,7 +57,7 @@ def _provider() -> LangChainProvider:
 
 
 @pytest.mark.asyncio
-async def test_clashing_sparky_tool_is_dropped_for_builtin():
+async def test_sparky_tools_run_next_to_the_builtins():
     calls: List[tuple] = []
 
     async def execute_tool(name: str, args: dict) -> ToolResult:
@@ -74,13 +68,12 @@ async def test_clashing_sparky_tool_is_dropped_for_builtin():
     agent, safe_to_original = _init(
         provider,
         [_call("list_directory", {"path": "."}), AIMessage(content="done")],
-        langchain_tools=[read_file, list_directory, execute],
+        langchain_tools=[list_directory],
         execute_tool_callback=execute_tool,
     )
     response = await provider.send_message("list it", thread_id="t")
 
     assert agent is provider.agent
-    # Sparky's read_file and execute are gone; only non-clashing tools remain.
     assert safe_to_original == {
         "list_directory": "list_directory",
         # In-process long-term memory tools are always added with Postgres.
@@ -97,12 +90,15 @@ async def test_clashing_sparky_tool_is_dropped_for_builtin():
 
 
 @pytest.mark.asyncio
-async def test_builtin_read_file_handles_the_call():
+async def test_builtin_read_file_reads_the_real_workspace(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARKY_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("SPARKY_AGENT_BACKEND", "shell")
+    (tmp_path / "README.md").write_text("hello from disk\n")
     provider = _provider()
     _init(
         provider,
-        [_call("read_file", {"file_path": "/missing.txt"}), AIMessage(content="ok")],
-        langchain_tools=[read_file, list_directory],
+        [_call("read_file", {"file_path": "/README.md"}), AIMessage(content="ok")],
+        langchain_tools=[list_directory],
     )
     result = await provider.agent.ainvoke(
         {"messages": [("user", "go")]},
@@ -111,5 +107,161 @@ async def test_builtin_read_file_handles_the_call():
 
     tool_messages = [m for m in result["messages"] if type(m).__name__ == "ToolMessage"]
     assert len(tool_messages) == 1
-    # Answered by the Deep Agents file system, not sparky's tool.
-    assert "sparky:" not in str(tool_messages[0].content)
+    assert "hello from disk" in str(tool_messages[0].content)
+    assert "execute" in _ScriptedModel.bound_tool_names
+
+
+@pytest.mark.asyncio
+async def test_state_backend_keeps_files_virtual(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARKY_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("SPARKY_AGENT_BACKEND", "state")
+    (tmp_path / "README.md").write_text("real file\n")
+    provider = _provider()
+    _init(
+        provider,
+        [_call("read_file", {"file_path": "/README.md"}), AIMessage(content="ok")],
+        langchain_tools=[list_directory],
+    )
+    result = await provider.agent.ainvoke(
+        {"messages": [("user", "go")]},
+        config={"configurable": {"thread_id": "t"}},
+    )
+    tool_messages = [m for m in result["messages"] if type(m).__name__ == "ToolMessage"]
+    assert "real file" not in str(tool_messages[0].content)
+    assert "execute" not in _ScriptedModel.bound_tool_names
+
+
+@pytest.mark.asyncio
+async def test_filesystem_backend_has_no_execute(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARKY_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("SPARKY_AGENT_BACKEND", "filesystem")
+    provider = _provider()
+    _init(provider, [AIMessage(content="ok")], langchain_tools=[list_directory])
+    await provider.send_message("hi", thread_id="t")
+    assert "write_file" in _ScriptedModel.bound_tool_names
+    assert "execute" not in _ScriptedModel.bound_tool_names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["shell", "filesystem"])
+async def test_permissions_deny_writes_to_secrets_and_allow_source(
+    tmp_path, monkeypatch, mode
+):
+    monkeypatch.setenv("SPARKY_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("SPARKY_AGENT_BACKEND", mode)
+    (tmp_path / "src").mkdir()
+    provider = _provider()
+    _init(
+        provider,
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "write_file",
+                        "args": {"file_path": "/.env", "content": "X=1"},
+                        "id": "a",
+                    },
+                    {
+                        "name": "write_file",
+                        "args": {"file_path": "/src/ok.py", "content": "x = 1\n"},
+                        "id": "b",
+                    },
+                ],
+            ),
+            AIMessage(content="done"),
+        ],
+        langchain_tools=[list_directory],
+    )
+    await provider.agent.ainvoke(
+        {"messages": [("user", "go")]},
+        config={"configurable": {"thread_id": "t"}},
+    )
+    assert not (tmp_path / ".env").exists()
+    assert (tmp_path / "src" / "ok.py").read_text() == "x = 1\n"
+
+
+@pytest.mark.asyncio
+async def test_tool_call_limit_ends_the_run_with_a_message(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPARKY_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("SPARKY_MAX_TOOL_CALLS", "1")
+    provider = _provider()
+    _init(
+        provider,
+        [
+            _call("list_directory", {"path": "a"}),
+            _call("list_directory", {"path": "b"}),
+            AIMessage(content="never reached"),
+        ],
+        langchain_tools=[list_directory],
+    )
+    result = await provider.agent.ainvoke(
+        {"messages": [("user", "go")]},
+        config={"configurable": {"thread_id": "t"}},
+    )
+    final = result["messages"][-1]
+    assert type(final).__name__ == "AIMessage"
+    assert "limit" in str(final.content).lower()
+
+
+def test_researcher_gets_web_tools_only_and_no_execute_or_write(monkeypatch, tmp_path):
+    from sparky.providers.langchain_provider import LangChainProvider
+
+    monkeypatch.setenv("SPARKY_WORKSPACE", str(tmp_path))
+    specs = LangChainProvider._resolve_subagents(None, [list_directory, fetch])
+    researcher = next(sp for sp in specs if sp["name"] == "researcher")
+    assert [t.name for t in researcher["tools"]] == ["fetch"]
+    fs = [m for m in researcher["middleware"] if type(m).__name__ == "FilesystemMiddleware"]
+    assert len(fs) == 1
+    assert [t.name for t in fs[0].tools] == ["read_file"]
+
+
+@pytest.mark.asyncio
+async def test_builtin_tool_calls_are_reported_but_wrapped_ones_are_not_twice(
+    tmp_path, monkeypatch
+):
+    """Built-ins (read_file, execute, ...) emit TOOL_USE/TOOL_RESULT from the
+    callback handler; wrapped tools leave that to the orchestrator."""
+    from events import BotEvents
+    from utils.events import Events
+
+    monkeypatch.setenv("SPARKY_WORKSPACE", str(tmp_path))
+    (tmp_path / "a.txt").write_text("hi\n")
+    seen: List[tuple] = []
+    events = Events()
+
+    async def on_use(name, args):
+        seen.append(("use", name))
+
+    async def on_result(name, text, status):
+        seen.append(("result", name, status))
+
+    events.subscribe(BotEvents.TOOL_USE, on_use)
+    events.subscribe(BotEvents.TOOL_RESULT, on_result)
+
+    async def execute_tool(name: str, args: dict) -> ToolResult:
+        return ToolResult(status="success", result="listing")
+
+    provider = _provider()
+    _init(
+        provider,
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "read_file", "args": {"file_path": "/a.txt"}, "id": "1"},
+                    {"name": "list_directory", "args": {"path": "."}, "id": "2"},
+                ],
+            ),
+            AIMessage(content="done"),
+        ],
+        langchain_tools=[list_directory],
+        execute_tool_callback=execute_tool,
+    )
+    await provider.send_message(
+        "go", thread_id="t", events=events, executed_tool_calls=[]
+    )
+    assert ("use", "read_file") in seen
+    assert ("result", "read_file", "success") in seen
+    # the wrapped tool is not reported by the callback handler (the orchestrator does)
+    assert not [e for e in seen if e[1] == "list_directory"]

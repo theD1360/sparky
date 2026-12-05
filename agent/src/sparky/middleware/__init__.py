@@ -10,7 +10,6 @@ Example:
         MessageContext,
         MiddlewareType,
         ResourceFetchingMiddleware,
-        SelfModificationGuard,
         ToolCallContext,
     )
     from sparky import AgentOrchestrator
@@ -23,7 +22,6 @@ Example:
     orchestrator = AgentOrchestrator(
         provider=provider,
         middlewares=[
-            SelfModificationGuard(),
             CommandPromptMiddleware(),
             ResourceFetchingMiddleware(),
         ]
@@ -48,8 +46,6 @@ from .message_middlewares import (
     ResourceFetchingMiddleware,
 )
 from .registry import MiddlewareRegistry
-from .response_middlewares import ResponseFormatterMiddleware
-from .tool_middlewares import SelfModificationGuard
 
 __all__ = [
     # Base classes and types
@@ -69,6 +65,4 @@ __all__ = [
     "CommandPromptMiddleware",
     "FileAttachmentMiddleware",
     "ResourceFetchingMiddleware",
-    "ResponseFormatterMiddleware",
-    "SelfModificationGuard",
 ]
