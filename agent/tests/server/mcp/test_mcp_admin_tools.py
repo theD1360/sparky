@@ -15,6 +15,8 @@ ADMIN_TOOLS = {
     "admin_mcp_remove", "admin_mcp_reload", "get_env", "set_env", "get_logs",
 }
 
+pytestmark = pytest.mark.usefixtures("public_dns")
+
 
 async def call(app, user_id, tool, args=None, scopes=("chats:read", "admin")):
     token = await issue_token(app, user_id, scopes)

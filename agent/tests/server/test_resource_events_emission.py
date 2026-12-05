@@ -20,6 +20,8 @@ from servers.chat.routes.user import UpdateChatModelRequest, UpdateChatNameReque
 
 BOB = MagicMock(id="bob")
 
+pytestmark = pytest.mark.usefixtures("public_dns")
+
 
 def seen(published):
     return [(e.resource, e.action, e.id, e.scope, e.user_id) for e in published]

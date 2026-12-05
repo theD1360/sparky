@@ -139,7 +139,7 @@ All routes need the Sparky web JWT (`Authorization: Bearer <jwt>`) and act on th
 | `SPARKY_PUBLIC_URL` | `http://localhost:<SERVER_EXTERNAL_PORT>` (compose) | issuer and resource base; never taken from the `Host` header; must be `https` unless localhost |
 | `SPARKY_UI_URL` | see above | where the consent page lives |
 | `SPARKY_MCP_ADMIN_TOOLS` | `false` | offer admin tools and the `admin` scope |
-| `SPARKY_MCP_ALLOW_PRIVATE_URLS` | `false` | let `add_mcp_server` / `update_mcp_server` use private, loopback or link-local addresses |
+| `SPARKY_MCP_ALLOWED_HOSTS` | empty | comma-separated `host:port` entries (port required) exempt from the non-public-address check of the outbound URL guard; link-local and cloud-metadata targets are never exempt. Replaces the retired `SPARKY_MCP_ALLOW_PRIVATE_URLS`, which is now ignored (one warning is logged) |
 | `SPARKY_MCP_RATE_PER_MIN` | `120` | tool calls per user per minute |
 | `SPARKY_MCP_SEND_RATE_PER_MIN` | `20` | `send_message` calls per user per minute (also counted in the general limit) |
 | `SPARKY_MCP_AUDIT_RETENTION_DAYS` | `90` | `mcp_audit` rows older than this are deleted (at most once an hour, on a write); `0` keeps all |
@@ -149,7 +149,7 @@ Scopes offered and admin tool registration are read at server start; restart aft
 ## Security notes
 
 * **Secrets follow the server.** Updating a personal (or admin) MCP server with a masked secret (`***abcd`) keeps the stored value only while the URL's scheme, host and port are unchanged; for another origin the call fails and the secret must be supplied in full (`normalize_remote_definition`, shared with REST).
-* **SSRF.** Over MCP, `add_mcp_server` / `update_mcp_server` accept only `http(s)` URLs whose host resolves to public addresses (loopback, private, link-local, multicast, unspecified, reserved and IPv4-mapped IPv6 are refused) unless `SPARKY_MCP_ALLOW_PRIVATE_URLS=true`. Connection errors come back as the generic `could not connect to the server`; the detail is in the server log. The name is resolved again when the server connects, so DNS rebinding is not covered. **Gap:** the REST routes (`/api/user/.../mcp`) do not apply this check.
+* **SSRF.** Every remote MCP server URL goes through one guard (`services/url_guard.py`): user REST routes, admin REST routes (url-based servers), the `add_mcp_server` / `update_mcp_server` tools (all refuse with 400 / `invalid_argument` before anything is stored), and again when toolchains are built (`create_langchain_toolchain`, user and system url servers; an unsafe entry is skipped with a warning naming the server and the rest load). See "Outbound URL guard" below. Connection errors over MCP come back as the generic `could not connect to the server`; the detail is in the server log.
 * **Chat ownership.** MCP tools need a positive owner match: a chat with no recorded owner is `not_found` over MCP (the web UI still treats such legacy chats as accessible).
 * **Audit.** `mcp_audit` stores body-like arguments (`text`, `message`, `query`, `prompt`, `description`, `content`, ...) as length only, URLs without userinfo and query string, and every header and `env` value as `[redacted]`. Rows expire after `SPARKY_MCP_AUDIT_RETENTION_DAYS`.
 * **Rate limits** per user: tool calls and `send_message` (see Configuration); the error is `rate_limited` with `retry_after` seconds.
@@ -176,3 +176,17 @@ then run `/mcp` in Claude Code and choose Authenticate. A browser opens the Spar
 * The SDK's `/revoke` form requires a `client_secret` field (send it empty for public clients).
 * The issuer in the metadata has a trailing slash (`http://host/`): the SDK normalises URLs.
 * Client secrets of confidential DCR clients are stored as registered (the SDK compares them directly); tokens and codes are hashed.
+
+## Outbound URL guard
+
+`services/url_guard.py` accepts a URL only if it is `http`/`https`, has no userinfo, and its host resolves (real resolver, off the event loop) only to globally routable addresses. Loopback, private, link-local, CGNAT, multicast, reserved and unspecified addresses are refused. IPv4 inside IPv6 (mapped, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is checked as IPv4. Shorthand IPv4 hosts (decimal, hex, octal, short forms) are refused, and unresolvable hosts fail closed.
+
+`SPARKY_MCP_ALLOWED_HOSTS=host:port,...` exempts specific local MCP servers (for example another compose service). The match is exact on host (case-insensitive) and port. 169.254.0.0/16, `fe80::/10` and metadata hostnames (`metadata.google.internal`, ...) can never be allowed. The old `SPARKY_MCP_ALLOW_PRIVATE_URLS` flag is ignored. An allowlisted compose service is only usable once the entry is in `.env` and the server and worker are restarted.
+
+Redirects: `langchain-mcp-adapters` 0.3.2 accepts `httpx_client_factory` per connection; url-based servers get a client that does not follow redirects (`no_redirect_httpx_client_factory`), so a redirect cannot carry the request or bearer token to an unchecked host.
+
+**Open gaps**
+
+* The `fetch` MCP tool (stdio, system catalog) has no egress guard. Deferred.
+* DNS rebinding: the host is resolved by the guard right before connecting and again by the HTTP client when it connects. A name that changes between the two (or between tool-loading and later tool calls on the same toolchain) is not caught; pinning the resolved address would need a custom transport and is not done.
+* Address checks cover the URL host only. The MCP server itself (or a server-sent endpoint URL in SSE mode) is trusted for what it tells the client to do next on that origin.
