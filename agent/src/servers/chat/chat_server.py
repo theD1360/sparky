@@ -109,8 +109,12 @@ class ConnectionManager:
         self.current_chat: Dict[str, str] = {}
         # user_id -> last activity timestamp
         self.last_activity: Dict[str, datetime] = {}
-        # user_id -> current websocket (if connected)
-        self.active_connections: Dict[str, WebSocket] = {}
+        # user_id -> every websocket the user currently has open (oldest first). A user
+        # can have several tabs; none of them is "the" connection.
+        self.active_connections: Dict[str, List[WebSocket]] = {}
+        # id(websocket) -> chat_id that socket currently has open (set on a successful
+        # start_chat/switch_chat, cleared on disconnect or when it switches away).
+        self.socket_chats: Dict[int, str] = {}  # keyed by id(websocket)
         # user_id -> LangChainToolchain instance (one per websocket connection)
         self.langchain_toolchains: Dict[str, LangChainToolchain] = {}
         # user_id -> background MCP discovery task
@@ -176,33 +180,27 @@ class ConnectionManager:
 
         # Define progress callback to send updates to client
         async def progress_callback(server_name: str, status: str, message: str):
-            """Send tool loading progress to WebSocket client."""
-            # Drop updates if this socket is gone / replaced.
-            if self.active_connections.get(user_id) is not websocket:
+            """Send tool loading progress to the user's open sockets.
+
+            Tool discovery is per user (one shared toolchain), not per chat or tab, so the
+            update goes to every socket the user still has open.
+            """
+            if not self.active_connections.get(user_id):
                 return
-            try:
-                await websocket.send_text(
-                    WSMessage(
-                        type=MessageType.tool_loading_progress,
-                        data=ToolLoadingProgressPayload(
-                            tool_name=server_name,
-                            status=status,
-                            message=message,
-                        ),
-                    ).to_text()
-                )
-                # Small delay for visual feedback
-                if status == "loading":
-                    await asyncio.sleep(0.05)
-            except Exception as e:
-                # Closed sockets are expected when discovery outlives the connection.
-                err = str(e).lower()
-                if "close" in err or "disconnect" in err or not err.strip():
-                    logger.debug(
-                        f"[{user_id}] Skipping progress update (socket closed): {e}"
-                    )
-                else:
-                    logger.error(f"[{user_id}] Error sending progress update: {e}")
+            await self.send_to_user(
+                user_id,
+                WSMessage(
+                    type=MessageType.tool_loading_progress,
+                    data=ToolLoadingProgressPayload(
+                        tool_name=server_name,
+                        status=status,
+                        message=message,
+                    ),
+                ).to_text(),
+            )
+            # Small delay for visual feedback
+            if status == "loading":
+                await asyncio.sleep(0.05)
 
         try:
             # Create new LangChainToolchain for this websocket connection
@@ -428,8 +426,13 @@ class ConnectionManager:
         user_id: str,
         chat_id: str,
         chat_name: Optional[str] = None,
+        must_exist: bool = False,
     ) -> AgentOrchestrator:
-        """Create/retrieve bot; caller must hold `_chat_init_lock` for this chat."""
+        """Create/retrieve bot; caller must hold `_chat_init_lock` for this chat.
+
+        With ``must_exist`` a chat that is not in the database (e.g. deleted) is refused
+        with ``PermissionError`` instead of being created.
+        """
         # Check if bot already exists for this chat
         if user_id in self.bot_sessions and chat_id in self.bot_sessions[user_id]:
             bot = self.bot_sessions[user_id][chat_id]
@@ -464,14 +467,19 @@ class ConnectionManager:
         db_manager = get_database_manager(db_url=db_url)
         await db_manager.connect()
         repository = KnowledgeRepository(db_manager)
+        if must_exist and not await repository.get_chat(chat_id):
+            raise PermissionError(f"chat {chat_id} does not exist")
         self.repositories.setdefault(user_id, {})[chat_id] = repository
 
         # Create bot with user-specific callbacks
         logger.info(f"[{user_id}:{chat_id}] Creating bot instance with callbacks")
 
+        async def send_to_chat(text: str) -> None:
+            # Only the sockets that have this chat open; never raises.
+            await self.send_to_chat(user_id, chat_id, text)
+
         async def send_tool_use_notification(tool_name, tool_args):
-            ws = self.active_connections.get(user_id)
-            if ws:
+            if self.sockets_for_chat(user_id, chat_id):
                 try:
                     # Ensure args are JSON-serializable (best effort)
                     def _to_plain(x):
@@ -507,7 +515,7 @@ class ConnectionManager:
                         user_id=user_id,
                         chat_id=chat_id,
                     )
-                    await ws.send_text(msg.to_text())
+                    await send_to_chat(msg.to_text())
                 except Exception:
                     # Fallback to a simple status message if anything goes wrong
                     fallback = WSMessage(
@@ -516,11 +524,10 @@ class ConnectionManager:
                         user_id=user_id,
                         chat_id=chat_id,
                     )
-                    await ws.send_text(fallback.to_text())
+                    await send_to_chat(fallback.to_text())
 
         async def send_tool_result_notification(tool_name, result_text, status=None):
-            ws = self.active_connections.get(user_id)
-            if ws:
+            if self.sockets_for_chat(user_id, chat_id):
                 try:
                     # Ensure result is a string
                     if not isinstance(result_text, str):
@@ -560,7 +567,7 @@ class ConnectionManager:
                         user_id=user_id,
                         chat_id=chat_id,
                     )
-                    await ws.send_text(msg.to_text())
+                    await send_to_chat(msg.to_text())
                 except Exception:
                     # Fallback to status message
                     fallback = WSMessage(
@@ -569,11 +576,10 @@ class ConnectionManager:
                         user_id=user_id,
                         chat_id=chat_id,
                     )
-                    await ws.send_text(fallback.to_text())
+                    await send_to_chat(fallback.to_text())
 
         async def send_thought_notification(thought_text):
-            ws = self.active_connections.get(user_id)
-            if ws:
+            if self.sockets_for_chat(user_id, chat_id):
                 try:
                     # Ensure thought is a string
                     if not isinstance(thought_text, str):
@@ -585,7 +591,7 @@ class ConnectionManager:
                         user_id=user_id,
                         chat_id=chat_id,
                     )
-                    await ws.send_text(msg.to_text())
+                    await send_to_chat(msg.to_text())
                 except Exception:
                     # Fallback to status message
                     fallback = WSMessage(
@@ -594,11 +600,10 @@ class ConnectionManager:
                         user_id=user_id,
                         chat_id=chat_id,
                     )
-                    await ws.send_text(fallback.to_text())
+                    await send_to_chat(fallback.to_text())
 
         async def send_token_usage_notification(usage_dict):
-            ws = self.active_connections.get(user_id)
-            if ws:
+            if self.sockets_for_chat(user_id, chat_id):
                 try:
                     # Validate and extract token counts from the usage dict
                     input_tokens = usage_dict.get("input_tokens", 0)
@@ -620,13 +625,12 @@ class ConnectionManager:
                         user_id=user_id,
                         chat_id=chat_id,
                     )
-                    await ws.send_text(msg.to_text())
+                    await send_to_chat(msg.to_text())
                 except Exception as e:
                     logger.warning(f"Failed to send token usage: {e}")
 
         async def send_token_estimate_notification(estimated_tokens, source):
-            ws = self.active_connections.get(user_id)
-            if ws:
+            if self.sockets_for_chat(user_id, chat_id):
                 try:
                     from models import TokenEstimatePayload
 
@@ -640,7 +644,7 @@ class ConnectionManager:
                         user_id=user_id,
                         chat_id=chat_id,
                     )
-                    await ws.send_text(msg.to_text())
+                    await send_to_chat(msg.to_text())
                 except Exception as e:
                     logger.warning(f"Failed to send token estimate: {e}")
 
@@ -774,7 +778,9 @@ class ConnectionManager:
 
                 # Create new bot for this chat (already holding the lock)
                 logger.info(f"[{user_id}:{chat_id}] Creating new bot for chat")
-                return await self._create_bot_for_chat_unlocked(user_id, chat_id)
+                return await self._create_bot_for_chat_unlocked(
+                    user_id, chat_id, must_exist=True
+                )
             except BaseException:
                 if self.current_chat.get(user_id) == chat_id:
                     if had_previous:
@@ -784,53 +790,145 @@ class ConnectionManager:
                 raise
 
     def connect(self, user_id: str, websocket: WebSocket):
-        """Register active websocket connection for a user.
+        """Register a websocket for a user (a user may have several at once).
 
         Args:
             user_id: User identifier
             websocket: WebSocket connection
         """
-        self.active_connections[user_id] = websocket
+        sockets = self.active_connections.setdefault(user_id, [])
+        if websocket not in sockets:
+            sockets.append(websocket)
         self.last_activity[user_id] = datetime.utcnow()
-        logger.info(f"[{user_id}] WebSocket connected")
+        logger.info(f"[{user_id}] WebSocket connected ({len(sockets)} open)")
 
-    def disconnect(self, user_id: str):
-        """Remove websocket connection but keep bot instances.
+    def disconnect(self, user_id: str, websocket: WebSocket) -> bool:
+        """Unregister one websocket, leaving the user's other sockets and all bots alone.
 
-        Args:
-            user_id: User identifier
+        Idempotent. Returns True when that was the user's last socket.
         """
         # Do not cancel MCP discovery on disconnect — stdio cold-start is expensive and
         # reconnects should reuse an in-flight or completed load. Only drop the socket.
-        if user_id in self.active_connections:
-            del self.active_connections[user_id]
+        self.socket_chats.pop(id(websocket), None)
+        sockets = self.active_connections.get(user_id)
+        if sockets is not None and websocket in sockets:
+            sockets.remove(websocket)
             self.last_activity[user_id] = datetime.utcnow()
-            if user_id in self.langchain_toolchains:
+            if not sockets:
+                del self.active_connections[user_id]
+                if user_id in self.langchain_toolchains:
+                    logger.info(
+                        f"[{user_id}] Last WebSocket disconnected "
+                        "(toolchain preserved for reconnect)"
+                    )
                 logger.info(
-                    f"[{user_id}] WebSocket disconnected (toolchain preserved for reconnect)"
+                    f"[{user_id}] Last WebSocket disconnected (bot instances preserved)"
                 )
-            logger.info(f"[{user_id}] WebSocket disconnected (bot instances preserved)")
+                return True
+            logger.info(
+                f"[{user_id}] WebSocket disconnected ({len(sockets)} still open)"
+            )
+            return False
+        return not self.active_connections.get(user_id)
+
+    def is_connected(self, user_id: str) -> bool:
+        """True while the user has at least one open socket."""
+        return bool(self.active_connections.get(user_id))
+
+    def bind_chat(
+        self, user_id: str, websocket: WebSocket, chat_id: Optional[str]
+    ) -> None:
+        """Record which chat ``websocket`` has open (None clears it).
+
+        Ignored for sockets that are not registered (already gone).
+        """
+        if websocket not in self.active_connections.get(user_id, ()):
+            return
+        if chat_id is None:
+            self.socket_chats.pop(id(websocket), None)
+        else:
+            self.socket_chats[id(websocket)] = chat_id
+
+    def sockets_for_chat(self, user_id: str, chat_id: Optional[str]) -> List[WebSocket]:
+        """Sockets of ``user_id`` whose open chat is ``chat_id``."""
+        if not chat_id:
+            return []
+        return [
+            ws
+            for ws in self.active_connections.get(user_id, ())
+            if self.socket_chats.get(id(ws)) == chat_id
+        ]
+
+    async def _send_or_drop(self, user_id: str, websocket: WebSocket, text: str) -> bool:
+        """Send to one socket; a failure unregisters that socket and never raises."""
+        try:
+            await websocket.send_text(text)
+            return True
+        except Exception as exc:
+            logger.debug(f"[{user_id}] Dropping socket after failed send: {exc}")
+            self.disconnect(user_id, websocket)
+            return False
+
+    async def send_to_sockets(
+        self, user_id: str, sockets: List[WebSocket], text: str
+    ) -> int:
+        """Send ``text`` to each socket; returns how many received it. Never raises."""
+        delivered = 0
+        for ws in list(sockets):
+            if await self._send_or_drop(user_id, ws, text):
+                delivered += 1
+        return delivered
+
+    async def send_to_chat(self, user_id: str, chat_id: Optional[str], text: str) -> int:
+        """Send a chat-scoped frame to every socket that has ``chat_id`` open."""
+        return await self.send_to_sockets(
+            user_id, self.sockets_for_chat(user_id, chat_id), text
+        )
+
+    async def send_to_user(self, user_id: str, text: str) -> int:
+        """Send a user-scoped frame to all of the user's open sockets."""
+        return await self.send_to_sockets(
+            user_id, list(self.active_connections.get(user_id, ())), text
+        )
 
     def get_active_connection_by_user(
-        self, user_id: str
+        self, user_id: str, chat_id: Optional[str] = None
     ) -> Optional[Tuple[WebSocket, Optional[str]]]:
-        """Get active WebSocket connection for a user.
+        """Get a WebSocket for a user (legacy helper; prefer ``sockets_for_chat``).
 
         Args:
             user_id: User identifier to lookup
+            chat_id: When given, prefer a socket that has this chat open
 
         Returns:
-            Tuple of (websocket, current_chat_id) if user has active connection, None otherwise
+            Tuple of (websocket, that socket's open chat id), or None if the user has no
+            connection. Without a matching chat the most recent socket is returned.
         """
-        if user_id in self.active_connections:
-            websocket = self.active_connections[user_id]
-            current_chat_id = self.current_chat.get(user_id)
-            logger.debug(
-                f"Found active connection for user {user_id}, chat={current_chat_id}"
-            )
-            return websocket, current_chat_id
-        logger.debug(f"No active connection found for user {user_id}")
-        return None
+        sockets = self.active_connections.get(user_id)
+        if not sockets:
+            logger.debug(f"No active connection found for user {user_id}")
+            return None
+        matching = self.sockets_for_chat(user_id, chat_id)
+        websocket = matching[-1] if matching else sockets[-1]
+        return websocket, self.socket_chats.get(id(websocket))
+
+    async def evict_chat(self, user_id: str, chat_id: str) -> None:
+        """Forget a deleted chat: drop and close its bot and every per-chat binding."""
+        bot = (self.bot_sessions.get(user_id) or {}).pop(chat_id, None)
+        (self.repositories.get(user_id) or {}).pop(chat_id, None)
+        self._chat_init_locks.pop((user_id, chat_id), None)
+        if self.current_chat.get(user_id) == chat_id:
+            self.current_chat.pop(user_id, None)
+        for ws in self.sockets_for_chat(user_id, chat_id):
+            self.socket_chats.pop(id(ws), None)
+        if bot is not None:
+            try:
+                await bot.aclose()
+            except Exception:
+                logger.warning(
+                    f"[{user_id}:{chat_id}] Failed to close bot of deleted chat",
+                    exc_info=True,
+                )
 
     def cleanup_expired_sessions(self) -> List[AgentOrchestrator]:
         """Remove bot sessions that have been inactive too long.
@@ -852,7 +950,8 @@ class ConnectionManager:
             self.current_chat.pop(sid, None)
             self.tools_initialized.pop(sid, None)
             self.last_activity.pop(sid, None)
-            self.active_connections.pop(sid, None)
+            for ws in self.active_connections.pop(sid, []):
+                self.socket_chats.pop(id(ws), None)
             self.langchain_toolchains.pop(sid, None)
         return dropped_bots
 
@@ -876,6 +975,7 @@ class ConnectionManager:
             "sessions": {
                 sid: {
                     "connected": sid in self.active_connections,
+                    "connections": len(self.active_connections.get(sid, ())),
                     "last_activity": self.last_activity[sid].isoformat(),
                     "current_chat": self.current_chat.get(sid),
                     "total_chats": len(self.bot_sessions.get(sid, {})),
@@ -1441,6 +1541,37 @@ async def upload_file(
 # --- WebSocket Chat Logic ---
 
 
+def _socket_open(websocket: WebSocket) -> bool:
+    from starlette.websockets import WebSocketState
+
+    return (
+        websocket.client_state == WebSocketState.CONNECTED
+        and websocket.application_state == WebSocketState.CONNECTED
+    )
+
+
+def _reply_socket(
+    user_id: str, websocket: WebSocket, chat_id: Optional[str] = None
+) -> WebSocket:
+    """Socket a reply to a request received on ``websocket`` should be sent to.
+
+    The requester when it is still connected. A user can have several sockets at once (a second
+    tab, or a stale socket from a reload), so answering on some other socket would deliver a
+    start_chat/switch_chat reply to a page that never asked and leave the asking page waiting.
+    Only when the requester has gone (the client reconnected while the request was being
+    handled) is another socket used, and then only one that has ``chat_id`` open; otherwise the
+    requester is returned and the send fails harmlessly.
+    """
+    if _socket_open(websocket):
+        return websocket
+    manager = _connection_manager
+    if manager and chat_id:
+        on_chat = manager.sockets_for_chat(user_id, chat_id)
+        if on_chat:
+            return on_chat[-1]
+    return websocket
+
+
 @app.websocket("/ws/chat")
 async def websocket_endpoint(
     websocket: WebSocket,
@@ -1596,30 +1727,46 @@ async def websocket_endpoint(
         # Track first message per chat for auto-naming
         first_message_processed = {}  # chat_id -> bool
 
+        async def _deliver(text: str, chat_id: Optional[str]) -> None:
+            """Send a frame for ``chat_id``: to this handler's own socket while it is still
+            connected, plus any other socket that has the same chat open (a shared bot serves
+            every tab on that chat). Never raises; dead sockets are dropped."""
+            targets = [websocket] if _socket_open(websocket) else []
+            targets += [
+                ws
+                for ws in _connection_manager.sockets_for_chat(user_id, chat_id)
+                if ws not in targets
+            ]
+            await _connection_manager.send_to_sockets(user_id, targets, text)
+
         async def process_bot_message(user_message: str, file_id: Optional[str] = None):
             """Process a bot message and send the response."""
-            if not current_bot or not current_chat_id:
-                await websocket.send_text(
+            # The socket may switch chats while this turn runs; route by the chat it began in.
+            turn_bot = current_bot
+            turn_chat_id = current_chat_id
+            if not turn_bot or not turn_chat_id:
+                await _deliver(
                     WSMessage(
                         type=MessageType.error,
                         data=ErrorPayload(
                             message="No active chat. Start a chat first."
                         ),
                         user_id=user_id,
-                        chat_id=current_chat_id,
-                    ).to_text()
+                        chat_id=turn_chat_id,
+                    ).to_text(),
+                    turn_chat_id,
                 )
                 return
 
             try:
                 file_info = f" (with file: {file_id})" if file_id else ""
                 logger.info(
-                    f"[{user_id}:{current_chat_id}] Processing: {user_message[:50]}...{file_info}"
+                    f"[{user_id}:{turn_chat_id}] Processing: {user_message[:50]}...{file_info}"
                 )
 
                 # Auto-generate chat name from first message if chat hasn't been named
-                if not first_message_processed.get(current_chat_id, False):
-                    first_message_processed[current_chat_id] = True
+                if not first_message_processed.get(turn_chat_id, False):
+                    first_message_processed[turn_chat_id] = True
 
                     # Check if chat already has a custom name
                     should_generate_name = False
@@ -1632,7 +1779,7 @@ async def websocket_endpoint(
                             await db_manager.connect()
                         repository = KnowledgeRepository(db_manager)
 
-                        chat_node = await repository.get_chat(current_chat_id)
+                        chat_node = await repository.get_chat(turn_chat_id)
                         if chat_node:
                             # Check if chat has a name
                             current_name = (
@@ -1649,18 +1796,18 @@ async def websocket_endpoint(
                             ):
                                 should_generate_name = True
                                 logger.info(
-                                    f"[{user_id}:{current_chat_id}] Chat has no custom name, will auto-generate"
+                                    f"[{user_id}:{turn_chat_id}] Chat has no custom name, will auto-generate"
                                 )
                             else:
                                 logger.info(
-                                    f"[{user_id}:{current_chat_id}] Chat already has name '{current_name}', skipping auto-generation"
+                                    f"[{user_id}:{turn_chat_id}] Chat already has name '{current_name}', skipping auto-generation"
                                 )
                         else:
                             # Chat doesn't exist yet, will be created with auto-name
                             should_generate_name = True
                     except Exception as e:
                         logger.warning(
-                            f"[{user_id}:{current_chat_id}] Error checking existing chat name: {e}"
+                            f"[{user_id}:{turn_chat_id}] Error checking existing chat name: {e}"
                         )
                         # Default to generating name on error
                         should_generate_name = True
@@ -1677,10 +1824,10 @@ Message: {user_message[:200]}
 Respond with ONLY the title, no quotes or extra text. Keep it under 50 characters."""
 
                             logger.info(
-                                f"[{user_id}:{current_chat_id}] Requesting LLM chat name summary..."
+                                f"[{user_id}:{turn_chat_id}] Requesting LLM chat name summary..."
                             )
                             summary_response = (
-                                await current_bot.provider.generate_content(
+                                await turn_bot.provider.generate_content(
                                     summarization_prompt
                                 )
                             )
@@ -1688,12 +1835,12 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                                 :50
                             ]  # Limit to 50 chars
                             logger.info(
-                                f"[{user_id}:{current_chat_id}] LLM-generated chat name: '{auto_name}'"
+                                f"[{user_id}:{turn_chat_id}] LLM-generated chat name: '{auto_name}'"
                             )
                         except Exception as e:
                             # Fallback to first 50 chars if LLM fails
                             logger.warning(
-                                f"[{user_id}:{current_chat_id}] LLM summarization failed: {e}, using fallback"
+                                f"[{user_id}:{turn_chat_id}] LLM summarization failed: {e}, using fallback"
                             )
                             auto_name = user_message[:50].strip()
                             if len(user_message) > 50:
@@ -1711,27 +1858,27 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                                 repository = KnowledgeRepository(db_manager)
 
                                 # Check if chat exists first
-                                chat_node = await repository.get_chat(current_chat_id)
+                                chat_node = await repository.get_chat(turn_chat_id)
                                 if chat_node:
                                     await repository.update_chat_name(
-                                        current_chat_id, auto_name
+                                        turn_chat_id, auto_name
                                     )
                                     logger.info(
-                                        f"[{user_id}:{current_chat_id}] Updated chat name to: '{auto_name}'"
+                                        f"[{user_id}:{turn_chat_id}] Updated chat name to: '{auto_name}'"
                                     )
                                 else:
                                     logger.warning(
-                                        f"[{user_id}:{current_chat_id}] Chat not found, skipping auto-name"
+                                        f"[{user_id}:{turn_chat_id}] Chat not found, skipping auto-name"
                                     )
                             except Exception as e:
                                 logger.warning(
-                                    f"[{user_id}:{current_chat_id}] Failed to update chat name: {e}"
+                                    f"[{user_id}:{turn_chat_id}] Failed to update chat name: {e}"
                                 )
 
-                response = await current_bot.send_message(user_message, file_id=file_id)
+                response = await turn_bot.send_message(user_message, file_id=file_id)
                 if not (response or "").strip():
                     logger.warning(
-                        f"[{user_id}:{current_chat_id}] Model returned empty text; "
+                        f"[{user_id}:{turn_chat_id}] Model returned empty text; "
                         "sending fallback notice to client"
                     )
                     response = (
@@ -1740,37 +1887,32 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         "or ask for a specific tool category."
                     )
                 logger.info(
-                    f"[{user_id}:{current_chat_id}] Sending response: {response[:50]}..."
+                    f"[{user_id}:{turn_chat_id}] Sending response: {response[:50]}..."
                 )
-                # Prefer the currently-active socket — processing can outlive a reconnect.
-                active = (
-                    _connection_manager.active_connections.get(user_id)
-                    if _connection_manager
-                    else None
-                )
-                send_ws = active or websocket
-                await send_ws.send_text(
+                await _deliver(
                     WSMessage(
                         type=MessageType.message,
                         data=ChatMessagePayload(text=response),
                         user_id=user_id,
-                        chat_id=current_chat_id,
-                    ).to_text()
+                        chat_id=turn_chat_id,
+                    ).to_text(),
+                    turn_chat_id,
                 )
             except Exception as e:
                 error_msg = str(e)
                 logger.error(
-                    f"[{user_id}:{current_chat_id}] Error processing message: {e}"
+                    f"[{user_id}:{turn_chat_id}] Error processing message: {e}"
                 )
-                await websocket.send_text(
+                await _deliver(
                     WSMessage(
                         type=MessageType.error,
                         data=ErrorPayload(
                             message=f"Error processing message: {error_msg}"
                         ),
                         user_id=user_id,
-                        chat_id=current_chat_id,
-                    ).to_text()
+                        chat_id=turn_chat_id,
+                    ).to_text(),
+                    turn_chat_id,
                 )
 
         # Main message loop
@@ -1804,6 +1946,7 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         chat_name=payload.chat_name,
                     )
                     current_chat_id = payload.chat_id
+                    _connection_manager.bind_chat(user_id, websocket, current_chat_id)
                     model_name = getattr(
                         getattr(current_bot, "provider", None), "config", None
                     )
@@ -1811,9 +1954,8 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         getattr(model_name, "model_name", None) if model_name else None
                     )
 
-                    # Prefer the currently-active socket — start_chat can outlive a reconnect.
-                    active = _connection_manager.active_connections.get(user_id)
-                    send_ws = active or websocket
+                    # Reply on the socket that asked; only if it is gone, use the active one.
+                    send_ws = _reply_socket(user_id, websocket, payload.chat_id)
                     try:
                         await send_ws.send_text(
                             WSMessage(
@@ -1840,8 +1982,7 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         if isinstance(e, PermissionError)
                         else f"Error starting chat: {e}"
                     )
-                    active = _connection_manager.active_connections.get(user_id)
-                    send_ws = active or websocket
+                    send_ws = _reply_socket(user_id, websocket, payload.chat_id)
                     try:
                         await send_ws.send_text(
                             WSMessage(
@@ -1869,6 +2010,7 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         chat_id=payload.chat_id,
                     )
                     current_chat_id = payload.chat_id
+                    _connection_manager.bind_chat(user_id, websocket, current_chat_id)
                     model_name = getattr(
                         getattr(current_bot, "provider", None), "config", None
                     )
@@ -1876,8 +2018,7 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         getattr(model_name, "model_name", None) if model_name else None
                     )
 
-                    active = _connection_manager.active_connections.get(user_id)
-                    send_ws = active or websocket
+                    send_ws = _reply_socket(user_id, websocket, payload.chat_id)
                     try:
                         await send_ws.send_text(
                             WSMessage(
@@ -1904,8 +2045,7 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
                         if isinstance(e, PermissionError)
                         else f"Error switching chat: {e}"
                     )
-                    active = _connection_manager.active_connections.get(user_id)
-                    send_ws = active or websocket
+                    send_ws = _reply_socket(user_id, websocket, payload.chat_id)
                     try:
                         await send_ws.send_text(
                             WSMessage(
@@ -1967,7 +2107,7 @@ Respond with ONLY the title, no quotes or extra text. Keep it under 50 character
 
         # Disconnect but preserve bot instances for reconnection
         if user_id and _connection_manager:
-            _connection_manager.disconnect(user_id)
+            _connection_manager.disconnect(user_id, websocket)
         logger.info(f"[{user_id}] Connection closed (bot instances preserved).")
 
 

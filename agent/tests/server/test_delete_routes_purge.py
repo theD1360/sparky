@@ -24,7 +24,7 @@ def _patch_chat_delete(result):
 
 
 async def test_delete_chat_purges_after_success():
-    p1, p2 = _patch_chat_delete(True)
+    p1, p2 = _patch_chat_delete([])
     with (
         p1,
         p2,
@@ -38,7 +38,7 @@ async def test_delete_chat_purges_after_success():
 
 
 async def test_delete_chat_purge_failure_does_not_change_response():
-    p1, p2 = _patch_chat_delete(True)
+    p1, p2 = _patch_chat_delete([])
     with (
         p1,
         p2,
@@ -52,7 +52,7 @@ async def test_delete_chat_purge_failure_does_not_change_response():
 
 
 async def test_delete_chat_not_found_does_not_purge():
-    p1, p2 = _patch_chat_delete(False)
+    p1, p2 = _patch_chat_delete(None)
     with (
         p1,
         p2,

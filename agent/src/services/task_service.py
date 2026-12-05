@@ -172,7 +172,7 @@ class TaskService:
         Returns:
             Dictionary with task counts by status
         """
-        return self.task_queue.get_task_stats()
+        return await self.task_queue.get_task_stats()
 
     # ===========================
     # Scheduled Task Management
