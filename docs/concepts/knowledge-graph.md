@@ -4,7 +4,7 @@ This page is the reference for what Sparky's knowledge graph contains: the three
 
 For how a conversation becomes graph content see [How Sparky remembers](memory.md).
 
-The graph lives in the tables `kg_nodes` and `kg_edges`. The agent cannot write to the shared graph directly. Its contents are compiled in the background from past conversations and research. Items of type `proposal` are generated hypotheses, not verified facts. The in-process tools `remember` and `forget_memory` only touch the caller's own persona and private notes and, with `about="self"`, the self-model described below.
+The graph lives in the tables `kg_nodes` and `kg_edges`. The agent cannot write to the shared graph directly. Its contents are compiled in the background from past conversations and research. Items of type `proposal` are generated hypotheses, not verified facts. The in-process tools `remember`, `note_finding` and `forget_memory` only touch the caller's own persona, private notes and findings and, with `about="self"`, the self-model described below.
 
 !!! note "Terms"
     In the web UI the namespaces are labelled **Knowledge** (`domain`), **About you** (`persona`) and **About Sparky** (`self`). See the [glossary](../glossary.md).
@@ -32,6 +32,7 @@ extractor output. The `self` namespace has no relations.
 | `domain` | `fact` | yes | yes | - | a specific verifiable claim |
 | `domain` | `proposal` | no | no | - | a generated hypothesis bridging two concepts (gap discovery only) |
 | `domain` | `entity` | no | no | - | a person, project, organisation, product, system, place or file the notes are about (written by the compiler; private to one user unless it comes from cited knowledge) |
+| `domain` | `finding` | no | no | - | a diagnosis or root cause the agent established with tools, kept privately for one user and unverified (written by note_finding only; never merged, never shown in the per-turn context) |
 | `persona` | `preference` | yes | yes | `PREFERS` | something the user prefers |
 | `persona` | `trait` | yes | yes | `HAS_TRAIT` | a stable characteristic of the user |
 | `persona` | `goal` | yes | yes | `WORKS_ON` | something the user is working towards |
@@ -449,15 +450,25 @@ Every graph mutation emits a content-free `knowledge` resource event after commi
 [WebSocket protocol](../reference/websocket.md#resource-events)), at most one per compile, from the worker through Redis to the
 server's WebSockets; the open Brain page refetches and merges the result in place.
 
+## Findings: notes from tools
+
+`remember` keeps only what the user said, and notes learned from conversations drop text that came from tools. Both are defences against prompt injection and do not change. A diagnosis the agent established by reading files or running commands would otherwise be lost between chats, so `note_finding(title, finding, evidence)` is a separate, fenced path for exactly that.
+
+* **Where.** A `kg_nodes` row in the `domain` namespace, node type `finding`, private (`user_id` set), with `provenance = {origin: "tool_finding", chat_id, evidence, unverified: true}`. It is embedded like other notes. A finding similar to one the user already has (cosine above 0.88, findings only) replaces that one instead of adding a second. Findings never merge with any other node type, and the duplicate cleanup, claim merge and entity backfill do not read them.
+* **Limits.** Finding at most 600 characters, title 120, evidence 300; longer text is refused, not cut. At most `SPARKY_FINDINGS_MAX` findings per user (default 200); when full, new ones are refused with a message and nothing is deleted automatically. The text must pass the same instruction-injection screen as private notes. Refused while learning is switched off for the chat.
+* **Who.** Only the main agent in a live, attended chat. The tool is not registered in unattended or scheduled runs or for sub-agents, and it refuses in MCP-sourced chats.
+* **Where it shows.** Never in the per-turn context block and never promoted to shared knowledge or the persona. Only `search_knowledge` (own section, "Earlier findings (from tools, unverified)") and `get_knowledge_node` return it, and the text is screened again on the way out. The agent is told to treat a finding as a lead to re-check. `forget_memory` and the Brain "Forget" button delete it. Deleting the chat (and retention) deletes the findings saved in it. A refreshed finding keeps the replaced wording once, as `provenance.previous`. The MCP memory tools (`search_memory`, `forget`) never return or delete findings, and a tool result that shows one stops that turn's text from becoming a conversation note. A chat that carried MCP content (the taint marker) cannot save findings. The Brain map shows it as the user's own node of type "Finding (unverified)".
+
 ## Tools
 
-The agent reads and edits memory through four in-process tools (`knowledge_graph/recall.py`). They are given to the main agent only, never to sub-agents.
+The agent reads and edits memory through five in-process tools (`knowledge_graph/recall.py`). They are given to the main agent only, never to sub-agents.
 
 | Tool | What it does |
 |------|--------------|
-| `search_knowledge(query, top_k=5, recent=False)` | Lists only results at or above the relevance floor and says "Nothing relevant found" when none pass. One line per note (`- [type] label: summary (strength, origin, id)`, strength strong / good / weak); a note appears once, and a known thing's notes are listed under it. Searches by meaning across the caller's own facts and preferences, summaries of past conversations (with dates), shared knowledge and the self-model. Each shared item shows label, type, summary, similarity, source URLs, whether it is a generated proposal and its neighbors with their connection strength. The caller's conversation-derived notes are listed separately under "From earlier conversations (not independently verified)". `recent=true` lists the latest conversations. |
+| `search_knowledge(query, top_k=5, recent=False)` | Lists only results at or above the relevance floor and says "Nothing relevant found" when none pass. One line per note (`- [type] label: summary (strength, origin) [id <full id>]`, strength strong / good / weak). A long summary is cut after a whole sentence or at a word, with "…", and the full id always closes the line, so it can be copied as it is; a note appears once, and a known thing's notes are listed under it. Searches by meaning across the caller's own facts and preferences, summaries of past conversations (with dates), shared knowledge and the self-model. Each shared item shows label, type, summary, similarity, source URLs, whether it is a generated proposal and its neighbors with their connection strength. The caller's conversation-derived notes are listed separately under "From earlier conversations (not independently verified)". Findings saved with `note_finding` come last, under "Earlier findings (from tools, unverified)". `recent=true` lists the latest conversations. |
 | `get_knowledge_node(node_id)` | Reads one item in full by id, with the same labels and visibility rules. |
 | `remember(fact, kind="fact", about="user", subject_name="")` | Saves a fact, preference, goal, style or trait about the user right now. Only what the user typed in their own message this turn is accepted. See [Teaching and forgetting](../user-guide/teaching-and-forgetting.md). |
-| `forget_memory(query_or_id, about="user")` | Removes the user's own saved facts and private notes, found by description or id. `about="self"` edits the self-model and is for admins only. |
+| `note_finding(title, finding, evidence)` | Keeps a root cause or diagnosis the agent established with tools, for later chats. Private, unverified, never in the per-turn context. See [Findings](#findings-notes-from-tools). Not available in unattended runs or to sub-agents. |
+| `forget_memory(query_or_id, about="user")` | Removes the user's own saved facts, private notes and findings, found by description or id. `about="self"` edits the self-model and is for admins only. |
 
 The `knowledge` MCP server (`src/tools/knowledge/server.py`, stdio) is separate. It exposes the workflow tools (`save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow`), the prompts listed in [Message middleware and slash commands](message-middleware.md#prompts-bundled-with-sparky) and the resources `knowledge://workflows`, `knowledge://workflow/{workflow_name}` and `knowledge://plans`. It does not search the graph.

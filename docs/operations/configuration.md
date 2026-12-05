@@ -114,6 +114,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_PERSONA_MIN_EVIDENCE` | `3` | Sightings an inferred persona item needs to become active. |
 | `SPARKY_PERSONA_CACHE_TTL_SECONDS` | `3600` | Lifetime of the cached persona. |
 | `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold. |
+| `SPARKY_FINDINGS_MAX` | `200` | Findings (`note_finding`) one user may hold. At the cap new ones are refused; old ones are never deleted automatically. |
 | `SPARKY_SELF_MIN_EVIDENCE` | `3` | Distinct chats a self-model item needs to become active. |
 | `SPARKY_SELF_MAX_ITEMS` | `12` | Most self-model items in each turn's context. |
 | `SPARKY_SELF_CACHE_TTL_SECONDS` | `300` | Lifetime of the cached self-model. |

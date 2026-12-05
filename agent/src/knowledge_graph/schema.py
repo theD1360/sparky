@@ -88,6 +88,11 @@ DROP_CONVERSATION_USER_CAP = "conversation_user_cap"
 # a cited source. Such a node is PRIVATE to the chat owner (``user_id`` set).
 ORIGIN_CONVERSATION = "conversation"
 CONVERSATION_NODE_TYPES = ("concept", "fact")
+# ``provenance.origin`` of a ``finding`` node: something the agent established with
+# tools (``note_finding``). Private to one user, unverified, kept apart from the
+# conversation-derived notes (it is neither merged with them nor screened as them).
+ORIGIN_TOOL_FINDING = "tool_finding"
+FINDING_NODE_TYPE = "finding"
 MAX_CONVERSATION_NODES_PER_COMPILE = 8
 # A conversation-derived note needs a verified snippet of at least this many
 # normalised characters (a 3-letter snippet such as "the" matches any text).

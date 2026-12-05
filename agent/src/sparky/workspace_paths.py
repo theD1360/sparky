@@ -30,7 +30,10 @@ from langchain_core.messages import AIMessage
 
 logger = logging.getLogger(__name__)
 
-ROOT_NOTE = "File and git tools share one root: `/` is the workspace."
+ROOT_NOTE = (
+    "File and git tools share one root: `/` is the workspace; real `/app/...` paths are "
+    "accepted and rewritten; paths outside the workspace are refused."
+)
 
 # Deep Agents file tools -> the arguments that hold a path.
 FILE_TOOL_PATH_ARGS: Dict[str, tuple] = {

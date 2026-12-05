@@ -109,6 +109,7 @@ describe('shaping', () => {
   test('typeLabel is sentence case', () => {
     expect(typeLabel('self_trait')).toBe('Self trait');
     expect(typeLabel('')).toBe('Other');
+    expect(typeLabel('finding')).toBe('Finding (unverified)');
   });
 });
 

@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from knowledge_graph import brain
 from knowledge_graph.compiler import PERSONA_CACHE_KEY_PREFIX
-from knowledge_graph.schema import is_conversation_provenance
+from knowledge_graph.schema import ORIGIN_TOOL_FINDING, is_conversation_provenance
 from knowledge_graph.self_model import SELF_CACHE_KEY
 from knowledge_graph.store import KGStore
 
@@ -114,6 +114,16 @@ async def forget_node(
         # forget_memory). Shared domain knowledge is never deletable here.
         removed = await store.delete_conversation_nodes(uid, [parsed])
         if not removed:
+            raise HTTPException(status_code=404, detail=NOT_FOUND)
+        await _persona_changed(uid)
+    elif (
+        ns == "domain"
+        and node.get("user_id") == uid
+        and node.get("node_type") == "finding"
+        and (node.get("provenance") or {}).get("origin") == ORIGIN_TOOL_FINDING
+    ):
+        # The owner forgets one of their findings (saved by note_finding).
+        if not await store.delete_findings(uid, [parsed]):
             raise HTTPException(status_code=404, detail=NOT_FOUND)
         await _persona_changed(uid)
     elif ns == "self" and admin:

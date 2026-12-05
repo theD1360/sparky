@@ -184,7 +184,7 @@ async def test_one_line_per_note_with_type_label_summary_and_strength():
     store.domain, store.episodes = [], []
     search, _ = tools(store)
     out = await search.ainvoke({"query": "x"})
-    assert "- [preference] Tabs: The user likes tabs. (strong, id p1)" in out.splitlines()
+    assert "- [preference] Tabs: The user likes tabs. (strong) [id p1]" in out.splitlines()
 
 
 async def test_floor_is_the_context_threshold_and_can_be_overridden(monkeypatch):
@@ -196,3 +196,30 @@ async def test_floor_is_the_context_threshold_and_can_be_overridden(monkeypatch)
     store.calls.clear()
     await search.ainvoke({"query": "x"})
     assert store.calls[0][-1]["min_similarity"] == 0.7
+
+
+# -- line formatting: clean cuts, the full id last --------------------------------------
+
+
+def test_clip_cuts_at_a_sentence_or_word_boundary_never_mid_word():
+    text = "First sentence is here. Second sentence goes on and on without any end in sight"
+    assert recall._clip(text, 200) == text
+    assert recall._clip(text, 40) == "First sentence is here. …"
+    cut = recall._clip("alpha beta gamma delta epsilon zeta", 22)
+    assert cut == "alpha beta gamma…" and len(cut) <= 22
+    assert recall._clip("x" * 50, 10) == "x" * 9 + "…"  # no boundary at all
+
+
+async def test_long_summary_is_cut_cleanly_and_the_full_id_stays_last_and_intact():
+    node_id = uuid.uuid4()
+    long = ("The worker restarts because the queue name changed. " * 30).strip()
+    store = FakeStore()
+    store.persona, store.episodes = [], []
+    store.domain = [{"id": node_id, "node_type": "concept", "label": "Queues", "summary": long,
+                     "similarity": 0.9, "provenance": {"source_urls": ["https://x.example"]},
+                     "neighbors": [{"relation": "RELATES_TO", "label": "HNSW"}]}]
+    search, _ = tools(store)
+    line = next(l for l in (await search.ainvoke({"query": "x"})).splitlines() if "[concept]" in l)
+    assert line.endswith(f"[id {node_id}]")
+    assert " …" in line and "changed. …" in line
+    assert "sources: https://x.example" in line and line.index("sources:") < line.index("[id ")

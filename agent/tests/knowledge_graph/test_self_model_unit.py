@@ -23,6 +23,7 @@ from knowledge_graph.recall import (
 from knowledge_graph.schema import GraphDelta, NodeCandidate
 from sparky import context_assembler as ca
 from sparky.context_assembler import ContextAssembler, runtime_lines
+from sparky.workspace_paths import ROOT_NOTE
 
 
 def node(label, node_type="lesson", summary="", snippet="quoted words", **kw):
@@ -970,7 +971,7 @@ def test_runtime_line_values_for_a_normal_turn(monkeypatch):
         "- Model serving this turn: openai:model-a",
         "- Backend mode: shell",
         "- Shell commands: each one needs the user's approval first",
-        "- File and git tools share one root: `/` is the workspace.",
+        "- " + ROOT_NOTE,
         f"- Today's date: {today}",
     ]
 
@@ -997,7 +998,7 @@ def test_runtime_line_values_for_a_scheduled_unattended_run(monkeypatch):
         "- Backend mode: filesystem",  # an unattended run never gets the shell
         "- Shell commands: not available in this backend mode",
     ]
-    assert lines[4] == "- File and git tools share one root: `/` is the workspace."
+    assert lines[4] == "- " + ROOT_NOTE
     assert lines[5].startswith("- Today's date: ")
 
 

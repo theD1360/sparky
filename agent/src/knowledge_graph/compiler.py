@@ -573,6 +573,13 @@ def _assistant_turn_is_local(messages: Sequence[Any], index: int) -> bool:
                 name = m.get("name")
             if not isinstance(name, str) or name not in CONVERSATION_SAFE_TOOLS:
                 return False
+            # Findings are tool-derived: a tool result that shows one (search,
+            # node read, forget) makes the turn's text unusable as a conversation
+            # note, or a restated finding would be laundered into one.
+            from knowledge_graph.findings import output_shows_finding
+
+            if output_shows_finding(_message_text(m)):
+                return False
         elif role == "human":
             if not _is_skipped_message(m):
                 return False
