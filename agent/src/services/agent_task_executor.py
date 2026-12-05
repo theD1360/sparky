@@ -304,7 +304,7 @@ You are running a scheduled task that the user set up earlier. Nobody is watchin
         """Run ``prompt`` as ``user_id`` in ``chat_id`` and return ``{"response", "chat_id"}``.
 
         The run is unattended: ``autonomous`` (no persona read or learned), the
-        ``backend_mode`` workspace backend (the caller passes ``filesystem``: no shell),
+        ``backend_mode`` workspace backend (``shell`` is coerced to ``filesystem``: no shell),
         a tighter model-call limit and no scheduling tools. Raises on failure; the caller
         records the outcome. The chat must already exist (``prepare_scheduled_chat``).
         """

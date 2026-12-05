@@ -32,6 +32,7 @@ from database.database import get_database_manager
 from database.repository import KnowledgeRepository
 from events.resource_events import emit_resource_event
 from models import (
+    ApprovalDecisionPayload,
     ChatMessagePayload,
     ChatReadyPayload,
     ConnectPayload,
@@ -63,7 +64,7 @@ from servers.chat.routes import (
     user_management_router,
     user_router,
 )
-from servers.chat.turns import MAX_TOOL_STEPS, TurnRunner
+from servers.chat.turns import MAX_TOOL_STEPS, ApprovalError, TurnRunner
 from sparky import AgentOrchestrator
 from sparky.constants import SPARKY_CHAT_PID_FILE
 from sparky.langchain_toolchain import LangChainToolchain
@@ -703,6 +704,8 @@ class ConnectionManager:
             ],
             langchain_toolchain=langchain_toolchain,
         )
+        # The web UI can show an approval card: a paused turn waits for the user.
+        bot.interactive_approvals = True
 
         # Subscribe to all bot events using consistent event subscription pattern
         from events import BotEvents
@@ -1043,6 +1046,16 @@ async def _periodic_cleanup():
         if _connection_manager:
             logger.debug("Running periodic session cleanup")
             await _connection_manager.acleanup_expired_sessions()
+        await _sweep_approvals()
+
+
+async def _sweep_approvals():
+    """Reject pending approvals past their expiry (they are also rejected lazily)."""
+    if _connection_manager:
+        try:
+            await _connection_manager.turn_runner.expire_overdue()
+        except Exception as exc:
+            logger.warning(f"Approval expiry sweep failed: {exc}")
 
 
 def _create_pid_file():
@@ -1938,6 +1951,9 @@ async def websocket_endpoint(
                             ).to_text()
                         )
                         logger.info(f"[{user_id}:{current_chat_id}] Chat ready")
+                        await _connection_manager.turn_runner.replay_pending(
+                            user_id, payload.chat_id, send_ws.send_text
+                        )
                     except Exception as send_exc:
                         logger.warning(
                             f"[{user_id}:{current_chat_id}] Failed to send chat_ready "
@@ -2001,6 +2017,10 @@ async def websocket_endpoint(
                             ).to_text()
                         )
                         logger.info(f"[{user_id}:{current_chat_id}] Switched to chat")
+                        # A turn waiting for approval: show the request again.
+                        await _connection_manager.turn_runner.replay_pending(
+                            user_id, payload.chat_id, send_ws.send_text
+                        )
                     except Exception as send_exc:
                         logger.warning(
                             f"[{user_id}:{current_chat_id}] Failed to send chat_ready "
@@ -2027,6 +2047,34 @@ async def websocket_endpoint(
                         logger.warning(
                             f"[{user_id}] Failed to send switch_chat error: {send_exc}"
                         )
+
+            elif ws_msg.type == MessageType.approval_decision:
+                # The user's answer to an approval request (approve/reject per action).
+                payload = ws_msg.data
+                assert isinstance(payload, ApprovalDecisionPayload)
+                decision_chat = ws_msg.chat_id or current_chat_id
+                try:
+                    if not decision_chat:
+                        raise ApprovalError("not_found", "No active chat")
+                    await _connection_manager.turn_runner.resume_turn(
+                        user_id,
+                        decision_chat,
+                        payload.run_id,
+                        payload.approval_id,
+                        [d.model_dump(exclude_none=True) for d in payload.decisions],
+                        deliver=_deliver,
+                    )
+                except ApprovalError as exc:
+                    logger.info(f"[{user_id}:{decision_chat}] Approval refused: {exc.code}")
+                    await _deliver(
+                        WSMessage(
+                            type=MessageType.error,
+                            data=ErrorPayload(message=str(exc)),
+                            user_id=user_id,
+                            chat_id=decision_chat,
+                        ).to_text(),
+                        decision_chat,
+                    )
 
             elif ws_msg.type == MessageType.message:
                 # Regular chat message

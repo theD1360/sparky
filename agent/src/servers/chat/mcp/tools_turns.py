@@ -84,12 +84,24 @@ async def _finished_payload(record: dict[str, Any]) -> dict[str, Any]:
     status = record.get("status")
     base = {"chat_id": record.get("chat_id"), "run_id": record.get("run_id")}
     if status == "done":
-        return {
+        done = {
             **base,
             "status": "done",
             "reply": record.get("reply") or "",
             "untrusted_content": True,
             "notice": UNTRUSTED_NOTICE,
+        }
+        if record.get("approvals"):
+            done["approvals"] = [
+                {k: a.get(k) for k in ("decision", "by", "reason", "command")}
+                for a in record["approvals"]
+            ]
+        return done
+    if status == "awaiting_approval":
+        return {
+            **base,
+            "status": "awaiting_approval",
+            "notice": "Waiting for the user to approve a shell command in the web UI.",
         }
     if status == "cancelled":
         raise ToolError("cancelled", "The run was cancelled", **base)
@@ -192,11 +204,21 @@ async def get_run(run_id: str, wait_seconds: int = 0) -> dict[str, Any]:
     if record.get("status") == "running" and task is not None and wait_seconds:
         await _wait(task, wait_seconds, None, record["chat_id"])
         record = await _owned_record(run_id)
+    record = await _runner_.reconcile_run(record)
     status = record.get("status")
     if status == "running" and task is None:
         # The record says running but nothing runs it: the server restarted meanwhile.
         status = "interrupted"
     out: dict[str, Any] = {"run_id": run_id, "chat_id": record.get("chat_id"), "status": status}
+    if record.get("approvals"):
+        # Shell commands the agent asked to run: this client cannot approve them (the
+        # web UI can); turns started here have them rejected automatically.
+        out["approvals"] = [
+            {k: a.get(k) for k in ("decision", "by", "reason", "command")}
+            for a in record["approvals"]
+        ]
+    if status == "awaiting_approval":
+        out["notice"] = "Waiting for the user to approve a shell command in the web UI."
     if status == "done":
         out.update(reply=record.get("reply") or "", untrusted_content=True, notice=UNTRUSTED_NOTICE)
     elif status in ("error", "interrupted"):

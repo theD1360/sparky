@@ -31,3 +31,6 @@ class MessageType(str, Enum):
     token_usage = "token_usage"
     resource_event = "resource_event"
     user_message = "user_message"
+    approval_request = "approval_request"
+    approval_decision = "approval_decision"
+    approval_resolved = "approval_resolved"

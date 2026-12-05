@@ -27,7 +27,8 @@ export function groupMessages(messages, previous = []) {
       openGroup.members.push(message);
     } else {
       closeGroup();
-      const key = `msg-${index}`;
+      const key =
+        message.role === 'approval' && message.approvalId ? `approval-${message.approvalId}` : `msg-${index}`;
       const prev = prevByKey.get(key);
       items.push(prev && prev.type === 'message' && prev.message === message ? prev : { type: 'message', key, message });
     }

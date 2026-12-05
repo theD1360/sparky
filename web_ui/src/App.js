@@ -6,6 +6,7 @@ import { Box, CircularProgress, Drawer, useMediaQuery, useTheme } from '@mui/mat
 import { alpha } from '@mui/material/styles';
 import { Composer, ChatHeader, MessageList, EmptyHeading, Suggestions } from './components/chat';
 import { buildMessagesFromHistory, userMessageFromFrame } from './components/chat/chatHistory';
+import { applyApprovalResolved, approvalEntryFromFrame, resumesTurn, upsertApproval, withPendingApprovals } from './components/chat/approval';
 import SpeechOutput from './components/chat/SpeechOutput';
 import { Sidebar, ChatActionsMenu } from './components/layout';
 import { HelpModal, UserModal, SettingsModal } from './components/modals';
@@ -587,7 +588,8 @@ function App({ onAppearanceChange }) {
         // Use startTransition to prevent blocking the UI when loading many messages
         loaded = true;
         startTransition(() => {
-          setChatMessages(buildMessagesFromHistory(data.messages));
+          // A replayed approval request may have arrived before this fetch returned: keep it.
+          setChatMessages(prev => withPendingApprovals(buildMessagesFromHistory(data.messages), prev, chatId));
           setIsLoadingChat(false); // same commit as the messages, so aria-busy covers the swap
         });
       } else {
@@ -1289,6 +1291,29 @@ function App({ onAppearanceChange }) {
           playSound('error');
           break;
         
+        case 'approval_request': {
+          // The agent paused and waits for the user (also replayed on reload / chat switch).
+          const entry = approvalEntryFromFrame(data, activeChatId);
+          if (!entry) break;
+          setIsTyping(false); // waiting for the user is not "thinking"
+          setChatMessages(prev => upsertApproval(prev, entry));
+          playSound('notification');
+          if (!document.hasFocus()) {
+            showNotification('Sparky needs your approval', {
+              body: 'Sparky wants to run a command.',
+              tag: 'sparky-approval',
+              requireInteraction: false,
+            });
+          }
+          break;
+        }
+
+        case 'approval_resolved':
+          // Decided in any tab, expired, or replaced by a new message: close the card.
+          setChatMessages(prev => applyApprovalResolved(prev, data));
+          if (resumesTurn(data.data && data.data.resolution)) setIsTyping(true); // the agent carries on
+          break;
+
         case 'token_usage':
           // Update token usage display
           setTokenUsage({
@@ -1351,6 +1376,16 @@ function App({ onAppearanceChange }) {
       setCurrentModel(chat.model);
     }
   }, [currentChatId, userChats, defaultModel]);
+
+  const handleApprovalDecision = useCallback((runId, approvalId, decisions) => {
+    const sock = socket.current;
+    if (!sock || sock.readyState !== WebSocket.OPEN) return;
+    sock.send(JSON.stringify({
+      type: 'approval_decision',
+      data: { run_id: runId, approval_id: approvalId, decisions },
+      chat_id: currentChatIdRef.current,
+    }));
+  }, []);
 
   const handleModelSelect = useCallback(async (nextModel) => {
     if (!nextModel) {
@@ -1883,7 +1918,7 @@ function App({ onAppearanceChange }) {
               <React.Fragment>
             {!isEmptyChat && (
               <Box sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                <MessageList messages={chatMessages} isTyping={isTyping} scrollRef={chatScrollRef} loading={isLoadingChat} />
+                <MessageList messages={chatMessages} isTyping={isTyping} scrollRef={chatScrollRef} loading={isLoadingChat} onApprovalDecision={handleApprovalDecision} />
                 {showLoader && (
                   <Box
                     role="status"

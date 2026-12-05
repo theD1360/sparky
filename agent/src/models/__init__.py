@@ -8,6 +8,11 @@ from models.mcp import MCPResponse, PaginationMetadata
 
 # WebSocket models
 from models.websocket import (
+    ApprovalAction,
+    ApprovalDecision,
+    ApprovalDecisionPayload,
+    ApprovalRequestPayload,
+    ApprovalResolvedPayload,
     ChatMessagePayload,
     ChatReadyPayload,
     ConnectPayload,
@@ -29,6 +34,11 @@ from models.websocket import (
 )
 
 __all__ = [
+    "ApprovalAction",
+    "ApprovalDecision",
+    "ApprovalDecisionPayload",
+    "ApprovalRequestPayload",
+    "ApprovalResolvedPayload",
     # Enums
     "MessageType",
     "ResponseStatus",

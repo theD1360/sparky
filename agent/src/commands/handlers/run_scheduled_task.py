@@ -112,11 +112,14 @@ async def shutdown_scheduled_runs(timeout: float = 10.0) -> None:
 
 def sched_backend() -> str:
     """Workspace backend of unattended runs (``SPARKY_SCHED_BACKEND``, default
-    ``filesystem``: file tools without ``execute``)."""
-    from sparky.agent_runtime import BACKEND_FILESYSTEM, BACKEND_MODES
+    ``filesystem``: file tools without ``execute``). ``shell`` is never honoured: nobody
+    can approve a command in an unattended run, so it becomes ``filesystem`` (warned)."""
+    from sparky.agent_runtime import BACKEND_FILESYSTEM, BACKEND_MODES, effective_backend_mode
 
     mode = (os.getenv("SPARKY_SCHED_BACKEND") or BACKEND_FILESYSTEM).strip().lower()
-    return mode if mode in BACKEND_MODES else BACKEND_FILESYSTEM
+    if mode not in BACKEND_MODES:
+        return BACKEND_FILESYSTEM
+    return effective_backend_mode(mode, unattended=True)
 
 
 def chat_title(name: str, run: Dict[str, Any]) -> str:

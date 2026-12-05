@@ -56,10 +56,23 @@ class FakeBot:
             await asyncio.Event().wait()
         if behavior == "fail":
             raise RuntimeError("model exploded")
+        if behavior == "pause":
+            self.pending_interrupt = {
+                "actions": [{"name": "execute", "args": {"command": "rm -rf /tmp/x"}, "description": "Run"}]
+            }
+            return ""
         if isinstance(behavior, asyncio.Event):
             await behavior.wait()
             return "released"
         return behavior.split(":", 1)[1]
+
+
+    pending_interrupt = None
+
+    async def resume_approval(self, decisions, source=None, anchor=None):
+        self.resumed = getattr(self, "resumed", []) + [decisions]
+        self.pending_interrupt = None
+        return "I could not run it"
 
 
 class World:
@@ -421,3 +434,25 @@ async def test_send_message_to_an_ownerless_chat_is_not_found(mcp_app, world, al
 
         async with db.get_session() as s:
             await s.execute(text("DELETE FROM nodes WHERE id = :i"), {"i": f"chat:{chat_id}"})
+
+
+async def test_shell_approval_is_auto_rejected_for_mcp_turns_and_get_run_shows_it(
+    mcp_app, make_chat, world, alice
+):
+    chat = await make_chat(alice, "approvals")
+    tab = world.tab(alice, chat)
+    bot = world.bot(alice, chat)
+    bot.behaviors = ["pause"]
+
+    got = await call(mcp_app, alice, "send_message", {"chat_id": chat, "text": "delete x"})
+
+    assert got["status"] == "done" and got["reply"] == "I could not run it"
+    assert bot.resumed == [
+        [{"type": "reject", "message": "No approver available: approve shell commands from the web UI"}]
+    ]
+    assert got["approvals"][0]["decision"] == "rejected"
+    assert got["approvals"][0]["command"] == "rm -rf /tmp/x"
+    assert "approval_request" not in tab.types()  # the web UI is not asked either
+    run = await call(mcp_app, alice, "get_run", {"run_id": got["run_id"]})
+    assert run["approvals"] == got["approvals"]
+    assert "approve shell commands from the web UI" in run["approvals"][0]["reason"]
