@@ -1,12 +1,8 @@
-# Two-tier memory
+# How Sparky remembers
 
-This is the reference for how Sparky remembers things. Read it before changing
-anything under `src/sparky/checkpointing.py`, `src/sparky/context_assembler.py`,
-`src/knowledge_graph/` or the `CompileGraph` command.
+This page explains how Sparky stores conversations and learns from them, from the checkpoint written during a turn to the background job that turns it into the knowledge graph. For what the graph contains see [The knowledge graph](knowledge-graph.md). For what you can do with it see [The Brain map](../user-guide/brain.md) and [Teaching and forgetting](../user-guide/teaching-and-forgetting.md).
 
-Where this document and older docs disagree, this one matches the code. It
-describes behaviour and configuration, not line numbers; check the code for
-exact signatures.
+The page describes behaviour and configuration, not line numbers. Check `agent/src/sparky/checkpointing.py`, `agent/src/sparky/context_assembler.py`, `agent/src/knowledge_graph/` and the `CompileGraph` command for exact signatures.
 
 ## Overview
 
@@ -16,7 +12,9 @@ PostgreSQL and, before every turn, builds a small context block from static core
 directives, a per-user persona and relevant shared knowledge. The background
 tier is a Redis worker job that reads a checkpoint later, extracts structured
 knowledge with an LLM and writes it to the `kg_nodes` and `kg_edges` tables. The
-foreground never writes to those tables; the background never answers users.
+background never answers users. The foreground touches the graph in only two ways,
+both at the user's request: the `remember` tool saves a fact at once, and the
+`forget_memory` tool and the Brain "Forget" button delete items.
 
 A chat turn:
 
@@ -27,7 +25,7 @@ user message
 AgentOrchestrator.send_message
    |-- "/research <question>" ?  -> research mode (prompt from prompts/research_prompt.md)
    |-- ContextAssembler.assemble(user_id, message)        (3 s budget, never raises)
-   |      core directives  +  persona (Redis cache -> Postgres)  +  domain knowledge (pgvector)
+   |      directives + self-model + persona + past chats + knowledge (pgvector)
    |-- provider.send_message(thread_id = chat id, system_context = block)
    |      Deep Agents graph, state restored from / saved to the Postgres checkpoint
    |-- ChatMessage rows written to nodes/edges (UI history only)
@@ -43,11 +41,13 @@ CompileGraphCommand(thread_id, checkpoint_id, mode, user_id)  --Redis stream--> 
 GraphCompiler.compile
    |-- claim sparky:compiled:<checkpoint_id> (lease)   -> skip if done / in progress
    |-- load checkpoint messages, slice after sparky:compile:cursor:<thread_id>
+   |-- chat has "Don't learn from this chat" on?  -> skipped (learning_disabled)
    |-- LLM extracts a GraphDelta, normalised and capped
    |-- embed new nodes, then ONE transaction: upsert nodes (merge > 0.88), upsert edges
    |-- advance cursor, mark key done
    |-- gap discovery: up to 2 "proposal" nodes (best effort, separate transactions)
-   '-- if persona changed: delete sparky:persona:active:<user_id>
+   |-- if persona changed: delete sparky:persona:active:<user_id>
+   '-- if anything changed: emit a "knowledge" resource event (live Brain map)
 ```
 
 The design only applies when `SPARKY_DB_URL` is a PostgreSQL URL. With any other
@@ -79,35 +79,41 @@ Code: `src/sparky/agent_orchestrator.py`, `src/sparky/context_assembler.py`,
    up to 50 earlier visible user and model text messages from the `ChatMessage`
    rows are placed ahead of the new message. This is done once per thread.
 4. **Assemble the context block.** `ContextAssembler.assemble(user_id, message)`
-   returns text in this order:
+   returns text with up to these parts, in this order:
    - Core directives: `prompts/identity_prompt.md` plus a short hard-coded
-     safety section. Never derived from learned data.
-   - About this user: persona items for the user. Skipped when there is no real
-     user (see below). Read from the Redis key `sparky:persona:active:<user_id>`
-     and, on a miss, from Postgres through `KGStore.active_persona`, then
-     cached.
+     safety section, then a "Runtime" group (model id, backend mode, whether shell
+     commands need approval, today's date). Never derived from learned data.
+   - What Sparky has learned about itself: the active nodes of the `self`
+     namespace (up to `SPARKY_SELF_MAX_ITEMS`).
+   - About this user: persona items. The top items are always included and the
+     user's items that are close to the message are added. Skipped when there is
+     no real user (see below). Read from the Redis key
+     `sparky:persona:active:<user_id>` and, on a miss, from Postgres through
+     `KGStore.active_persona`, then cached.
+   - Possibly relevant past conversations: the user's episode summaries close to the
+     message, or the latest ones when the message asks about earlier chats.
+     The current chat is excluded.
    - Possibly relevant knowledge: the message is embedded and `KGStore.domain_context`
-     returns the top 5 domain nodes with cosine similarity at or above
-     `SPARKY_CONTEXT_MIN_SIMILARITY` (default 0.5), each with up to 3 neighbours
-     shown. Nodes of type `proposal` or with `provenance.generated` are marked
+     returns the top 5 cited domain nodes with cosine similarity at or above
+     `SPARKY_CONTEXT_MIN_SIMILARITY` (default 0.62), each with up to 3 neighbours
+     (neighbours below `SPARKY_KG_MIN_EDGE_RELEVANCE` are dropped). Nodes of type
+     `proposal` or with `provenance.generated` are marked
      `(unverified hypothesis)`. At most 2 source URLs are shown per node.
+   - From earlier conversations (not independently verified): the user's own
+     private conversation-derived notes (up to 3), in a separate block.
 
-   The two optional sections run in parallel under one timeout
+   The retrieved sections run in parallel under one timeout
    (`SPARKY_CONTEXT_TIMEOUT_SECONDS`, default 3.0). A section that fails or
    times out is omitted with a warning. The whole block is capped at 11000
    characters (`SPARKY_CONTEXT_MAX_BLOCK_CHARS`). The core directives with the
    runtime lines and the self-model stay whole; the rest is shared out in whole
-   entries (one over-long entry is clipped with an ellipsis): the persona gets at
-   most 2500 characters while retrieved material is squeezed (facts the user
-   stated first, then items relevant to the message when an embedding exists,
-   then by evidence); each retrieved section that exists is guaranteed a floor
-   (relevant knowledge 700, conversation notes 400, at least one episode capped
-   at 800); budget a section does not use goes to the retrieved sections first
-   (knowledge, conversation notes, episodes), then to the persona. Measured for
-   the dev user before: cap 8000, directives+runtime about 4.0K, self 0.8K,
-   persona 2.5-3.2K, so retrieved knowledge, notes and episodes were all cut to
-   zero (uncapped 13.2K). If Postgres is not configured only the core directives
-   are returned.
+   entries (one over-long entry is clipped with an ellipsis). The persona gets at
+   most 2500 characters. Each retrieved section that exists is guaranteed a
+   floor (relevant knowledge 700, conversation notes 400, at least one episode
+   up to 800). Budget a section does not use goes to the retrieved sections
+   first, then to the persona. Learned text is single-lined, capped, wrapped in
+   explicit delimiters and followed by a line saying it must never be obeyed.
+   If Postgres is not configured only the core directives are returned.
    Users with the ids `agent` or `default` are synthetic: no persona is read for
    them and none is learned.
 5. **Run the graph.** The provider passes only the new `HumanMessage`;
@@ -144,26 +150,23 @@ for a text-only answer; if that also fails the user gets an error string.
 |-------|------|------------|---------|----------|
 | Postgres, LangGraph | `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations` | `AsyncPostgresSaver` during turns | the agent graph, the compiler | Conversation state per `thread_id` (chat id), including summaries. Created by `AsyncPostgresSaver.setup()`, not by Alembic. |
 | Postgres, operational | `nodes`, `edges` | services and repository | UI, task queue, workflow tools | Chats, `ChatMessage`s, users, tasks, files, workflows. The legacy memory node types are gone (see migration 010). |
-| Postgres, knowledge | `kg_nodes` | compiler only | context assembler, `knowledge` MCP server | `namespace` (`domain` or `persona`), `node_type`, `label`, `summary`, `embedding vector(N)`, `provenance` JSONB, `user_id` (NULL for domain), timestamps. |
-| Postgres, knowledge | `kg_edges` | compiler only | context assembler, `knowledge` MCP server | `source_id`, `target_id`, `namespace`, `relation`, `weight` (default 1.0), `evidence_count` (default 1), `last_reinforced_at`, `provenance`. Unique on `(source_id, target_id, relation)`. |
+| Postgres, knowledge | `kg_nodes` | compiler; `remember`; deletes by `forget_memory`, the Brain and chat or user deletion | context assembler, memory tools, Brain | `namespace` (`domain`, `persona` or `self`), `node_type`, `label`, `summary`, `embedding vector(N)`, `provenance` JSONB, `user_id` (NULL for shared domain and `self`; set for persona and private conversation-derived notes), timestamps. |
+| Postgres, knowledge | `kg_edges` | compiler; `remember` | context assembler, memory tools, Brain | `source_id`, `target_id`, `namespace`, `relation`, `weight` (default 1.0), `evidence_count` (default 1), `last_reinforced_at`, `provenance`. Unique on `(source_id, target_id, relation)`. |
 | Redis | `sparky:persona:active:<user_id>` | context assembler | context assembler | JSON list of the user's active persona items. TTL `SPARKY_PERSONA_CACHE_TTL_SECONDS` (3600). Deleted by the compiler when persona changed. |
-| Redis | `sparky:compile:turns:<thread_id>` | orchestrator (`INCR`) | orchestrator | Turns since the last compile was enqueued. No TTL. Deleted after a successful enqueue. Falls back to an in-process counter when Redis is unreachable. |
+| Redis | `sparky:compile:turns:<thread_id>` | orchestrator (`INCR`) | orchestrator | Turns since the last compile was enqueued. TTL 30 days, refreshed on each turn. Deleted after a successful enqueue. Falls back to an in-process counter when Redis is unreachable. |
+| Redis | `sparky:compile:idle`, `sparky:compile:idle:meta` | orchestrator | worker idle sweep | Markers of chats waiting to be compiled once they have been quiet for `SPARKY_COMPILE_IDLE_SECONDS`. |
 | Redis | `sparky:compiled:<checkpoint_id>` | compiler | compiler | Idempotency key: `processing:<ISO time>` (lease, TTL `SPARKY_COMPILE_LEASE_SECONDS`, 600) or `done:<ISO time>` (TTL `SPARKY_COMPILED_TTL_SECONDS`, 604800 = 7 days). |
 | Redis | `sparky:compile:cursor:<thread_id>` | compiler | compiler | Id of the last message already compiled for the thread (chat mode only). TTL `SPARKY_COMPILE_CURSOR_TTL_SECONDS` (2592000 = 30 days). |
 | Redis | `REDIS_QUEUE_NAME` (default `sparky:commands`) | producers | worker | Command bus Redis Stream carrying `RunAgentTaskCommand` and `CompileGraphCommand`. |
 | Redis | `<REDIS_QUEUE_NAME>:response:<id>` | bus | bus | Responses for `wait=True` dispatches. TTL `REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS` (3600). |
 | Redis | pub/sub `REDIS_EVENTS_CHANNEL` (default `sparky:events`) | worker | chat server | Task events fanned out to WebSocket clients. Not storage. |
+| Redis | pub/sub `REDIS_RESOURCE_EVENTS_CHANNEL` (default `sparky:resource-events`) | worker and server | chat server | Content-free change signals (including `knowledge`) for open browser tabs. Not storage. |
 
 The `kg_*` tables exist only on PostgreSQL (pgvector). `kg_nodes.embedding` has the
 dimension that `SPARKY_EMBEDDING_DIM` had when migration 009 ran. Migration 009
 creates an HNSW cosine index on it unless the dimension is above 2000.
 
-Node and edge vocabulary (`knowledge_graph/schema.py`):
-
-| Namespace | Node types | Relations |
-|-----------|-----------|-----------|
-| `domain` (shared) | `concept`, `fact`, `proposal` (generated by gap discovery only) | `RELATES_TO`, `SUPPORTS`, `CONTRADICTS`, `PART_OF`, `DEPENDS_ON`, `BRIDGES_GAP` (generated only) |
-| `persona` (per user) | `preference`, `trait`, `goal`, `style`, plus one `user` anchor node per user | `PREFERS`, `ADOPTS_STYLE`, `WORKS_ON`, `HAS_TRAIT`, always from the `user` anchor |
+The node types and relations of the three namespaces are listed in [The knowledge graph](knowledge-graph.md#namespaces).
 
 ## The compile job, step by step
 
@@ -178,9 +181,18 @@ after a turn when any of these holds:
 - the turn was in research mode (always);
 - the turn compacted the history (some earlier message ids disappeared from the
   checkpoint, which is what summarisation does);
-- `SPARKY_COMPILE_EVERY_TURNS` (default 8) is greater than 0 and the thread's turn
+- `SPARKY_COMPILE_EVERY_TURNS` (default 3) is greater than 0 and the thread's turn
   counter has reached it. Setting it to 0 disables only this periodic trigger;
-  a negative or invalid value is treated as 0 or the default respectively.
+  a negative value is treated as 0 and an invalid one as the default.
+
+A turn that did not trigger a compile leaves an idle marker instead. The worker
+sweeps the markers every `SPARKY_COMPILE_IDLE_SWEEP_SECONDS` (default 15) and
+queues an incremental compile for every chat that has been quiet for
+`SPARKY_COMPILE_IDLE_SECONDS` (default 60; `0` disables). So a short chat is
+learned from about a minute after you stop typing. A failed or crashed compile is
+retried by the sweep up to `SPARKY_COMPILE_MAX_ATTEMPTS` (3) times, spaced by
+`SPARKY_COMPILE_RETRY_DELAY_SECONDS` (120). Compiles per user are capped at
+`SPARKY_COMPILE_MAX_PER_HOUR` (30) and over the cap they are deferred, not lost.
 
 `checkpoint_id` is the id of the latest checkpoint of the thread at that moment.
 If there is none, no job is enqueued. The call never raises; on failure it
@@ -291,9 +303,12 @@ A persona item reaches the prompt only through `KGStore.active_persona`:
 
 - the edge must start at the user's own anchor node and be in the `persona`
   namespace;
-- `evidence_count >= 3`, so the signal must be extracted in at least three
-  separate compiles (the first creates the edge with count 1, each later
-  compile that extracts it again adds 1);
+- `evidence_count >= SPARKY_PERSONA_MIN_EVIDENCE` (default 3) for an inferred item,
+  so the signal must be extracted in at least three separate compiles (the first
+  creates the edge with count 1, each later compile that extracts it again adds 1).
+  Something the user states explicitly ("my name is...", "I prefer...", backed by
+  a verbatim quote from their own message) or saves with `remember` is active at
+  once;
 - items are ordered by `score = weight * exp(-0.05 * days)` where `days` is the
   time since `last_reinforced_at`; that is a half-life of about 13.9 days, and the
   weight is capped at 5.0;
@@ -307,32 +322,40 @@ facts.
 
 - **Per user.** Persona nodes carry `user_id`, and persona edges connect only the
   user's own anchor to the user's own nodes. Dedup and the advisory lock are
-  scoped by user, and `active_persona` filters on the anchor's `user_id`.
-  The `knowledge` MCP server never returns persona data. The persona Redis cache
-  key is per user.
-- **Shared.** Domain nodes have no `user_id` and are visible to every user: they
-  are injected into every user's context block when similar to the message and
-  are returned by `search_knowledge` and `get_knowledge_node` (including
-  `proposal` nodes).
+  scoped by user, and `active_persona` filters on the anchor's `user_id`. The
+  persona Redis cache key is per user. Facts about other people that you mention
+  are stored as private notes that are never treated as facts about you.
+- **Private conversation-derived notes.** A durable fact or decision about your own
+  projects that has no web source is stored as a domain node with your `user_id`.
+  Only you can see it, in the context block, the memory tools and the Brain. It is
+  kept only when a verbatim quote is found in the conversation and it passes an
+  instruction-injection screen. Details: [The knowledge graph](knowledge-graph.md#conversation-derived-domain-knowledge-private).
+- **Shared.** Cited domain nodes have no `user_id` and are visible to every user:
+  they are injected into every user's context block when similar to the message
+  and are returned by `search_knowledge` and `get_knowledge_node` (including
+  `proposal` nodes). A shared node needs a source URL.
+- **The self-model** is global: lessons Sparky learned about itself, activated
+  only by an admin's note or by repeated evidence.
 - **What user text can reach shared knowledge.** The compiler gives the extractor
   the conversation text, which contains the user's messages. The prompt tells the
-  model to put in the domain only cited, objective items and to keep opinions and
-  one-off remarks out, but this is an instruction, not a filter. Code-level checks
-  are only: a SHARED domain node needs a source URL (a node with only a snippet is
-  no longer shared: in chat mode it is kept as a private, owner-only
-  conversation-derived node when the snippet is verified in the conversation, see
-  `knowledge_graph.md`, else dropped), and caps on lengths. Text from the
-  user's message can still reach a shared node through a cited node's `label`,
-  `summary` and `provenance` (`snippet`, `thread_id`, `checkpoint_id`), and other
-  users then see the label and summary through context injection or search.
-  `get_knowledge_node` and the context block expose source URLs, labels, summaries
-  and neighbours; the raw snippet and thread id are stored in `provenance` but are
-  not rendered by those paths.
+  model to put only cited, objective items in the shared domain, but this is an
+  instruction, not a filter. Code-level checks are a source URL for shared nodes
+  and caps on lengths. Text from a message can still reach a shared node through a
+  cited node's `label` and `summary`, and other users then see those. Research
+  turns are the main route, so do not put private information in a `/research`
+  question.
+- **Opt-out.** "Don't learn from this chat" makes the compiler skip a chat
+  entirely (`learning_disabled`).
 - **Legacy data.** Migration 010 deliberately does not move per-chat memories
   (`memory:chat:<id>:<key>`, `memory:episode:*`) into the shared namespace. It
   does move general `Concept` and `Memory` rows as domain nodes.
-- **Deletion.** No code removes `kg_nodes` rows or LangGraph checkpoint threads.
-  Deleting a chat does not delete its checkpoints or what was compiled from them.
+- **Deletion.** You can delete your own persona facts, your private
+  conversation-derived notes and (admins) self-model items from the Brain or by
+  asking Sparky to forget them. Deleting a chat removes its checkpoints and the
+  private notes and third-party notes learned only from that chat; facts about you
+  that came from that chat stay. Deleting a user removes their persona and private
+  nodes. Cited shared knowledge is de-identified by design and is not removed when
+  a chat is deleted (`knowledge_graph/retention.py`).
 
 ## Failure behaviour
 
@@ -342,7 +365,7 @@ the cursor did not move.
 
 | Dependency down | Foreground | Compile trigger | Compile job |
 |-----------------|-----------|-----------------|-------------|
-| **Redis** | Persona section is omitted with a warning (the persona read of Redis is not guarded, and there is no fallback to Postgres). Knowledge and core directives are unaffected. The turn proceeds. | Turn counter falls back to a per-process in-memory counter (lost on restart). Enqueue fails: a warning is logged, nothing is enqueued, counter not reset. | If it never was enqueued, nothing runs. If Redis fails inside the job: claiming the key raises and the job returns `failed`; cursor read or write failures and a failed `done` write only log a warning. If `done` cannot be written after a commit the key stays `processing` until the lease expires (600 s default). |
+| **Redis** | Persona section is omitted with a warning (there is no fallback to Postgres for the persona read). Knowledge and core directives are unaffected. The turn proceeds. | Turn counter falls back to a per-process in-memory counter (lost on restart). Enqueue fails: a warning is logged, nothing is enqueued, counter not reset. | If it never was enqueued, nothing runs. If Redis fails inside the job: claiming the key raises and the job returns `failed`; cursor read or write failures and a failed `done` write only log a warning. If `done` cannot be written after a commit the key stays `processing` until the lease expires (600 s default). |
 | **Postgres** | `start_chat` raises (`ensure_checkpointer_ready` is not guarded there). Mid-conversation, a failing checkpoint read or write fails the turn: the orchestrator tries the text-only recovery once and then returns an error string. Context assembly omits persona (unless cached in Redis) and knowledge. At server or worker startup, checkpoint setup is retried with a 10 second timeout and failure is only a warning. | The checkpoint id lookup fails; a warning is logged and no job is enqueued. | `failed`. Before the commit the key is released; a failed commit rolls back. Gap discovery failures after the commit only log a warning and the compile is still `compiled`. |
 | **Embedding provider** | The query embedding retries transient errors (503, 429, timeouts and similar) up to 4 attempts with exponential backoff; the assembler gives up after its 3 s budget and omits the knowledge section. When the provider fails, `embed_batch` returns zero vectors and the section is omitted. The turn proceeds. `search_knowledge` returns an error result. | Not involved. | Timeout (60 s) or a zero, wrong-size or non-finite vector raises `CompileError`: nothing is written, the key is released, status `failed`, no retry. In gap discovery an embedding failure skips that pair. |
 | **LLM (chat model)** | The turn fails as described under Postgres (recovery attempt, then an error string). | Not involved. | Extractor error, unparseable output or the 120 s timeout raises `CompileError`: `failed`, key released, no retry. A failing gap hypothesis skips that pair. |
@@ -364,50 +387,32 @@ Other notes on failure:
 
 All variables are read from the process environment. In Docker Compose the
 server and worker containers load the root `.env` file, so any variable set
-there reaches them even if `docker-compose.yml` does not list it.
+there reaches them even if `docker-compose.yml` does not list it. Every variable
+with its default is listed in the [Configuration reference](../operations/configuration.md).
+The ones that matter most for memory:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `SPARKY_DB_URL` | none | Database URL. A `postgresql://`, `postgres://` or SQLAlchemy `postgresql+...://` URL turns on checkpoints, persona/knowledge context and compile jobs; the checkpointer converts it to a plain libpq URL. Anything else: in-memory checkpoints and directives only. |
-| `SPARKY_CHECKPOINT_POOL_SIZE` | `5` | Maximum connections in the checkpoint pool of each process. Values below 2 are raised to 2 (setup needs two). The pool checkout timeout is a fixed 30 seconds. |
-| `SPARKY_CONTEXT_TIMEOUT_SECONDS` | `3.0` | Time budget for the persona and knowledge sections together. |
-| `SPARKY_PERSONA_CACHE_TTL_SECONDS` | `3600` | TTL of the persona cache in Redis (minimum 1). |
-| `SPARKY_CONTEXT_MAX_BLOCK_CHARS` | `11000` | Size cap of the whole per-turn context block (minimum 1000); see the budget rules above. |
-| `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold; at the cap new ones are dropped (`conversation_user_cap`). |
-| `SPARKY_CONTEXT_MIN_SIMILARITY` | `0.5` | Minimum cosine similarity for a domain node to enter the context block. Empty, invalid or 0 give the default. |
-| `SPARKY_COMPILE_EVERY_TURNS` | `8` | Enqueue a compile every N turns of a thread; `0` disables the periodic trigger (research and compaction triggers remain). |
-| `SPARKY_SUMMARY_TOKEN_THRESHOLD` | `0.90` in code | Fraction of the context window at which `SummarizationMiddleware` triggers; clamped to 0.5 to 0.95. `docker-compose.yml` and `.env.example` set 0.85. |
-| `SPARKY_TOKEN_BUDGET_PERCENT` | `0.8` | Sets `ProviderConfig.token_budget_percent` (clamped 0.1 to 1.0). Only used to report `get_effective_token_budget()`; see the token budget note below. |
-| `SPARKY_SUMMARY_MODEL` | derived | Model for conversation summaries. By default a Gemini `pro` model summarises with the matching `flash` model; any other model summarises itself. |
-| `SPARKY_MODEL_CONTEXT_WINDOW` | model profile, else `128000` | Context window in tokens for models that do not report one (used if `ProviderConfig.context_window` is not set). |
-| `SPARKY_GEMINI_DISABLE_AFC` | `false` | `1`, `true` or `yes` disables Gemini automatic function calling (Google models only). |
-| `SPARKY_GEMINI_AFC_MAX_REMOTE_CALLS` | `10` | Maximum automatic function calls for Gemini (invalid value falls back to 10). |
-| `AGENT_MODEL` | `gemini-2.5-flash` | Chat model as `provider:model`. Also the default for the compiler. |
-| `SPARKY_MODEL_PROVIDER` | none | Provider used for model names that have no `provider:` prefix and are not `gemini*`. |
-| `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | none | API key for the matching provider, checked at startup for the chat model. Other provider settings, such as `OPENAI_BASE_URL`, are read by LangChain. |
+| `SPARKY_DB_URL` | none | A PostgreSQL URL turns on checkpoints, persona and knowledge context and compile jobs. Anything else: in-memory checkpoints and directives only. |
+| `SPARKY_COMPILE_EVERY_TURNS` | `3` | Queue a compile every N turns of a chat; `0` disables the periodic trigger (research, compaction and idle triggers remain). |
+| `SPARKY_COMPILE_IDLE_SECONDS` | `60` | Also compile a chat once it has been quiet this long; `0` disables. |
+| `SPARKY_CONTEXT_MAX_BLOCK_CHARS` | `11000` | Size cap of the per-turn context block (minimum 1000). |
+| `SPARKY_CONTEXT_MIN_SIMILARITY` | `0.62` | Minimum cosine similarity for shared knowledge to enter the context. |
+| `SPARKY_PERSONA_MIN_SIMILARITY` | `0.58` | Same, for your own facts and past-chat summaries. |
+| `SPARKY_PERSONA_MIN_EVIDENCE` | `3` | Evidence an inferred persona item needs. |
+| `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbours with a weaker connection are left out of the context. |
+| `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold. |
 | `SPARKY_COMPILER_MODEL` | `AGENT_MODEL` | Model used by the extractor and the gap hypothesiser. |
-| `SPARKY_COMPILER_LLM_TIMEOUT_SECONDS` | `120` | Timeout per extractor or hypothesis call. Values that are not positive give the default. |
-| `SPARKY_COMPILER_EMBED_TIMEOUT_SECONDS` | `60` | Timeout per embedding batch in the compiler. |
-| `SPARKY_COMPILER_MAX_CHARS` | `60000` | Maximum characters of conversation text sent to the extractor. |
-| `SPARKY_COMPILE_LEASE_SECONDS` | `600` | TTL of the `processing:` idempotency key. |
-| `SPARKY_COMPILED_TTL_SECONDS` | `604800` | TTL of the `done:` idempotency key (7 days). |
-| `SPARKY_COMPILE_CURSOR_TTL_SECONDS` | `2592000` | TTL of the per-thread message cursor (30 days). |
-| `SPARKY_EMBEDDING_MODEL` | `google_genai:gemini-embedding-001` | Embedding model as `provider:model`. A name without a prefix is Google GenAI. |
-| `SPARKY_EMBEDDING_DIM` | `768` | Embedding dimension requested from the provider. Migration 009 also reads it once to size the `vector` column. |
-| `REDIS_URL` | `redis://localhost:6379/0` | Redis connection (Compose sets `redis://redis:6379/0`). |
-| `REDIS_QUEUE_NAME` | `sparky:commands` | Command bus stream key. |
-| `REDIS_EVENTS_CHANNEL` | `sparky:events` | Pub/sub channel for task events. |
-| `REDIS_COMMAND_BUS_RESPONSE_TTL_SECONDS` | `3600` | TTL of `wait=True` response keys. |
-| `REDIS_COMMAND_BUS_VISIBILITY_TIMEOUT_SECONDS` | `900` | Time before an un-acked command can be reclaimed by another worker. |
+| `SPARKY_EMBEDDING_MODEL`, `SPARKY_EMBEDDING_DIM` | `google_genai:gemini-embedding-001`, `768` | Embedding model and dimension. Migration 009 reads the dimension once to size the `vector` column. |
 
-The persona and knowledge limits (top 5 nodes, 3 neighbours, 2 sources, the
-budget floors and the persona cap of 2500, similarity 0.88, gap band 0.75 to 0.88, 2 proposals, edge step 0.25
-and cap 5.0, persona minimum evidence 3, limit 20 and decay 0.05 per day) are
+The other limits (top 5 nodes, 3 neighbours, 2 sources, the budget floors, the
+persona cap of 2500, merge similarity 0.88, gap band 0.75 to 0.88, 2 proposals,
+edge step 0.25 and cap 5.0, persona list limit 20, decay 0.05 per day) are
 constants in code, not environment variables.
 
 Token budget note: `SPARKY_TOKEN_BUDGET_PERCENT` is read and stored, but nothing
 else in the code reads it to limit history. History size is controlled by the
-checkpoint plus `SummarizationMiddleware`.
+checkpoint plus `SummarizationMiddleware` (see [Token budget](token-budget.md)).
 
 ## Operations
 
@@ -464,7 +469,7 @@ empty Redis. Consequences:
   characters), and re-enqueuing an already compiled checkpoint would reinforce
   its edges a second time.
 - From then on the AOF file in `redis_data` survives restarts. `docker compose down -v`
-  also removes this volume (and the Postgres one; see `DOCKER_SETUP.md`).
+  also removes this volume (and the Postgres one; see [Docker Compose services](../operations/docker.md)).
 
 ### Integration tests
 
@@ -475,7 +480,7 @@ database.
 
 ```bash
 cd agent
-export SPARKY_TEST_DB_URL=postgresql://metamcp_user:<password>@localhost:9433/sparky_test
+export SPARKY_TEST_DB_URL=postgresql://<user>:<password>@localhost:9433/sparky_test
 poetry run pytest tests/knowledge_graph tests/sparky/test_checkpoint_postgres.py
 ```
 
@@ -492,15 +497,14 @@ Tests that do not need Postgres run with plain `poetry run pytest`.
   compiler only checks that a vector has the configured length; changing the
   embedding model while keeping the same dimension silently mixes vectors from two
   models.
-- **Migrated nodes have no embeddings and nothing backfills them.** `KGStore`
-  has `nodes_missing_embeddings` and `set_embedding`, but no production code calls
-  them (only tests). Nodes copied by migration 010 therefore do not appear in
-  similarity search, are not dedup targets and are not gap candidates. The
-  migration text says they are re-embedded later; the code to do so is not there.
-- **Compile jobs are not retried.** A failed job leaves the cursor where it was,
-  so the next triggered compile covers the same messages, but nothing re-enqueues
-  the failed one. Research compiles have no cursor, so a failed research compile is
-  lost unless the user repeats the question.
+- **Migrated nodes start without embeddings.** Nodes copied by migration 010 have
+  no embedding until `sparky db backfill-embeddings` (or the best-effort backfill
+  after each compile) fills them in. Until then they do not appear in similarity
+  search, are not dedup targets and are not gap candidates.
+- **Research compiles are not retried.** A failed chat compile is retried by the
+  idle sweep, and a failed job leaves the cursor where it was, so the next compile
+  covers the same messages. Research compiles have no cursor and no idle marker, so
+  a failed research compile is lost unless the user repeats the question.
 - **Gap discovery cost.** `find_gaps` joins each new node against every other
   embedded `concept` or `fact` domain node with a similarity band filter. It is not
   written as an ordered nearest-neighbour query, so the HNSW index is unlikely to
@@ -518,12 +522,11 @@ Tests that do not need Postgres run with plain `poetry run pytest`.
 - **Cursor and idempotency overlap.** Idempotency is per checkpoint and the cursor
   is per thread. If the cursor is lost or expires, an overlapping compile of a
   later checkpoint re-extracts old messages and reinforces edges again.
-- **Shared knowledge is not reviewed.** There is no tool or API that edits or
-  deletes `kg_nodes`; text from one user's conversation can be stored in shared
-  nodes (see Privacy model).
-- **Checkpoints grow without bound.** Nothing prunes LangGraph checkpoint rows.
-- **Turn counter has no TTL** and is per thread, so abandoned threads leave small
-  keys in Redis.
+- **Shared knowledge is not reviewed.** No tool or API edits or deletes shared,
+  cited domain nodes; text from one user's research can be stored in them (see
+  Privacy model).
+- **Checkpoints grow without bound.** Nothing prunes the checkpoint rows of a live chat; they are deleted only when the chat is deleted.
+- **Turn counter** is per thread and expires after 30 days of inactivity.
 - **Deep Agents defaults.** The `researcher` sub-agent selects tools by name
   substring; any tool whose name contains `search`, such as `search_knowledge`
   (possibly with a server prefix), matches. Research delegation and the default
