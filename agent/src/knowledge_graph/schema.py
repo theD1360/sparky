@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from knowledge_graph import kg_types as _reg
 from knowledge_graph.self_model import (
     MAX_SELF_LABEL_CHARS,
     MAX_SELF_NODES_PER_COMPILE,
@@ -22,38 +24,51 @@ from knowledge_graph.self_model import (
     is_safe_self_text,
 )
 
-DOMAIN_NODE_TYPES = ("concept", "fact", "proposal")
+# Derived from the registry in ``kg_types`` (the single source of truth).
+DOMAIN_NODE_TYPES = _reg.node_type_names("domain")
 # 'fact' is a personal fact the user stated (name, pet, location...). 'episode'
-# (a per-chat rolling summary) is written only by the compiler, never emitted as
-# a node by the extractor.
-PERSONA_NODE_TYPES = ("preference", "trait", "goal", "style", "fact")
+# (a per-chat rolling summary) and the 'user' anchor are written only by the
+# compiler, never emitted as a node by the extractor.
+PERSONA_NODE_TYPES = _reg.node_type_names("persona", emittable=True)
 EPISODE_NODE_TYPE = "episode"
 
-DOMAIN_RELATIONS = (
-    "RELATES_TO",
-    "SUPPORTS",
-    "CONTRADICTS",
-    "PART_OF",
-    "DEPENDS_ON",
-    "BRIDGES_GAP",
-)
-PERSONA_RELATIONS = ("PREFERS", "ADOPTS_STYLE", "WORKS_ON", "HAS_TRAIT", "HAS_FACT")
+DOMAIN_RELATIONS = _reg.relation_names("domain")
+PERSONA_RELATIONS = _reg.relation_names("persona")
 
 # Relation of the anchor edge the compiler adds for a persona node of each type
 # when the extractor did not provide one.
-PERSONA_DEFAULT_RELATION = {
-    "preference": "PREFERS",
-    "style": "ADOPTS_STYLE",
-    "goal": "WORKS_ON",
-    "trait": "HAS_TRAIT",
-    "fact": "HAS_FACT",
-}
+PERSONA_DEFAULT_RELATION = _reg.persona_default_relations()
 
 # Reserved key a persona edge uses as its source: the per-user anchor node.
 USER_ANCHOR_KEY = "user"
 
-# Node types an LLM may emit (proposals are generated only by gap discovery).
-_EMITTABLE_DOMAIN_TYPES = tuple(t for t in DOMAIN_NODE_TYPES if t != "proposal")
+# Node types / relations an LLM may emit (proposals and BRIDGES_GAP are
+# generated only by gap discovery).
+_EMITTABLE_DOMAIN_TYPES = _reg.node_type_names("domain", emittable=True)
+
+_T_DOMAIN = _reg.format_node_types("domain")
+_T_PERSONA = _reg.format_node_types("persona")
+_T_SELF = _reg.format_node_types("self")
+_R_DOMAIN = _reg.format_relations("domain")
+_R_PERSONA = _reg.format_relations("persona")
+
+
+# Reasons the cleaner reports for candidates it discards (counts per reason are
+# kept on ``GraphDelta.drops``). Merges / de-duplications are NOT drops.
+DROP_EMPTY_KEY = "empty_key"
+DROP_RESERVED_KEY = "reserved_key"
+DROP_DUPLICATE_KEY = "duplicate_key"
+DROP_UNKNOWN_TYPE = "unknown_type"
+DROP_EMPTY_LABEL = "empty_label"
+DROP_NOT_EMITTABLE = "not_emittable"
+DROP_NO_CITATION = "no_citation"
+DROP_OVER_CAP = "over_cap"
+DROP_NO_SNIPPET = "no_snippet"
+DROP_UNSAFE_SELF_TEXT = "unsafe_self_text"
+DROP_UNKNOWN_RELATION = "unknown_relation"
+DROP_DANGLING_ENDPOINT = "dangling_endpoint"
+DROP_SELF_LOOP = "self_loop"
+DROP_ERROR = "error"
 
 
 # Hard caps applied by ``GraphDelta.normalized()``.
@@ -262,10 +277,11 @@ class NodeCandidate(BaseModel):
     node_type: str = Field(
         default="",
         description=(
-            "Domain nodes: 'concept' (an idea, technology or topic) or 'fact' "
-            "(a specific verifiable claim). Persona nodes: 'preference', 'trait', "
-            "'goal', 'style' or 'fact' (a personal fact the user stated). Self "
-            "nodes: 'lesson', 'self_trait', 'self_fact' or 'value'."
+            "Domain nodes: "
+            + _reg.format_node_types("domain", descriptions=True)
+            + ". Persona nodes: "
+            + _reg.format_node_types("persona", descriptions=True)
+            + f". Self nodes: {_T_SELF}."
         ),
     )
     label: str = Field(
@@ -374,8 +390,8 @@ class EdgeCandidate(BaseModel):
     relation: str = Field(
         default="",
         description=(
-            "Domain: RELATES_TO, SUPPORTS, CONTRADICTS, PART_OF, DEPENDS_ON. "
-            "Persona: PREFERS, ADOPTS_STYLE, WORKS_ON, HAS_TRAIT, HAS_FACT."
+            f"Domain: {_R_DOMAIN.replace(' or ', ', ')}. "
+            f"Persona: {_R_PERSONA.replace(' or ', ', ')}."
         ),
     )
     snippet: str = Field(
@@ -415,7 +431,7 @@ class GraphDelta(BaseModel):
     domain_nodes: List[NodeCandidate] = Field(
         default_factory=list,
         description=(
-            "Objective knowledge (node_type 'concept' or 'fact'). Include an item "
+            f"Objective knowledge (node_type {_T_DOMAIN}). Include an item "
             "ONLY when it is backed by a cited finding: give source_urls and/or a "
             "verbatim snippet. Never include speculation or the user's opinions."
         ),
@@ -427,8 +443,7 @@ class GraphDelta(BaseModel):
     persona_nodes: List[NodeCandidate] = Field(
         default_factory=list,
         description=(
-            "Facts about the USER (node_type 'preference', 'trait', 'goal', 'style' "
-            "or 'fact'; statements about OTHER people or entities go here too, "
+            f"Facts about the USER (node_type {_T_PERSONA}; statements about OTHER people or entities go here too, "
             "with subject_name set to who they are about): preferences, technical depth, communication style, "
             "project goals, feedback about how Claude should respond, and "
             "personal facts the user stated (name, pets, location, job...). "
@@ -441,14 +456,14 @@ class GraphDelta(BaseModel):
         default_factory=list,
         description=(
             "Relations FROM the reserved key 'user' TO a persona node key, using "
-            "PREFERS, ADOPTS_STYLE, WORKS_ON, HAS_TRAIT or HAS_FACT."
+            f"{_R_PERSONA}."
         ),
     )
     self_nodes: List[NodeCandidate] = Field(
         default_factory=list,
         description=(
             "What the conversation shows about the ASSISTANT ITSELF (node_type "
-            "'lesson', 'self_trait', 'self_fact' or 'value'): (a) direct "
+            f"{_T_SELF}): (a) direct "
             "feedback from the user about the assistant's behaviour or style "
             "('you are too wordy', 'stop ending replies with a question'), "
             "phrased as a general lesson for every conversation; (b) the user "
@@ -488,6 +503,14 @@ class GraphDelta(BaseModel):
     def _lenient_list(cls, value: Any) -> Any:
         return _coerce_items(value)
 
+    # Per-reason drop counts filled in by ``normalized()``; not serialised.
+    _drops: Dict[str, int] = PrivateAttr(default_factory=dict)
+
+    @property
+    def drops(self) -> Dict[str, int]:
+        """Counts of candidates discarded by ``normalized()``, by reason."""
+        return dict(self._drops)
+
     def is_empty(self) -> bool:
         return not (
             self.domain_nodes
@@ -500,21 +523,27 @@ class GraphDelta(BaseModel):
 
     def normalized(self) -> "GraphDelta":
         """Return a cleaned copy. Never raises on sloppy model output."""
+        drops: Counter = Counter()
         domain_nodes, domain_keymap = _clean_nodes(
-            self.domain_nodes, _EMITTABLE_DOMAIN_TYPES, require_citation=True
+            self.domain_nodes, "domain", require_citation=True, drops=drops
         )
         persona_nodes, persona_keymap = _clean_nodes(
-            self.persona_nodes, PERSONA_NODE_TYPES, require_citation=False
+            self.persona_nodes, "persona", require_citation=False, drops=drops
         )
-        self_nodes = _clean_self_nodes(self.self_nodes)
+        self_nodes = _clean_self_nodes(self.self_nodes, drops)
         domain_edges = _clean_edges(
-            self.domain_edges, DOMAIN_RELATIONS, domain_keymap, allow_user_source=False
+            self.domain_edges,
+            "domain",
+            domain_keymap,
+            allow_user_source=False,
+            drops=drops,
         )
         persona_edges = _clean_edges(
             self.persona_edges,
-            PERSONA_RELATIONS,
+            "persona",
             persona_keymap,
             allow_user_source=True,
+            drops=drops,
         )
         episode = None
         if self.episode is not None:
@@ -524,7 +553,7 @@ class GraphDelta(BaseModel):
                 episode = EpisodeCandidate(
                     title=title.strip() or summary[:60].strip(), summary=summary.strip()
                 )
-        return GraphDelta(
+        result = GraphDelta(
             domain_nodes=domain_nodes,
             domain_edges=domain_edges,
             persona_nodes=persona_nodes,
@@ -532,19 +561,29 @@ class GraphDelta(BaseModel):
             self_nodes=self_nodes,
             episode=episode,
         )
+        result._drops = dict(drops)
+        return result
 
 
-def _clean_self_nodes(nodes: List[NodeCandidate]) -> List[NodeCandidate]:
+def _clean_self_nodes(
+    nodes: List[NodeCandidate], drops: Optional[Counter] = None
+) -> List[NodeCandidate]:
     """Self nodes: valid type, a verbatim snippet, short text, and nothing about
     permissions, safety, secrets, tools or obedience (checked in code)."""
-    cleaned, _ = _clean_nodes(nodes, SELF_NODE_TYPES, require_citation=False)
+    drops = Counter() if drops is None else drops
+    cleaned, _ = _clean_nodes(nodes, "self", require_citation=False, drops=drops)
     out: List[NodeCandidate] = []
-    for node in cleaned:
+    for index, node in enumerate(cleaned):
         label = node.label[:MAX_SELF_LABEL_CHARS].strip()
         summary = node.summary[:MAX_SELF_SUMMARY_CHARS].strip()
-        if not label or not node.snippet:
+        if not label:
+            drops[DROP_EMPTY_LABEL] += 1
+            continue
+        if not node.snippet:
+            drops[DROP_NO_SNIPPET] += 1
             continue
         if not is_safe_self_text(label, summary, node.snippet):
+            drops[DROP_UNSAFE_SELF_TEXT] += 1
             continue
         out.append(
             node.model_copy(
@@ -557,30 +596,52 @@ def _clean_self_nodes(nodes: List[NodeCandidate]) -> List[NodeCandidate]:
             )
         )
         if len(out) >= MAX_SELF_NODES_PER_COMPILE:
+            drops[DROP_OVER_CAP] += len(cleaned) - index - 1
             break
     return out
 
 
 def _clean_nodes(
     nodes: List[NodeCandidate],
-    allowed_types: Tuple[str, ...],
+    namespace: str,
     *,
     require_citation: bool,
+    drops: Optional[Counter] = None,
 ) -> Tuple[List[NodeCandidate], Dict[str, str]]:
-    """Filter and de-duplicate nodes; return them with a key -> kept-key map."""
+    """Filter and de-duplicate nodes; return them with a key -> kept-key map.
+
+    Only types the registry marks emittable survive; every discard is counted
+    by reason in ``drops`` (label de-duplication is a merge, not a drop).
+    """
+    drops = Counter() if drops is None else drops
+    allowed_types = _reg.node_type_names(namespace, emittable=True)
     kept: List[NodeCandidate] = []
     keymap: Dict[str, str] = {}
     seen_labels: Dict[Tuple[str, str, str], str] = {}
-    for node in nodes or []:
+    node_list = list(nodes or [])
+    for index, node in enumerate(node_list):
         if len(kept) >= MAX_NODES_PER_NAMESPACE:
+            drops[DROP_OVER_CAP] += len(node_list) - index
             break
         try:
             key = (node.key or "").strip()
             node_type = (node.node_type or "").strip().lower()
             label = sanitize_text(node.label)[:MAX_LABEL_CHARS].strip()
-            if not key or key == USER_ANCHOR_KEY or key in keymap:
+            if not key:
+                drops[DROP_EMPTY_KEY] += 1
                 continue
-            if node_type not in allowed_types or not label:
+            if key == USER_ANCHOR_KEY:
+                drops[DROP_RESERVED_KEY] += 1
+                continue
+            if key in keymap:
+                drops[DROP_DUPLICATE_KEY] += 1
+                continue
+            if node_type not in allowed_types:
+                known = _reg.node_type_spec(namespace, node_type)
+                drops[DROP_NOT_EMITTABLE if known else DROP_UNKNOWN_TYPE] += 1
+                continue
+            if not label:
+                drops[DROP_EMPTY_LABEL] += 1
                 continue
             urls: List[str] = []
             for url in node.source_urls or []:
@@ -592,6 +653,7 @@ def _clean_nodes(
                     break
             snippet = sanitize_text(node.snippet)[:MAX_SNIPPET_CHARS].strip()
             if require_citation and not urls and not snippet:
+                drops[DROP_NO_CITATION] += 1
                 continue
             speaker = clean_speaker(node.speaker)
             subject_name = sanitize_text(node.subject_name)[:MAX_SUBJECT_CHARS].strip()
@@ -625,25 +687,33 @@ def _clean_nodes(
                 )
             )
         except Exception:  # pragma: no cover - defensive against odd model output
+            drops[DROP_ERROR] += 1
             continue
     return kept, keymap
 
 
 def _clean_edges(
     edges: List[EdgeCandidate],
-    allowed_relations: Tuple[str, ...],
+    namespace: str,
     keymap: Dict[str, str],
     *,
     allow_user_source: bool,
+    drops: Optional[Counter] = None,
 ) -> List[EdgeCandidate]:
+    drops = Counter() if drops is None else drops
+    allowed_relations = _reg.relation_names(namespace, emittable=True)
     out: List[EdgeCandidate] = []
     seen = set()
-    for edge in edges or []:
+    edge_list = list(edges or [])
+    for index, edge in enumerate(edge_list):
         if len(out) >= MAX_EDGES_PER_NAMESPACE:
+            drops[DROP_OVER_CAP] += len(edge_list) - index
             break
         try:
             relation = (edge.relation or "").strip().upper()
             if relation not in allowed_relations:
+                known = _reg.relation_spec(namespace, relation)
+                drops[DROP_NOT_EMITTABLE if known else DROP_UNKNOWN_RELATION] += 1
                 continue
             raw_source = (edge.source_key or "").strip()
             raw_target = (edge.target_key or "").strip()
@@ -652,7 +722,11 @@ def _clean_edges(
             else:
                 source = keymap.get(raw_source)
             target = keymap.get(raw_target)
-            if source is None or target is None or source == target:
+            if source is None or target is None:
+                drops[DROP_DANGLING_ENDPOINT] += 1
+                continue
+            if source == target:
+                drops[DROP_SELF_LOOP] += 1
                 continue
             ident = (source, target, relation)
             if ident in seen:
@@ -667,5 +741,6 @@ def _clean_edges(
                 )
             )
         except Exception:  # pragma: no cover
+            drops[DROP_ERROR] += 1
             continue
     return out

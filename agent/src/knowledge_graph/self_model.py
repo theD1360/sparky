@@ -34,8 +34,10 @@ import re
 import unicodedata
 from typing import Any, Dict, Iterable, List, Optional, Set
 
+from knowledge_graph import kg_types as _reg
+
 SELF_NAMESPACE = "self"
-SELF_NODE_TYPES = ("lesson", "self_trait", "self_fact", "value")
+SELF_NODE_TYPES = _reg.node_type_names(SELF_NAMESPACE)
 # Lessons first, then the rest, when the active set is cut to the cap.
 SELF_TYPE_ORDER = {"lesson": 0, "self_trait": 1, "value": 2, "self_fact": 3}
 

@@ -16,8 +16,8 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import text
 
+from knowledge_graph import kg_types as _kg_types
 from knowledge_graph.schema import (
-    DOMAIN_NODE_TYPES,
     EPISODE_NODE_TYPE,
     PERSONA_NODE_TYPES,
     subject_key_of,
@@ -56,9 +56,7 @@ def persona_min_evidence() -> int:
 
 
 # Node types a new node may be merged into (never generated proposals).
-_MERGEABLE_TYPES = [t for t in DOMAIN_NODE_TYPES if t != "proposal"] + list(
-    PERSONA_NODE_TYPES
-)
+_MERGEABLE_TYPES = list(_kg_types.mergeable_node_types())
 
 
 def vector_literal(embedding: Sequence[float]) -> str:

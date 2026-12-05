@@ -134,8 +134,7 @@ def test_edge_rules():
     ).normalized()
     assert [(e.source_key, e.target_key, e.relation) for e in out.domain_edges] == [
         ("a", "b", "RELATES_TO"),
-        ("a", "b", "BRIDGES_GAP"),
-    ]
+    ]  # BRIDGES_GAP is generated-only: the extractor cannot supply it
     assert [(e.source_key, e.target_key) for e in out.persona_edges] == [("user", "p")]
 
 

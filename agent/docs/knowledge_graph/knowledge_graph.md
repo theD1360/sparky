@@ -12,11 +12,52 @@ self-model described below.
 
 ## Namespaces
 
-| Namespace | Scope | Node types |
-|-----------|-------|------------|
-| `domain` | shared, `user_id` NULL | concept, fact, proposal |
-| `persona` | per user | preference, trait, goal, style, fact, episode |
-| `self` | global (one Sparky), `user_id` NULL | lesson, self_trait, self_fact, value |
+| Namespace | Scope |
+|-----------|-------|
+| `domain` | shared, `user_id` NULL |
+| `persona` | per user |
+| `self` | global (one Sparky), `user_id` NULL |
+
+Node types and relations come from one code registry,
+`knowledge_graph/kg_types.py`; the constants in `schema.py`, `self_model.py` and
+`store.py` and the type/relation lists in the extraction prompt are derived from
+it. This table is generated from it (a test keeps them in sync). "Extractor may
+emit" is `no` for what only the compiler or gap discovery writes: `episode`, the
+`user` anchor, `proposal` and `BRIDGES_GAP`; the cleaner drops those from
+extractor output. The `self` namespace has no relations.
+
+<!-- kg-registry:begin (generated from knowledge_graph/kg_types.py) -->
+| Namespace | Node type | Extractor may emit | Merge target | Anchor relation | Meaning |
+|-----------|-----------|--------------------|--------------|-----------------|---------|
+| `domain` | `concept` | yes | yes | - | an idea, technology or topic |
+| `domain` | `fact` | yes | yes | - | a specific verifiable claim |
+| `domain` | `proposal` | no | no | - | a generated hypothesis bridging two concepts (gap discovery only) |
+| `persona` | `preference` | yes | yes | `PREFERS` | something the user prefers |
+| `persona` | `trait` | yes | yes | `HAS_TRAIT` | a stable characteristic of the user |
+| `persona` | `goal` | yes | yes | `WORKS_ON` | something the user is working towards |
+| `persona` | `style` | yes | yes | `ADOPTS_STYLE` | how the user likes to communicate or be answered |
+| `persona` | `fact` | yes | yes | `HAS_FACT` | a personal fact the user stated: their name, pets, family, location, job, tools, units... |
+| `persona` | `episode` | no | no | - | rolling summary of one chat (written by the compiler only) |
+| `persona` | `user` | no | no | - | the per-user anchor node persona edges start from |
+| `self` | `lesson` | yes | no | - | a behavioural lesson, phrased as a general rule such as "Match reply length to the message; a one-word message gets a short reply" |
+| `self` | `self_trait` | yes | no | - | a stable characteristic |
+| `self` | `self_fact` | yes | no | - | a fact about its own system, architecture or capabilities |
+| `self` | `value` | yes | no | - | - |
+
+| Namespace | Relation | Extractor may emit | Meaning |
+|-----------|----------|--------------------|---------|
+| `domain` | `RELATES_TO` | yes | - |
+| `domain` | `SUPPORTS` | yes | - |
+| `domain` | `CONTRADICTS` | yes | - |
+| `domain` | `PART_OF` | yes | - |
+| `domain` | `DEPENDS_ON` | yes | - |
+| `domain` | `BRIDGES_GAP` | no | links a generated proposal to the two concepts it bridges |
+| `persona` | `PREFERS` | yes | - |
+| `persona` | `ADOPTS_STYLE` | yes | - |
+| `persona` | `WORKS_ON` | yes | - |
+| `persona` | `HAS_TRAIT` | yes | - |
+| `persona` | `HAS_FACT` | yes | - |
+<!-- kg-registry:end -->
 
 ### The `persona` namespace: facts about the owner, notes about others
 
