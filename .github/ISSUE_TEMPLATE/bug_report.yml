@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in Sparky does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For security problems, do **not** use this form: see the [security policy](https://github.com/theD1360/sparky/security/policy).
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Output of `git rev-parse --short HEAD` in your checkout.
+      placeholder: 7c85652
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How are you running Sparky?
+      options:
+        - Docker Compose (docker compose up)
+        - Local (poetry run sparky ...)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and provider
+      description: Value of `AGENT_MODEL` and whether you use Google GenAI or OmniRoute.
+      placeholder: gemini-2.5-flash (Google GenAI)
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: For example `docker compose logs server worker --tail 200`. **Remove API keys, tokens, passwords and private memory or chat content first.**
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed secrets and private content from everything I pasted.
+          required: true
+        - label: I searched existing issues.
+          required: true
