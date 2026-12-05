@@ -4,7 +4,7 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { ThemeProvider } from '@mui/material/styles';
 import CssBaseline from '@mui/material/CssBaseline';
 import App from './App';
-import { Admin } from './pages';
+import { Admin, OAuthConsent } from './pages';
 import { AuthProvider } from './components/auth/AuthProvider';
 import { QueryProvider } from './query/QueryProvider';
 import Login from './components/auth/Login';
@@ -56,6 +56,15 @@ function Root() {
               element={
                 <ProtectedRoute>
                   <App onAppearanceChange={onAppearanceChange} />
+                </ProtectedRoute>
+              }
+            />
+            {/* OAuth consent: standalone (no chat UI). After login the visitor returns here with ?req= intact. */}
+            <Route
+              path="/oauth/consent"
+              element={
+                <ProtectedRoute>
+                  <OAuthConsent />
                 </ProtectedRoute>
               }
             />

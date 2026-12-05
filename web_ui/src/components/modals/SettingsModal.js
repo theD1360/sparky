@@ -41,6 +41,7 @@ import { ACCENTS, resolveAccent } from '../../styles/themes';
 import * as tts from '@diffusionstudio/vits-web';
 import { useAuth } from '../auth/AuthProvider';
 import { ConfirmDialog } from '../common';
+import ConnectedAppsPane from './ConnectedAppsPane';
 import {
   useUserMcpServers,
   useAddUserMcpServer,
@@ -49,7 +50,8 @@ import {
   useReloadUserMcp,
 } from '../../query/hooks/useUserMcpServers';
 
-const SECTIONS = ['General', 'Appearance', 'Tools', 'Privacy'];
+const SECTIONS = ['General', 'Appearance', 'Tools', 'Connected apps', 'Privacy'];
+const CONNECTED_APPS_TAB = 3;
 
 const EMPTY_MCP_FORM = {
   name: '',
@@ -846,7 +848,9 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
     </Box>
   );
 
-  const panes = [renderGeneral, renderAppearance, renderTools, renderPrivacy];
+  const renderConnectedApps = () => <ConnectedAppsPane enabled={isOpen && currentTab === CONNECTED_APPS_TAB} />;
+
+  const panes = [renderGeneral, renderAppearance, renderTools, renderConnectedApps, renderPrivacy];
 
   /* ---------------------------------------------------------------- voices dialog */
 

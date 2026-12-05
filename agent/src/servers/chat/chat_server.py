@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -55,6 +56,7 @@ from servers.chat.routes import (
     chats_router,
     health_router,
     models_router,
+    oauth_apps_router,
     prompts_router,
     resources_router,
     user_management_router,
@@ -1134,9 +1136,18 @@ async def cleanup_server(app: FastAPI):
         # Start periodic cleanup task
         cleanup_task = asyncio.create_task(_periodic_cleanup())
         logger.info("Periodic session cleanup task started")
-        logger.info("Server ready")
 
-        yield
+        # Remote MCP server (streamable-HTTP session manager). Mounted apps do not
+        # run their own lifespans, so it is entered here.
+        async with contextlib.AsyncExitStack() as mcp_stack:
+            if _mcp_runtime is not None:
+                try:
+                    await mcp_stack.enter_async_context(_mcp_runtime.running())
+                except Exception as e:
+                    logger.error("MCP server failed to start: %s", e, exc_info=True)
+            logger.info("Server ready")
+
+            yield
 
         # Cleanup on shutdown
         try:
@@ -1230,6 +1241,14 @@ app.include_router(user_router)
 app.include_router(chats_router)
 app.include_router(admin_router)
 app.include_router(user_management_router)
+app.include_router(oauth_apps_router)
+
+# Remote MCP server: OAuth routes + /mcp. Registered here (before the SPA catch-all at
+# the bottom of this module) so root-level paths like /authorize and
+# /.well-known/oauth-* are matched before it.
+from servers.chat.mcp import install_mcp  # noqa: E402
+
+_mcp_runtime = install_mcp(app)
 
 
 # File analysis function

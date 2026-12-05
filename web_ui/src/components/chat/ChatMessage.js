@@ -61,7 +61,15 @@ function Attachments({ attachments }) {
   );
 }
 
-function UserMessage({ text, attachments }) {
+/** "via Claude" for a message sent from an external MCP client, else null. */
+export function viaLabel(source) {
+  if (!source || source.kind !== 'mcp') return null;
+  const client = typeof source.client === 'string' ? source.client.trim() : '';
+  return `via ${client || 'an external app'}`;
+}
+
+function UserMessage({ text, attachments, source }) {
+  const via = viaLabel(source);
   return (
     <Box sx={{ alignSelf: 'flex-end', maxWidth: '80%', display: 'flex', flexDirection: 'column', gap: 1, alignItems: 'flex-end' }}>
       {attachments && attachments.length > 0 && <Attachments attachments={attachments} />}
@@ -80,6 +88,11 @@ function UserMessage({ text, attachments }) {
           }}
         >
           {text}
+        </Box>
+      ) : null}
+      {via ? (
+        <Box component="span" sx={{ fontSize: 12, color: 'text.muted', px: 1 }}>
+          {via}
         </Box>
       ) : null}
     </Box>
@@ -187,10 +200,10 @@ function ErrorMessage({ text }) {
  * One transcript entry. Tool activity is grouped and rendered by MessageList/ToolGroup,
  * so this handles user, assistant, thought, status and error entries.
  */
-const ChatMessage = React.memo(function ChatMessage({ role, text, attachments }) {
+const ChatMessage = React.memo(function ChatMessage({ role, text, attachments, source }) {
   switch (role) {
     case 'user':
-      return <UserMessage text={text} attachments={attachments} />;
+      return <UserMessage text={text} attachments={attachments} source={source} />;
     case 'status':
     case 'system':
       return <StatusMessage text={text} />;

@@ -5,7 +5,7 @@ import { apiUrl, getChatWsUrl } from './config';
 import { Box, CircularProgress, Drawer, useMediaQuery, useTheme } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { Composer, ChatHeader, MessageList, EmptyHeading, Suggestions } from './components/chat';
-import { buildMessagesFromHistory } from './components/chat/chatHistory';
+import { buildMessagesFromHistory, userMessageFromFrame } from './components/chat/chatHistory';
 import SpeechOutput from './components/chat/SpeechOutput';
 import { Sidebar, ChatActionsMenu } from './components/layout';
 import { HelpModal, UserModal, SettingsModal } from './components/modals';
@@ -1292,19 +1292,18 @@ function App({ onAppearanceChange }) {
           });
           break;
         
-        case 'token_estimate':
-          // Accumulate estimated tokens
-          const { estimated_tokens, source } = data.data;
-          
-          if (source === 'history') {
-            // For history, set the baseline estimate
-            setEstimatedTokens(estimated_tokens);
-          } else {
-            // For incremental estimates (message, thought, tool_call, etc.), accumulate
-            setEstimatedTokens(prev => prev + estimated_tokens);
-          }
+        case 'user_message': {
+          // A user message sent into the open chat from outside this tab (an MCP client). The chat-id
+          // filter above already dropped other chats; it is checked again so a frame without a chat
+          // can never land in whatever chat is open. Nothing else is touched: no first-message flow, no
+          // readiness, no draft. The reply then arrives as the usual message/tool/thought frames.
+          const entry = userMessageFromFrame(data, activeChatId);
+          if (!entry) break;
+          setChatMessages(prev => [...prev, entry]);
+          setIsTyping(true); // the assistant is answering a turn this tab did not start
           break;
-          
+        }
+
         default:
           setChatMessages(prev => [...prev, { role: 'status', text: `Unknown: ${JSON.stringify(data)}` }]);
           break;

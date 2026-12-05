@@ -44,6 +44,14 @@ kg_models.__dict__['Base'] = Base
 kg_models.__dict__['models'] = mock_models
 spec_kg.loader.exec_module(kg_models)
 
+# Register the OAuth / MCP audit tables the same way.
+oauth_models_path = database_dir / "oauth_models.py"
+spec_oauth = importlib.util.spec_from_file_location("oauth_models", oauth_models_path)
+oauth_models = importlib.util.module_from_spec(spec_oauth)
+oauth_models.__dict__['Base'] = Base
+oauth_models.__dict__['models'] = mock_models
+spec_oauth.loader.exec_module(oauth_models)
+
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config

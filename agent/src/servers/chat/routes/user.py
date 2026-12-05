@@ -10,6 +10,7 @@ from events.resource_events import emit_resource_event
 from fastapi import APIRouter, Depends, HTTPException, status
 from middleware.auth_middleware import get_current_user
 from pydantic import BaseModel, Field
+from services.chat_history import list_user_chats
 from services.chat_service import ChatService
 from services.model_catalog import is_allowed_model, resolve_chat_model
 from services.user_mcp import (
@@ -107,7 +108,8 @@ async def get_user_chats(
 
     try:
         repository = await _ensure_db()
-        chats = await repository.get_user_chats(
+        chats = await list_user_chats(
+            repository,
             user_id=user_id,
             limit=limit,
             offset=offset,

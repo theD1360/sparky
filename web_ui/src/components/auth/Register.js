@@ -13,7 +13,7 @@ import {
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import { useAuth } from './AuthProvider';
-import { useNavigate, Link as RouterLink } from 'react-router-dom';
+import { useNavigate, useLocation, Link as RouterLink } from 'react-router-dom';
 import { SparkMark } from '../common';
 
 const Register = () => {
@@ -27,6 +27,7 @@ const Register = () => {
   const [loading, setLoading] = useState(false);
   const { register } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -51,7 +52,9 @@ const Register = () => {
 
     if (result.success) {
       // Redirect to login
-      navigate('/login', { state: { message: 'Registration successful. Please login.' } });
+      navigate('/login', {
+        state: { message: 'Registration successful. Please login.', from: location.state && location.state.from },
+      });
     } else {
       setError(result.error || 'Registration failed');
     }
@@ -181,7 +184,7 @@ const Register = () => {
         <Box sx={{ mt: 3, display: 'flex', flexDirection: 'column', gap: 1 }}>
           <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>
             Already have an account?{' '}
-            <Link component={RouterLink} to="/login">
+            <Link component={RouterLink} to="/login" state={location.state}>
               Log in
             </Link>
           </Typography>
