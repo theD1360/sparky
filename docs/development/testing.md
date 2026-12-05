@@ -82,4 +82,4 @@ pre-commit install --hook-type commit-msg
 
 ## Continuous integration
 
-The only workflow in the repository builds and publishes this documentation (`.github/workflows/docs.yml`). There is no workflow yet that runs the backend or frontend tests, so run them locally before you open a pull request.
+Two workflows run on pull requests. `.github/workflows/ci.yml` runs the web UI checks (`npx eslint src` and the Jest suite) and the agent tests that need no database: `tests/knowledge_graph`, then `tests/sparky`, `tests/server`, `tests/scheduled_tasks`, `tests/commands`, `tests/events`, `tests/badmcp`, `tests/cli` and `tests/prompts`, with some tests left out until they are fixed (see the comments in the file). The integration tests that need PostgreSQL do not run there. `.github/workflows/docs.yml` builds and publishes this documentation. Run the integration tests locally before you open a pull request.

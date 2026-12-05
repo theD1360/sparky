@@ -11,6 +11,8 @@ This page gives the conventions for changing Sparky: branches, commits, tests, d
 5. Remove temporary and one-off files before you commit. Do not commit `.env`, `agent/mcp.json` or any secret.
 6. Open a pull request against `main`.
 
+For the contributor guide, code of conduct, security reporting and support, see [CONTRIBUTING.md](https://github.com/theD1360/sparky/blob/main/CONTRIBUTING.md), [CODE_OF_CONDUCT.md](https://github.com/theD1360/sparky/blob/main/CODE_OF_CONDUCT.md), [SECURITY.md](https://github.com/theD1360/sparky/blob/main/SECURITY.md) and [SUPPORT.md](https://github.com/theD1360/sparky/blob/main/SUPPORT.md) in the repository root.
+
 ## License
 
 Sparky is under the [PolyForm Noncommercial License 1.0.0](https://github.com/theD1360/sparky/blob/main/LICENSE). Keep the `Required Notice:` line in `LICENSE` with any copy you share. Commercial use needs a separate license: see [COMMERCIAL.md](https://github.com/theD1360/sparky/blob/main/COMMERCIAL.md).
