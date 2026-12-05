@@ -798,6 +798,7 @@ class TurnRunner:
                     agent_called = True
                     if resume is not None:
                         resume_started = True
+                        resume = self._reject_stale_actions(bot, claimed, resume)
                         response = await bot.resume_approval(
                             resume,
                             source=source,
@@ -1312,6 +1313,36 @@ class TurnRunner:
             await self.reject_pending(user_id, chat_id, "approval expired", "expired")
             raise ApprovalError("expired", "The approval request expired")
         raise ApprovalError("not_found", "No approval is pending for this chat")  # pragma: no cover
+
+    @staticmethod
+    def _reject_stale_actions(
+        bot: Any, claimed: Optional[Dict[str, Any]], decisions: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """Turn an approval into a rejection when its tool no longer exists by that name.
+
+        A request created before tools were renamed (``git_git_add``) must never be
+        approved against whatever tool now carries that name or none: it is rejected.
+        """
+        actions = (claimed or {}).get("actions") or []
+        loaded = getattr(bot, "_loaded_tools", False)
+        if loaded is not None and not isinstance(loaded, (list, tuple)):
+            return decisions  # not a real bot (nothing to check against)
+        if len(actions) != len(decisions):
+            return decisions
+        from sparky.tool_names import live_tool_names
+
+        live = live_tool_names(loaded)
+        out = []
+        for action, decision in zip(actions, decisions):
+            name = action.get("name") if isinstance(action, dict) else None
+            if decision.get("type") == "approve" and name not in live:
+                decision = {
+                    "type": "reject",
+                    "message": f"The tool '{name}' no longer exists under that name "
+                    "(tools were renamed). Nothing was run; ask again if still needed.",
+                }
+            out.append(decision)
+        return out
 
     def _start_resume(
         self,

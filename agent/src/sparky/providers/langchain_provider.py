@@ -49,6 +49,7 @@ from ..gemini_schema import (
     gemini_automatic_function_calling_kwarg,
     tools_with_gemini_safe_arg_schemas,
 )
+from ..tool_names import is_researcher_tool
 from ..turn_notes import (
     CURRENT_TURN,
     NOTE_MARKER,
@@ -97,7 +98,6 @@ _TURN_SYSTEM_CONTEXT: contextvars.ContextVar[Optional[str]] = contextvars.Contex
 
 # Sub-agent used by research mode (``/research``).
 RESEARCHER_SUBAGENT_NAME = "researcher"
-RESEARCHER_TOOL_HINTS = ("fetch", "search", "duckduckgo")
 RESEARCHER_SYSTEM_PROMPT = (
     "You are a research assistant. You receive one focused research task. "
     "Search the web and read the relevant pages with your tools. Report concrete "
@@ -538,7 +538,7 @@ class LangChainProvider(LLMProvider):
         web_tools = [
             tool
             for tool in safe_tools
-            if any(hint in tool.name.lower() for hint in RESEARCHER_TOOL_HINTS)
+            if is_researcher_tool(tool)
         ]
         resolved: List[Dict[str, Any]] = []
         for spec in specs:

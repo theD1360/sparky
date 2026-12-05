@@ -51,6 +51,7 @@ function ChatHeader({
   maxTokens,
   isSmallMobile,
   learningEnabled = true,
+  hasUnread = false,
 }) {
   const used = Math.max(tokenUsage.total_tokens, estimatedTokens);
   return (
@@ -69,8 +70,16 @@ function ChatHeader({
     >
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
         {showSidebarToggle && (
-          <IconButton aria-label="Open sidebar" onClick={onToggleSidebar}>
+          <IconButton aria-label={hasUnread ? 'Open sidebar, unread messages' : 'Open sidebar'} onClick={onToggleSidebar} sx={{ position: 'relative' }}>
             <SidebarIcon />
+            {hasUnread && (
+              <Box
+                component="span"
+                aria-hidden="true"
+                data-testid="sidebar-unread-dot"
+                sx={{ position: 'absolute', top: 8, right: 8, width: 8, height: 8, borderRadius: '50%', bgcolor: 'primary.main' }}
+              />
+            )}
           </IconButton>
         )}
         {title && onOpenTitleMenu ? (

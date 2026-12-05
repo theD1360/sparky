@@ -88,6 +88,7 @@ describe('ApprovalCard trusted header', () => {
     expect(extraArgsOf(fake)).toBe('');
     expect(kindOf(fake)).toBe('file');
     expect(kindOf({ name: 'git_git_status' })).toBe('git');
+    expect(kindOf({ name: 'git_status' })).toBe('git');
     expect(kindOf({ name: 'digit_sum' })).toBe('other');
     expect(targetOf({ args: { path: '/p' } })).toBe('/p');
     expect(targetOf({ args: {} })).toBe('');

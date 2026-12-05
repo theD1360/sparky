@@ -7,7 +7,7 @@ the SQLAlchemy implementation details from the rest of the application.
 import json
 import logging
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import and_, bindparam, delete, func, or_, select, text, update
@@ -31,6 +31,15 @@ def _chunks(items: List[str], size: int = 1000):
     """Yield ``items`` in slices of ``size`` (keeps IN clauses under bind-parameter limits)."""
     for i in range(0, len(items), size):
         yield items[i : i + size]
+
+
+def _is_unread_candidate(props: Any) -> bool:
+    """A visible assistant text message (what the sidebar's unread indicator counts)."""
+    if not isinstance(props, dict):
+        return False
+    if props.get("internal") or props.get("role") != "model":
+        return False
+    return props.get("message_type", "message") == "message"
 
 
 class KnowledgeRepository:
@@ -3163,6 +3172,7 @@ class KnowledgeRepository:
                     "scheduled_task": props.get("scheduled_task"),
                     # "Don't learn from this chat" (default: learning on).
                     "learning_enabled": props.get("learning_enabled") is not False,
+                    "last_read_at": props.get("last_read_at"),
                 }
                 chats.append(chat_dict)
             chats.sort(
@@ -3172,7 +3182,121 @@ class KnowledgeRepository:
                 chats = chats[offset:]
             if limit:
                 chats = chats[:limit]
+            counts = await self._count_unread(
+                session,
+                {c["chat_id"]: c["last_read_at"] for c in chats if c["last_read_at"]},
+            )
+            for chat_dict in chats:
+                chat_dict["unread_count"] = counts.get(chat_dict["chat_id"], 0)
             return chats
+
+    @staticmethod
+    def _parse_naive_utc(value: Any) -> Optional[datetime]:
+        """A stored ``last_read_at`` as naive UTC (what ``Node.created_at`` holds)."""
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
+
+    async def _count_unread(
+        self, session: AsyncSession, last_read: Dict[str, Any]
+    ) -> Dict[str, int]:
+        """Per chat id: visible assistant messages saved after its ``last_read_at``.
+
+        Chats without a (valid) ``last_read_at`` are legacy chats and count as read.
+        """
+        marks = {
+            cid: dt
+            for cid, dt in ((c, self._parse_naive_utc(v)) for c, v in last_read.items())
+            if dt is not None
+        }
+        if not marks:
+            return {}
+        stmt = (
+            # Only the three JSON fields the rule needs, and only assistant rows:
+            # never the message bodies (a long chat can hold megabytes of text).
+            select(
+                Edge.source_id,
+                Node.created_at,
+                Node.properties["internal"],
+                Node.properties["message_type"],
+            )
+            .join(Node, Edge.target_id == Node.id)
+            .filter(
+                Edge.source_id.in_([f"chat:{cid}" for cid in marks]),
+                Edge.edge_type == "CONTAINS",
+                Node.node_type == "ChatMessage",
+                Node.created_at > min(marks.values()),
+                Node.properties["role"].as_string() == "model",
+            )
+        )
+        counts: Dict[str, int] = {}
+        for source_id, created_at, internal, message_type in (
+            await session.execute(stmt)
+        ).all():
+            cid = source_id[len("chat:"):]
+            if cid not in marks or created_at is None or created_at <= marks[cid]:
+                continue
+            props: Dict[str, Any] = {"role": "model", "internal": internal}
+            if message_type is not None:  # absent means a plain message
+                props["message_type"] = message_type
+            if _is_unread_candidate(props):
+                counts[cid] = counts.get(cid, 0) + 1
+        return counts
+
+    async def set_chat_last_read(
+        self, chat_id: str, when: Optional[datetime] = None
+    ) -> Optional[Node]:
+        """Persist the chat's ``last_read_at`` (naive UTC; default now).
+
+        Does not touch ``updated_at``, so reading a chat never reorders the list.
+        """
+        stamp = (when or datetime.utcnow()).replace(tzinfo=None)
+        chat_node_id = f"chat:{chat_id}"
+        async with self.db_manager.get_session() as session:
+            result = await session.execute(select(Node).filter(Node.id == chat_node_id))
+            db_node = result.scalar_one_or_none()
+            if not db_node:
+                return None
+            props = dict(db_node.properties or {})
+            props["last_read_at"] = stamp.isoformat()
+            db_node.properties = props
+            flag_modified(db_node, "updated_at")  # sent as-is: no onupdate bump
+            flag_modified(db_node, "properties")
+            await session.commit()
+            await session.refresh(db_node)
+            session.expunge(db_node)
+            return db_node
+
+    async def mark_chat_unread(self, chat_id: str) -> Optional[Node]:
+        """Set ``last_read_at`` just before the chat's newest assistant message.
+
+        With no assistant message there is nothing to mark; the chat node is returned
+        unchanged. None if the chat does not exist.
+        """
+        chat_node_id = f"chat:{chat_id}"
+        async with self.db_manager.get_session() as session:
+            stmt = (
+                select(Node.properties, Node.created_at)
+                .join(Edge, Edge.target_id == Node.id)
+                .filter(
+                    Edge.source_id == chat_node_id,
+                    Edge.edge_type == "CONTAINS",
+                    Node.node_type == "ChatMessage",
+                )
+            )
+            newest = None
+            for props, created_at in (await session.execute(stmt)).all():
+                if created_at and _is_unread_candidate(props):
+                    newest = max(newest, created_at) if newest else created_at
+        if newest is None:
+            return await self.get_node(chat_node_id)
+        return await self.set_chat_last_read(chat_id, newest - timedelta(microseconds=1))
 
     async def create_chat(
         self, chat_id: str, chat_name: str, user_id: str
@@ -3198,7 +3322,14 @@ class KnowledgeRepository:
             node_type="Chat",
             label=chat_name,
             content=f"Chat created at {datetime.utcnow().isoformat()}",
-            properties={"chat_id": chat_id, "chat_name": chat_name, "user_id": user_id},
+            properties={
+                "chat_id": chat_id,
+                "chat_name": chat_name,
+                "user_id": user_id,
+                # New chats start read: replies saved from now on count as unread until
+                # the user views the chat. (Chats without it are legacy and count as read.)
+                "last_read_at": datetime.utcnow().isoformat(),
+            },
         )
         await self.add_edge(
             source_id=chat_node_id, target_id=user_node_id, edge_type="BELONGS_TO"

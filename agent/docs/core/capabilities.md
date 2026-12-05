@@ -21,8 +21,10 @@ permissions (and what they do not cover) and the call limits.
 | `git` | Official git MCP: status, diff, log, commit, branch, checkout. |
 | `fetch` | Official fetch MCP: read a URL as markdown. |
 | `time` | Official time MCP: current time and time-zone conversion. |
-| `duckduckgo` | DuckDuckGo web search. |
+| `duckduckgo` | DuckDuckGo web search (tool `web_search`). |
 | `knowledge` | Workflows (`save_workflow`, ...). |
+
+Tools are exposed under short names (`fetch`, `git_status`, `web_search`); see [tool_names.md](tool_names.md).
 
 ## In-process memory tools
 

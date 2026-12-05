@@ -304,6 +304,16 @@ export const setChatLearning = async (userId, chatId, enabled) =>
   });
 
 /**
+ * Mark a chat read (`unread` false: last_read_at = now) or unread again (`unread` true).
+ * @returns {Promise<{chat_id: string, read: boolean}>}
+ */
+export const setChatRead = async (userId, chatId, unread = false) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/chats/${encodeURIComponent(chatId)}/read`, {
+    method: unread ? 'DELETE' : 'POST',
+    fallback: 'Failed to update the read state of this chat',
+  });
+
+/**
  * List system + personal MCP servers for the user
  * @param {string} userId
  * @returns {Promise<{system: Array, extra: Array}>}

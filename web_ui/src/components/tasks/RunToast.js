@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { Alert, Button, Snackbar } from '@mui/material';
 import { useRunNotifications } from '../../query/hooks/useRunNotifications';
 import { isFailedRun } from '../../utils/taskRuns';
+import { stackedSnackbarSx, toastAlertSx } from '../common/ToastStack';
 
 /** The toast text for a finished run. */
 export const runToastMessage = (run) => `${run.task_name || 'Task'} ${isFailedRun(run) ? 'failed' : 'finished'}`;
@@ -36,13 +37,13 @@ function RunToast({ onOpenChat }) {
           },
         },
       }}
-      anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      sx={stackedSnackbarSx}
     >
       {run ? (
         <Alert
           severity={isFailedRun(run) ? 'error' : 'success'}
           variant="outlined"
-          sx={{ bgcolor: 'background.paper', alignItems: 'center' }}
+          sx={toastAlertSx}
           action={
             run.chat_id ? (
               <Button
