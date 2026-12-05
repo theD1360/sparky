@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any, List, Optional
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import fakeredis
 import pytest
@@ -256,6 +256,7 @@ async def test_worker_run_uses_its_own_thread_and_no_persona(monkeypatch, enqueu
         "do the chore",
         extra_system_context="FRAMING",
         thread_id="chat-1:task:t9",
+        runtime=ANY,
     )
     args = enqueue.await_args.args
     assert args[0] == "chat-1:task:t9" and args[3] is None

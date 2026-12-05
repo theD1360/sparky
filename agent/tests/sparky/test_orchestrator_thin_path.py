@@ -6,7 +6,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 from typing import Any, List
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import fakeredis
 import pytest
@@ -113,7 +113,8 @@ async def test_send_message_uses_thread_and_context_not_pre_search(
 
     assert text == "answer"
     assembler.assemble.assert_awaited_once_with(
-        "alice", "hello there", extra_system_context="EXTRA", thread_id="chat-1"
+        "alice", "hello there", extra_system_context="EXTRA", thread_id="chat-1",
+        runtime=ANY,
     )
     kwargs = provider.send_message.await_args.kwargs
     assert provider.send_message.await_args.args == ("hello there",)
@@ -263,7 +264,8 @@ async def test_research_turn_enqueues_once_with_research_mode(monkeypatch, enque
     assert "researcher" in sent and "source URL" in sent
     assert not sent.startswith("/research")
     assembler.assemble.assert_awaited_once_with(
-        "alice", "what is pgvector?", extra_system_context=None, thread_id="chat-1"
+        "alice", "what is pgvector?", extra_system_context=None, thread_id="chat-1",
+        runtime=ANY,
     )
 
 
@@ -441,7 +443,8 @@ async def test_synthetic_agent_user_is_not_passed_to_the_compiler(monkeypatch, e
     await settle(bot)
     enqueue.assert_awaited_once_with("chat-1", "ckpt-1", "chat", None)
     assembler.assemble.assert_awaited_once_with(
-        None, "do the task", extra_system_context=None, thread_id="chat-1"
+        None, "do the task", extra_system_context=None, thread_id="chat-1",
+        runtime=ANY,
     )
 
 

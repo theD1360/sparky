@@ -126,6 +126,11 @@ class AgentOrchestrator:
         self._thread_id: Optional[str] = None  # LangGraph thread (chat id)
         self._user_id: Optional[str] = None
         self._autonomous = False  # worker run: no persona read or learned
+        # Set for good once this chat object has handled an MCP-sourced turn: it
+        # never writes the self-model again (fail closed, even if the durable
+        # marker could not be written).
+        self._self_blocked = False
+        self._self_store: Optional[Any] = None  # KGStore for the taint marker
         self._loaded_tools: Optional[list] = None  # last tools the agent was built with
         self._chat_started = False
         # Set while the turn waits for the user's approval (``{"actions": [...]}``).
@@ -940,6 +945,88 @@ class AgentOrchestrator:
             return None
         return self._user_id
 
+    def _runtime_facts(self) -> Dict[str, Any]:
+        """Facts the code knows for certain about this turn (the "Runtime" lines of
+        the context block): the model id serving it, the backend mode, whether shell
+        commands need approval. Never raises; unknown values are left out."""
+        try:
+            from .agent_runtime import (
+                BACKEND_SHELL,
+                agent_backend_mode,
+                build_interrupt_on,
+            )
+
+            config = getattr(self.provider, "config", None)
+            unattended = bool(getattr(config, "unattended", False))
+            backend = getattr(config, "backend_mode", None) or agent_backend_mode()
+            if unattended and backend == BACKEND_SHELL:
+                backend = "filesystem"  # an unattended run never gets the shell
+            model = getattr(config, "model_name", None)
+            return {
+                "model": model if isinstance(model, str) else None,
+                "backend": backend,
+                "shell_approval": build_interrupt_on(backend, unattended) is not None,
+            }
+        except Exception:
+            logger.debug("Could not determine runtime facts", exc_info=True)
+            return {}
+
+    def _get_self_store(self) -> Any:
+        if self._self_store is None:
+            from knowledge_graph.store import KGStore
+
+            self._self_store = KGStore(get_database_manager())
+        return self._self_store
+
+    def _is_mcp_source(self) -> bool:
+        source = self._current_source
+        return isinstance(source, dict) and source.get("kind") == "mcp"
+
+    def _self_writes_allowed(self) -> bool:
+        """May ``remember(about="self")`` write during this turn? Only an attended
+        chat turn of a real user that is not MCP-sourced (the thread's durable
+        taint marker is checked again by the writer)."""
+        config = getattr(self.provider, "config", None)
+        return bool(
+            not self._autonomous
+            and not self._self_blocked
+            and not self._is_mcp_source()
+            and not getattr(config, "unattended", False)
+            and self._context_user_id()
+        )
+
+    async def _taint_self_evidence(self) -> None:
+        """An MCP-sourced turn: the thread never contributes self-model evidence.
+
+        Blocks self writes for this chat object first, then records the marker
+        durably in Postgres (Redis without a TTL is only the fallback). Never
+        raises; if neither store takes the marker the block still holds here and
+        the compiler, which cannot read a marker, is the remaining line.
+        """
+        self._self_blocked = True
+        try:
+            await self._get_self_store().mark_thread_tainted(self._thread_id, "mcp")
+            return
+        except Exception as e:
+            logger.error(
+                "Could not durably mark thread %s as MCP-sourced (%s); trying Redis",
+                self._thread_id, e,
+            )
+        try:
+            from knowledge_graph.self_model import SELF_TAINT_KEY_PREFIX
+
+            await asyncio.to_thread(
+                self._get_redis().set,
+                f"{SELF_TAINT_KEY_PREFIX}{self._thread_id}",
+                "mcp",
+            )
+        except Exception as e:
+            logger.error(
+                "Could not mark thread %s as MCP-sourced anywhere: %s; self writes "
+                "stay blocked for this chat",
+                self._thread_id, e,
+            )
+
     async def _seed_messages(self) -> Optional[List[Any]]:
         """Prior chat text for a thread that has no checkpoint yet (legacy chats).
 
@@ -1000,6 +1087,8 @@ class AgentOrchestrator:
         # Store file_id temporarily for use by event handlers
         self._current_file_id = file_id
         self._current_source = source
+        if isinstance(source, dict) and source.get("kind") == "mcp":
+            await self._taint_self_evidence()
 
         # Research mode is decided before middlewares so `/research` is not
         # mistaken for an MCP prompt command.
@@ -1049,8 +1138,12 @@ class AgentOrchestrator:
             context_query,
             extra_system_context=extra_system_context,
             thread_id=self._thread_id,
+            runtime=self._runtime_facts(),
         )
 
+        logger.debug(
+            "Turn system context for thread %s: %d chars", self._thread_id, len(system_context)
+        )
         self.pending_interrupt = None
         self._turn_system_context = system_context
         self._turn_text = research_question if research_question is not None else message
@@ -1072,6 +1165,7 @@ class AgentOrchestrator:
         """Run ``call`` (a provider turn or resume) with the turn's ContextVars set, then
         finish the turn: events, token usage and the background compile."""
         from knowledge_graph.recall import (
+            CURRENT_SELF_WRITES_OK,
             CURRENT_THREAD_ID,
             CURRENT_USER_ID,
             CURRENT_USER_TEXT,
@@ -1084,6 +1178,9 @@ class AgentOrchestrator:
         # `remember` tool only stores what this text supports.
         thread_token = CURRENT_THREAD_ID.set(self._thread_id)
         text_token = CURRENT_USER_TEXT.set(self._turn_text)
+        # Set explicitly per top-level turn (the default is False): only an
+        # attended, non-MCP turn may write self notes.
+        self_token = CURRENT_SELF_WRITES_OK.set(self._self_writes_allowed())
         try:
             response = await call()
             response = await self._reject_pauses(response)
@@ -1101,6 +1198,7 @@ class AgentOrchestrator:
             CURRENT_USER_ID.reset(user_token)
             CURRENT_USER_TEXT.reset(text_token)
             CURRENT_THREAD_ID.reset(thread_token)
+            CURRENT_SELF_WRITES_OK.reset(self_token)
         self._history_checked = True
 
         # Tool/thought rows are written in the background; wait (bounded) for them
@@ -1192,11 +1290,14 @@ class AgentOrchestrator:
         await self._drain_writer()
         self._current_source = source
         self.pending_interrupt = None
+        if self._is_mcp_source():
+            await self._taint_self_evidence()
         system_context = await self.context_assembler.assemble(
             self._context_user_id(),
             self._turn_query,
             extra_system_context=self._turn_extra_context,
             thread_id=self._thread_id,
+            runtime=self._runtime_facts(),
         )
         self._turn_system_context = system_context
         executed_tool_calls: list = []

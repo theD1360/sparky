@@ -1,4 +1,4 @@
-"""SQLAlchemy models for the two-namespace knowledge graph (kg_nodes, kg_edges)."""
+"""SQLAlchemy models for the three-namespace knowledge graph (kg_nodes, kg_edges)."""
 
 # Import Base - handle both package import and migrations/env.py importlib loading.
 # When loaded via importlib (migrations), Base is injected into module __dict__ by env.py.
@@ -34,7 +34,7 @@ try:
 except ImportError:
     PGVECTOR_AVAILABLE = False
 
-KG_NAMESPACES = ("domain", "persona")
+KG_NAMESPACES = ("domain", "persona", "self")
 
 EMBEDDING_DIM = int(os.getenv("SPARKY_EMBEDDING_DIM") or 768)
 
@@ -50,7 +50,7 @@ def _namespace_enum() -> sa.Enum:
 
 
 class KGNode(Base):
-    """A knowledge graph node in the 'domain' or 'persona' namespace."""
+    """A knowledge graph node in the 'domain', 'persona' or 'self' namespace."""
 
     __tablename__ = "kg_nodes"
 

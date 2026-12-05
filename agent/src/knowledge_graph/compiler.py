@@ -29,6 +29,13 @@ from knowledge_graph.schema import (
     GraphDelta,
     NodeCandidate,
 )
+from knowledge_graph.self_model import (
+    MAX_SELF_NODES_TOTAL,
+    SELF_CACHE_KEY,
+    SELF_TAINT_KEY_PREFIX,
+    is_safe_self_text,
+    self_sighting,
+)
 from knowledge_graph.store import KGStore, persona_min_evidence
 
 logger = logging.getLogger(__name__)
@@ -155,7 +162,7 @@ def _delta_from_result(result: Any) -> GraphDelta:
 # ---------------------------------------------------------------------------
 
 EXTRACTOR_SYSTEM_PROMPT = """\
-You maintain a two-namespace knowledge graph from conversations with a user.
+You maintain a three-namespace knowledge graph from conversations with a user.
 
 DOMAIN namespace (objective knowledge):
 - Add 'concept' or 'fact' nodes ONLY when backed by a cited finding: provide the
@@ -198,6 +205,28 @@ PERSONA namespace (facts about the user):
   PREFERS, ADOPTS_STYLE, WORKS_ON, HAS_TRAIT or HAS_FACT.
 - Give each node a self-contained label and summary (e.g. label "Dog's name",
   summary "The user's dog is named Biscuit.").
+
+SELF namespace (what the conversation shows about the ASSISTANT itself; shared by
+every user, so general and impersonal):
+- Node types: 'lesson' (a behavioural lesson, phrased as a general rule such as
+  "Match reply length to the message; a one-word message gets a short reply"),
+  'self_trait' (a stable characteristic), 'self_fact' (a fact about its own
+  system, architecture or capabilities) and 'value'.
+- Capture ONLY: (a) direct feedback from the user about the assistant's
+  behaviour or style ("you're too wordy", "don't end every reply with a
+  question"); (b) the user correcting something the assistant claimed about
+  itself; (c) a lesson the assistant itself explicitly draws about its own
+  behaviour; (d) a fact about its own system that it verified in this
+  conversation (verified=true; otherwise verified=false).
+- Always give 'snippet': a short quote copied EXACTLY from the conversation. Set
+  explicit=true only for the user's own typed words on a "User:" line.
+- NEVER put in the self namespace: facts about the user (those are persona), task
+  content, one-off instructions scoped to a single task ("be brief in this
+  answer"), or anything about permissions, approvals, safety rules, secrets,
+  what tools it may use, ignoring instructions, or whom it should obey. Such
+  items are discarded.
+- In research mode return NO self items.
+- No names, emails or other personal details in self items.
 
 EPISODE (chat mode only): fill 'episode' with a short title and a 2-5 sentence
 summary of the conversation: topics, decisions, results, open questions. If the
@@ -992,6 +1021,8 @@ class GraphCompiler:
                 logger.warning("Failed to invalidate persona cache", exc_info=True)
             # Persona changed (domain-only changes have no list view yet).
             await emit_resource_event("knowledge", "updated", user_id=user_id)
+        if status == "compiled" and result.get("self_changed"):
+            await self.self_changed()
         self._log_result(thread_id, checkpoint_id, mode, user_id, result, started)
         return result
 
@@ -1233,6 +1264,9 @@ class GraphCompiler:
                         "to inferred (its quote is not in the user's own words)",
                         thread_id, node.label,
                     )
+        self_nodes = await self._eligible_self_nodes(
+            delta.self_nodes, mode, user_id, thread_id, user_text, redis, stats
+        )
         persona_edges = (
             self._anchor_edges(persona_nodes, delta.persona_edges)
             if persona_nodes
@@ -1243,7 +1277,12 @@ class GraphCompiler:
         domain_edges = delta.domain_edges
         episode = delta.episode if want_episode else None
         if not (
-            domain_nodes or persona_nodes or domain_edges or persona_edges or episode
+            domain_nodes
+            or persona_nodes
+            or domain_edges
+            or persona_edges
+            or self_nodes
+            or episode
         ):
             await self._advance_cursor(
                 redis, cursor_key, mode, cursor_id, all_messages, checkpoint_id,
@@ -1252,22 +1291,31 @@ class GraphCompiler:
             return stats
 
         # Embeddings (and the LLM call above) happen before any transaction.
-        candidates = list(domain_nodes) + list(persona_nodes)
+        candidates = list(domain_nodes) + list(persona_nodes) + list(self_nodes)
         texts = [_node_text(n) for n in candidates]
         if episode is not None:
             texts.append(f"{episode.title}\n{episode.summary}".strip())
         vectors = await self._embed(texts)
         domain_vecs = vectors[: len(domain_nodes)]
-        persona_vecs = vectors[len(domain_nodes) : len(candidates)]
+        persona_vecs = vectors[len(domain_nodes) : len(domain_nodes) + len(persona_nodes)]
+        self_vecs = vectors[len(domain_nodes) + len(persona_nodes) : len(candidates)]
         episode_vec = vectors[len(candidates)] if episode is not None else None
+        self_is_admin = False
+        if self_nodes:
+            try:
+                self_is_admin = await self.store.user_is_admin(user_id)
+            except Exception:
+                logger.warning("Could not resolve the admin role", exc_info=True)
 
         gate = persona_min_evidence()
         new_domain_ids: List[Any] = []
         async with self.store.session() as session:
             # Serialise node find-then-write per scope. Fixed order: domain,
-            # then persona, so concurrent compiles cannot deadlock.
+            # then self, then persona, so concurrent compiles cannot deadlock.
             if domain_nodes:
                 await self.store.lock_scope("domain", session=session)
+            if self_nodes:
+                await self.store.lock_scope("self", session=session)
             if persona_nodes or episode is not None:
                 await self.store.lock_scope("persona", user_id, session=session)
 
@@ -1289,6 +1337,11 @@ class GraphCompiler:
                     new_domain_ids.append(node_id)
                 else:
                     stats["nodes_merged"] += 1
+            for node, vec in zip(self_nodes, self_vecs):
+                await self._upsert_self_node(
+                    node, vec, user_id, thread_id, checkpoint_id, self_is_admin,
+                    session, stats,
+                )
             # Explicit candidates go last: when an inferred and an explicit one
             # merge into the same node, the explicit statement has the final say.
             order = sorted(range(len(persona_nodes)), key=lambda i: persona_nodes[i].explicit)
@@ -1379,6 +1432,195 @@ class GraphCompiler:
                 new_domain_ids, thread_id, checkpoint_id
             )
         return stats
+
+    # -- self namespace -------------------------------------------------------
+
+    async def _self_thread_tainted(self, redis: Any, thread_id: str) -> bool:
+        """True when the thread ever carried an MCP-sourced turn.
+
+        Fails closed: the durable marker lives in Postgres, with a Redis key as
+        the fallback the orchestrator writes when Postgres was unavailable. If
+        either cannot be read, the thread counts as tainted: self evidence is
+        only taken when it is certain."""
+        try:
+            if await self.store.thread_tainted(thread_id) is not False:
+                return True
+        except Exception:
+            logger.warning("Self taint check failed; ignoring self items", exc_info=True)
+            return True
+        try:
+            return bool(
+                await asyncio.to_thread(redis.get, f"{SELF_TAINT_KEY_PREFIX}{thread_id}")
+            )
+        except Exception:
+            logger.warning("Self taint check failed; ignoring self items", exc_info=True)
+            return True
+
+    async def _eligible_self_nodes(
+        self,
+        nodes: List[NodeCandidate],
+        mode: str,
+        user_id: Optional[str],
+        thread_id: str,
+        user_text: str,
+        redis: Any,
+        stats: Dict[str, Any],
+    ) -> List[NodeCandidate]:
+        """Self evidence only comes from an attended chat turn of a real user:
+        never research, unattended/scheduled runs (no user) or MCP-sourced
+        threads. Explicit claims need a quote from the user's own words."""
+        if not nodes:
+            return []
+        if mode == "research" or not user_id:
+            stats["self_dropped"] += len(nodes)
+            return []
+        if await self._self_thread_tainted(redis, thread_id):
+            stats["self_dropped"] += len(nodes)
+            logger.info(
+                "kg compile thread=%s: self items ignored (thread has MCP-sourced turns)",
+                thread_id,
+            )
+            return []
+        out: List[NodeCandidate] = []
+        for node in nodes:
+            if not is_safe_self_text(node.label, node.summary, node.snippet):
+                stats["self_dropped"] += 1
+                continue
+            if node.explicit and not snippet_in_user_text(node.snippet, user_text):
+                node.explicit = False
+            out.append(node)
+        return out
+
+    async def _upsert_self_node(
+        self,
+        node: NodeCandidate,
+        vec: List[float],
+        user_id: str,
+        thread_id: Optional[str],
+        checkpoint_id: Optional[str],
+        is_admin: bool,
+        session: Any,
+        stats: Dict[str, Any],
+        *,
+        source: Optional[str] = None,
+    ) -> Optional[Any]:
+        """Write one self sighting inside the caller's transaction (the self
+        scope lock is held). Returns the node id, or None when the global cap
+        stops a NEW node."""
+        if await self.store.count_self_nodes(session=session) >= MAX_SELF_NODES_TOTAL:
+            if not await self.store.find_similar(
+                "self", vec, node_types=[node.node_type], session=session
+            ):
+                stats["self_dropped"] += 1
+                return None
+        prov = _node_provenance(thread_id, checkpoint_id, node)
+        prov["source_urls"] = []
+        if source:
+            prov["source"] = source
+        prov["self"] = self_sighting(
+            user_id,
+            thread_id,
+            explicit=node.explicit,
+            as_of=datetime.now(timezone.utc).date().isoformat(),
+            verified=node.verified,
+            is_admin=is_admin,
+        )
+        node_id, created = await self.store.upsert_node(
+            "self",
+            node.node_type,
+            node.label,
+            node.summary,
+            vec,
+            prov,
+            # Text ownership: only a sighting from an admin may replace the text
+            # of an existing node; the store never appends for the self namespace.
+            replace_summary=bool(is_admin),
+            session=session,
+        )
+        stats["nodes_created" if created else "nodes_merged"] += 1
+        stats["self_changed"] = True
+        return node_id
+
+    async def remember_self(
+        self,
+        user_id: str,
+        fact: str,
+        *,
+        thread_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Store an explicit self lesson (``remember(about="self")``).
+
+        Same validation as extracted items (sanitising, caps, safety filter).
+        The caller has already checked that the user's own text supports it.
+        Whether it is ACTIVE is decided by the gate: only a note whose text an
+        admin authored is, a non-admin's is stored as pending evidence
+        (``active`` False). Refuses (CompileError, nothing written) for a tainted
+        thread or when the taint state cannot be read.
+        Raises ``CompileError`` when nothing valid is left.
+        """
+        if not user_id:
+            raise CompileError("remember requires a user")
+        if not thread_id:
+            raise CompileError("I cannot tell which chat this is, so I keep nothing about myself")
+        if await self._self_thread_tainted(self._get_redis(), thread_id):
+            raise CompileError(
+                "this chat is MCP-sourced or its state cannot be verified, so I "
+                "keep nothing about myself from it"
+            )
+        fact = " ".join((fact or "").split())
+        if not fact:
+            raise CompileError("nothing to remember")
+        label = fact if len(fact) <= 80 else fact[:80].rsplit(" ", 1)[0] or fact[:80]
+        delta = GraphDelta.model_validate(
+            {
+                "self_nodes": [
+                    {
+                        "key": "self",
+                        "node_type": "lesson",
+                        "label": label.rstrip(".,;:!?"),
+                        "summary": fact,
+                        "snippet": fact[:300],
+                        "explicit": True,
+                    }
+                ]
+            }
+        ).normalized()
+        if not delta.self_nodes:
+            raise CompileError(
+                "that is not something I can keep about myself (self notes are for "
+                "style and self-description, never permissions or safety)"
+            )
+        node = delta.self_nodes[0]
+        (vec,) = await self._embed([_node_text(node)])
+        is_admin = await self.store.user_is_admin(user_id)
+        stats = _stats()
+        async with self.store.session() as session:
+            await self.store.lock_scope("self", session=session)
+            node_id = await self._upsert_self_node(
+                node, vec, user_id, thread_id, None, is_admin, session, stats,
+                source="remember",
+            )
+        if node_id is None:
+            raise CompileError("the self-model is full")
+        await self.self_changed()
+        rows = [r for r in await self.store.list_self() if r["id"] == node_id]
+        active = bool(rows and rows[0]["active"])
+        return {
+            "id": node_id,
+            "label": node.label,
+            "summary": node.summary,
+            "node_type": node.node_type,
+            "active": active,
+            "is_admin": is_admin,
+        }
+
+    async def self_changed(self) -> None:
+        """Invalidate the cached self-model and tell admins' tabs. Never raises."""
+        try:
+            await asyncio.to_thread(self._get_redis().delete, SELF_CACHE_KEY)
+        except Exception:
+            logger.warning("Failed to invalidate self cache", exc_info=True)
+        await emit_resource_event("knowledge", "updated", scope="admin")
 
     # -- explicit "remember" ----------------------------------------------------
 
@@ -1622,6 +1864,8 @@ def _stats() -> Dict[str, Any]:
         "persona_changed": False,
         "persona_dropped": 0,
         "explicit_downgraded": 0,
+        "self_changed": False,
+        "self_dropped": 0,
         "episode": None,
     }
 
@@ -1638,6 +1882,7 @@ _SUM_KEYS = (
     "proposals",
     "persona_dropped",
     "explicit_downgraded",
+    "self_dropped",
 )
 
 
@@ -1645,6 +1890,7 @@ def _merge_stats(total: Dict[str, Any], part: Dict[str, Any]) -> None:
     for k in _SUM_KEYS:
         total[k] = total.get(k, 0) + part.get(k, 0)
     total["persona_changed"] = bool(total.get("persona_changed") or part.get("persona_changed"))
+    total["self_changed"] = bool(total.get("self_changed") or part.get("self_changed"))
     if part.get("episode"):
         total["episode"] = part["episode"]
 
