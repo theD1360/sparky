@@ -57,6 +57,8 @@ A `resource_event` frame tells every open tab that a stored resource changed, so
 | `user` | `created`, `updated`, `deleted` | user id | `admin`; `updated` also goes to the user's own tabs (`user` scope) when roles or active/verified status change |
 | `knowledge` | `updated` (persona changed after a graph compile) | null | `user` |
 | `oauth_app` | `created` (an app finished connecting through OAuth), `deleted` (the user or the app revoked its access) | OAuth client id | `user` (not part of the reconnect resync: refetch `GET /api/oauth/apps` after a reconnect) |
+| `scheduled_task` | `created`, `updated` (task row changed: edited, paused, claimed by the scheduler, run finished), `deleted` | task id | `user` (refetch `GET /api/scheduled-tasks`) |
+| `scheduled_task_run` | `updated` (a run was created or changed status) | run id | `user` (refetch the runs feed, and the chat list: a finished run has a chat) |
 
 **Scopes.** `user` events go to all authenticated sockets of the owning user. `admin` events go to all authenticated sockets of every connected user who has the `admin` role. Only sockets that connected with a verified token receive `resource_event` frames; a socket opened with the deprecated bare `user_id` never does (ordinary chat frames are unaffected), and such a connect never changes a user's cached roles. Roles are recorded at authenticated connect time and forgotten on the user's last disconnect; the role assign/remove, deactivate and delete routes also update the cache in-process, so a revoked admin stops receiving admin-scope events at once and a new admin starts.
 

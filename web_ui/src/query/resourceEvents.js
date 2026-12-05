@@ -9,7 +9,7 @@ import { qk } from './keys';
  * invalidates everything after each WebSocket reconnect (see App.js).
  */
 
-export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app'];
+export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run'];
 export const ACTIONS = ['created', 'updated', 'deleted', 'archived', 'unarchived', 'reloaded'];
 
 /** Pull the payload out of a frame (or a bare payload); null when it is not a usable event. */
@@ -54,6 +54,20 @@ export function invalidationsFor(event, { userId } = {}) {
       break;
     case 'oauth_app':
       if (userId) keys.push(qk.oauthApps(userId));
+      break;
+    case 'scheduled_task':
+      if (userId) keys.push(qk.scheduledTasks(userId), qk.scheduledTaskRunFeed(userId));
+      break;
+    case 'scheduled_task_run':
+      // A run changed: its task's last status, the run lists, the feed, and the chat list (a run makes a chat).
+      if (userId) {
+        keys.push(
+          qk.scheduledTasks(userId),
+          qk.scheduledTaskRuns(userId),
+          qk.scheduledTaskRunFeed(userId),
+          qk.chats.all(userId)
+        );
+      }
       break;
     case 'knowledge':
       // Reserved: no knowledge queries exist yet. Add their keys here when they do.

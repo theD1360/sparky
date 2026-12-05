@@ -20,11 +20,11 @@ Chat server still hosts the WebSocket API and relays worker events from `REDIS_E
 
 ## Architecture
 
-1. Producers (CLI, MCP `add_task`, scheduler) call `enqueue_agent_task` → persist pending Task → `dispatch_async(RunAgentTaskCommand)`.
+1. Producers (CLI) call `enqueue_agent_task` → persist pending Task → `dispatch_async(RunAgentTaskCommand)`.
 2. Worker reads the Redis Stream via a consumer group (`XREADGROUP`, reclaiming stale entries with `XAUTOCLAIM`), acks on completion, claims the Task (`pending` → `in_progress`), runs `AgentTaskExecutor`.
 3. Progress events publish to Redis pub/sub; chat server forwards to WebSockets.
 4. The chat server (or a worker task run) enqueues `CompileGraphCommand(thread_id, checkpoint_id, mode, user_id)` after a turn when a compile is due (research turn, history compaction, or every `SPARKY_COMPILE_EVERY_TURNS` turns). `CompileGraphHandler` runs `GraphCompiler.compile`, never raises and returns a `compiled`, `skipped` or `failed` status. The worker acknowledges every command whether or not it succeeded, so failed compile jobs are not retried. Details: [two_tier_memory.md](../architecture/two_tier_memory.md).
-5. Worker also ticks `scheduled_tasks.yaml` and periodically reconciles stuck pending Tasks.
+5. Worker also sweeps due user scheduled tasks (see `docs/core/scheduled_tasks.md`) and periodically reconciles stuck pending Tasks.
 
 ## Key modules
 

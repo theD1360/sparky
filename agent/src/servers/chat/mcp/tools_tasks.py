@@ -1,5 +1,5 @@
-"""Scheduled-task tools, written against ``ScheduledTaskService`` (a separate feature
-registers the implementation; until then every tool answers ``not_available``)."""
+"""Scheduled-task tools, written against ``ScheduledTaskService`` (registered at server
+startup; with none registered every tool answers ``not_available``)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from services.scheduled_tasks_protocol import (
 
 from .tooling import ToolError, mcp_tool, principal
 
-MAX_PROMPT_CHARS = 20_000
+MAX_PROMPT_CHARS = 8_000
 
 
 def _service() -> ScheduledTaskService:
@@ -46,7 +46,7 @@ async def create_scheduled_task(
     timezone: Optional[str] = None,
     enabled: bool = True,
 ) -> dict[str, Any]:
-    """Create a scheduled task: the agent runs `prompt` on `schedule` (a cron expression) as you."""
+    """Create a scheduled task: the agent runs `prompt` on `schedule` (a 5-field cron expression, at least 15 minutes apart) as you, unattended."""
     service = _service()
     if len(prompt) > MAX_PROMPT_CHARS:
         raise ToolError("invalid_argument", f"prompt is longer than {MAX_PROMPT_CHARS} characters")
@@ -94,4 +94,12 @@ async def delete_scheduled_task(task_id: str) -> dict[str, Any]:
 async def run_scheduled_task_now(task_id: str) -> dict[str, Any]:
     """Run one of your scheduled tasks right now; returns the run id."""
     service = _service()
-    return {"ok": True, "task_id": task_id, "run_id": await _call(service.run_now(principal().user_id, task_id))}
+    return {"ok": True, "task_id": task_id, "run_id": await _call(service.run_now(principal().user_id, task_id, trigger="mcp"))}
+
+
+@mcp_tool(scope="tasks", read_only=True)
+async def list_scheduled_task_runs(task_id: str, limit: int = 20) -> dict[str, Any]:
+    """List the latest runs of one of your scheduled tasks (newest first); each has a status and the chat_id of its result."""
+    service = _service()
+    limit = max(1, min(int(limit), 100))
+    return {"runs": await _call(service.list_runs(principal().user_id, task_id, limit))}

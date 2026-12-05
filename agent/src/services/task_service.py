@@ -202,21 +202,6 @@ class TaskService:
         metadata = task.get("metadata", {})
         return metadata.get("scheduled_task_name")
 
-    async def get_last_scheduled_task_execution(
-        self, scheduled_task_name: str
-    ) -> Optional[datetime]:
-        """Get the creation time of the last task for a scheduled task name.
-
-        Args:
-            scheduled_task_name: The name of the scheduled task
-
-        Returns:
-            The datetime of the last task creation, or None if no task found
-        """
-        return await self.task_queue.get_last_scheduled_task_execution(
-            scheduled_task_name
-        )
-
     # ===========================
     # Chat Management for Tasks
     # ===========================

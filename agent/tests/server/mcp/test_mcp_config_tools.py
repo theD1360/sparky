@@ -283,6 +283,7 @@ TASK_CALLS = [
     ("update_scheduled_task", {"task_id": "t1", "name": "n2"}),
     ("delete_scheduled_task", {"task_id": "t1"}),
     ("run_scheduled_task_now", {"task_id": "t1"}),
+    ("list_scheduled_task_runs", {"task_id": "t1"}),
 ]
 
 
@@ -323,9 +324,13 @@ async def test_scheduled_task_tools_call_a_registered_service(mcp_app, make_user
         async def delete(self, user_id, task_id):
             self.calls.append(("delete", user_id, task_id))
 
-        async def run_now(self, user_id, task_id):
-            self.calls.append(("run", user_id, task_id))
+        async def run_now(self, user_id, task_id, trigger="manual"):
+            self.calls.append(("run", user_id, task_id, trigger))
             return "run-9"
+
+        async def list_runs(self, user_id, task_id, limit=20, before=None):
+            self.calls.append(("runs", user_id, task_id, limit))
+            return [{"id": "run-9", "task_id": task_id}]
 
     fake = Fake()
     assert isinstance(fake, ScheduledTaskService)
@@ -340,6 +345,8 @@ async def test_scheduled_task_tools_call_a_registered_service(mcp_app, make_user
         assert (await call(mcp_app, alice, "update_scheduled_task", {"task_id": "t1"}))["error"]["code"] == "invalid_argument"
         assert (await call(mcp_app, alice, "delete_scheduled_task", {"task_id": "t1"}))["ok"]
         assert (await call(mcp_app, alice, "run_scheduled_task_now", {"task_id": "t1"}))["run_id"] == "run-9"
+        assert ("run", alice, "t1", "mcp") in fake.calls
+        assert (await call(mcp_app, alice, "list_scheduled_task_runs", {"task_id": "t1"}))["runs"][0]["id"] == "run-9"
         assert all(c[1] == alice for c in fake.calls)  # user comes from the token
         no_scope = await call(mcp_app, alice, "list_scheduled_tasks", scopes=("chats:read",))
         assert no_scope["error"]["code"] == "forbidden"
@@ -357,7 +364,7 @@ async def test_tools_are_listed_and_admin_tools_are_absent(mcp_app, make_user):
         "set_chat_model", "list_mcp_servers", "add_mcp_server", "update_mcp_server",
         "remove_mcp_server", "reload_mcp", "search_memory", "remember", "forget",
         "list_scheduled_tasks", "create_scheduled_task", "update_scheduled_task",
-        "delete_scheduled_task", "run_scheduled_task_now",
+        "delete_scheduled_task", "run_scheduled_task_now", "list_scheduled_task_runs",
     ):
         assert expected in names, expected
     assert not {n for n in names if n.startswith("admin_")} and not names & {"get_env", "set_env", "get_logs"}

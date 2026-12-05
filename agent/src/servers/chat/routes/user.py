@@ -28,6 +28,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/user", tags=["user"])
 
 
+class ScheduledTaskMarker(BaseModel):
+    """Which scheduled-task run produced a chat."""
+
+    task_id: str
+    run_id: str
+
+
 class ChatInfo(BaseModel):
     """Chat information response model."""
 
@@ -37,6 +44,7 @@ class ChatInfo(BaseModel):
     updated_at: str | None
     archived: bool = False
     model: Optional[str] = None
+    scheduled_task: Optional[ScheduledTaskMarker] = None
 
 
 class UserChatsResponse(BaseModel):
@@ -131,6 +139,7 @@ async def get_user_chats(
                 updated_at=chat["updated_at"],
                 archived=chat.get("archived", False),
                 model=chat.get("model"),
+                scheduled_task=chat.get("scheduled_task"),
             )
             for chat in chats
         ]

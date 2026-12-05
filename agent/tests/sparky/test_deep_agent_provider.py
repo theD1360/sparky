@@ -265,3 +265,26 @@ async def test_builtin_tool_calls_are_reported_but_wrapped_ones_are_not_twice(
     assert ("result", "read_file", "success") in seen
     # the wrapped tool is not reported by the callback handler (the orchestrator does)
     assert not [e for e in seen if e[1] == "list_directory"]
+
+
+@pytest.mark.asyncio
+async def test_unattended_config_with_filesystem_mode_overrides_a_shell_env(tmp_path, monkeypatch):
+    """What the model is offered (not the config value) has no ``execute``: the unattended
+    scheduled-run provider is built with backend_mode='filesystem' even where the process
+    default is the shell backend."""
+    monkeypatch.setenv("SPARKY_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("SPARKY_AGENT_BACKEND", "shell")
+    provider = LangChainProvider(
+        ProviderConfig(
+            model_name="gemini-test", api_key="k", backend_mode="filesystem", unattended=True
+        )
+    )
+    _init(provider, [AIMessage(content="ok")], langchain_tools=[list_directory])
+    await provider.send_message("hi", thread_id="t")
+    assert "execute" not in _ScriptedModel.bound_tool_names
+    assert "read_file" in _ScriptedModel.bound_tool_names
+
+    shell = LangChainProvider(ProviderConfig(model_name="gemini-test", api_key="k"))
+    _init(shell, [AIMessage(content="ok")], langchain_tools=[list_directory])
+    await shell.send_message("hi", thread_id="t")
+    assert "execute" in _ScriptedModel.bound_tool_names  # control: the default does offer it

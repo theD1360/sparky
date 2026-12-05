@@ -52,6 +52,34 @@ describe('invalidationsFor', () => {
     expect(invalidationsFor(frame('knowledge', action), ctx)).toEqual([]);
   });
 
+  test.each(ACTIONS)('scheduled_task/%s refetches tasks and the run feed', (action) => {
+    expect(invalidationsFor(frame('scheduled_task', action, { id: 't1' }), ctx)).toEqual([
+      qk.scheduledTasks('u1'),
+      qk.scheduledTaskRunFeed('u1'),
+    ]);
+  });
+
+  test.each(ACTIONS)('scheduled_task_run/%s refetches tasks, runs, the feed and the chat list', (action) => {
+    expect(invalidationsFor(frame('scheduled_task_run', action, { id: 'r1' }), ctx)).toEqual([
+      qk.scheduledTasks('u1'),
+      qk.scheduledTaskRuns('u1'),
+      qk.scheduledTaskRunFeed('u1'),
+      qk.chats.all('u1'),
+    ]);
+  });
+
+  test('scheduled events need a user and never throw without one', () => {
+    expect(invalidationsFor(frame('scheduled_task', 'updated'))).toEqual([]);
+    expect(invalidationsFor(frame('scheduled_task_run', 'updated'))).toEqual([]);
+  });
+
+  test('applyResourceEvent invalidates a task run list through the prefix', () => {
+    const client = new QueryClient();
+    client.setQueryData(qk.scheduledTaskRuns('u1', 't1'), { runs: [] });
+    applyResourceEvent(client, frame('scheduled_task_run', 'updated', { id: 'r1' }), ctx);
+    expect(client.getQueryState(qk.scheduledTaskRuns('u1', 't1')).isInvalidated).toBe(true);
+  });
+
   test('every documented resource is handled without throwing', () => {
     RESOURCES.forEach((resource) => {
       ACTIONS.forEach((action) => {

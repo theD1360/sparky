@@ -25,7 +25,6 @@ def mock_task_queue(mock_repository):
     mock_queue.get_next_pending_task = AsyncMock()
     mock_queue.search_tasks = AsyncMock()
     mock_queue.get_task_stats = MagicMock(return_value={})
-    mock_queue.get_last_scheduled_task_execution = AsyncMock()
     return mock_queue
 
 

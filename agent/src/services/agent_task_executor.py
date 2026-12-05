@@ -147,35 +147,8 @@ Upon task completion, update your knowledge graph with your results and insights
                     task_user_id,
                 )
                 model_name = default_agent_model()
-                config = ProviderConfig(model_name=model_name)
-                provider = LangChainProvider(config)
-
-                from database.database import get_database_manager
-                from database.repository import KnowledgeRepository
-
-                db_manager = get_database_manager()
-                if not db_manager.engine:
-                    await db_manager.connect()
-                repository = KnowledgeRepository(db_manager)
-                events = Events()
-                services = create_services(
-                    repository=repository,
-                    events=events,
-                    provider=provider,
-                )
-
-                bot = AgentOrchestrator(
-                    provider=provider,
-                    message_service=services["message_service"],
-                    user_service=services["user_service"],
-                    file_service=services["file_service"],
-                    chat_service=services["chat_service"],
-                    token_service=services["token_service"],
-                    langchain_toolchain=self.toolchain,
-                    middlewares=[
-                        ResourceFetchingMiddleware(),
-                        CommandPromptMiddleware(),
-                    ],
+                bot, _ = await self._new_bot(
+                    ProviderConfig(model_name=model_name, schedule_tools=False)
                 )
 
                 if task_chat_id:
@@ -241,6 +214,134 @@ Upon task completion, update your knowledge graph with your results and insights
                     logger.warning(
                         "Error closing bot of task %s: %s", task_id, close_exc
                     )
+
+    async def _new_bot(self, config: ProviderConfig):
+        """A fresh orchestrator (own provider and services) for ``config``.
+
+        Returns ``(bot, chat_service)``; the caller closes the bot with ``aclose()``.
+        """
+        from database.database import get_database_manager
+        from database.repository import KnowledgeRepository
+
+        provider = LangChainProvider(config)
+        db_manager = get_database_manager()
+        if not db_manager.engine:
+            await db_manager.connect()
+        repository = KnowledgeRepository(db_manager)
+        services = create_services(
+            repository=repository, events=Events(), provider=provider
+        )
+        bot = AgentOrchestrator(
+            provider=provider,
+            message_service=services["message_service"],
+            user_service=services["user_service"],
+            file_service=services["file_service"],
+            chat_service=services["chat_service"],
+            token_service=services["token_service"],
+            langchain_toolchain=self.toolchain,
+            middlewares=[
+                ResourceFetchingMiddleware(),
+                CommandPromptMiddleware(),
+            ],
+        )
+        return bot, services["chat_service"]
+
+    async def chat_exists(self, chat_id: str) -> bool:
+        from database.database import get_database_manager
+        from database.repository import KnowledgeRepository
+
+        db_manager = get_database_manager()
+        if not db_manager.engine:
+            await db_manager.connect()
+        return await KnowledgeRepository(db_manager).get_chat(chat_id) is not None
+
+    async def prepare_scheduled_chat(
+        self,
+        *,
+        user_id: str,
+        chat_id: str,
+        chat_name: str,
+        task_id: str,
+        run_id: str,
+    ) -> None:
+        """Create (or reuse) the run's chat for ``user_id`` and stamp it with the marker
+        ``{task_id, run_id}`` that the chat list API returns as ``scheduled_task``.
+
+        Raises ``PermissionError`` when ``chat_id`` belongs to another user.
+        """
+        from database.database import get_database_manager
+        from database.repository import KnowledgeRepository
+        from services.chat_service import ChatService
+
+        db_manager = get_database_manager()
+        if not db_manager.engine:
+            await db_manager.connect()
+        repository = KnowledgeRepository(db_manager)
+        chat = await ChatService(repository).get_or_create_chat(
+            chat_id=chat_id, chat_name=chat_name, user_id=user_id
+        )
+        if chat is None:
+            raise RuntimeError("could not create the chat for this run")
+        await repository.set_chat_scheduled_task(chat_id, task_id, run_id)
+        await emit_resource_event("chat_list", "updated", user_id=user_id)
+
+    scheduled_system_context = """
+You are running a scheduled task that the user set up earlier. Nobody is watching and nobody can answer questions: do the work with the tools you have and finish with a clear, self-contained result the user can read later. If something blocks you, say what and why instead of asking. You cannot run shell commands or create schedules in this run.
+""".strip()
+
+    async def run_scheduled_prompt(
+        self,
+        *,
+        user_id: str,
+        prompt: str,
+        chat_id: str,
+        chat_name: str,
+        run_id: str,
+        model: Optional[str] = None,
+        backend_mode: Optional[str] = None,
+        event_sink: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Run ``prompt`` as ``user_id`` in ``chat_id`` and return ``{"response", "chat_id"}``.
+
+        The run is unattended: ``autonomous`` (no persona read or learned), the
+        ``backend_mode`` workspace backend (the caller passes ``filesystem``: no shell),
+        a tighter model-call limit and no scheduling tools. Raises on failure; the caller
+        records the outcome. The chat must already exist (``prepare_scheduled_chat``).
+        """
+        from sparky.agent_runtime import BACKEND_FILESYSTEM
+
+        config = ProviderConfig(
+            model_name=model or default_agent_model(),
+            backend_mode=backend_mode or BACKEND_FILESYSTEM,
+            unattended=True,
+            schedule_tools=False,
+        )
+        bot, _ = await self._new_bot(config)
+        try:
+            if event_sink is None:
+                from commands.events import RedisTaskEventSink
+
+                event_sink = RedisTaskEventSink(
+                    user_id=user_id, chat_id=chat_id, task_id=run_id
+                )
+            await bot.start_chat(
+                user_id=user_id,
+                chat_id=chat_id,
+                chat_name=chat_name,
+                autonomous=True,
+            )
+            self._subscribe_bot_events(bot, event_sink, chat_id)
+            response = await bot.send_message(
+                prompt, run_id, extra_system_context=self.scheduled_system_context
+            )
+            await emit_resource_event("chat_list", "updated", user_id=user_id)
+            self.tasks_processed += 1
+            return {"response": response, "chat_id": chat_id}
+        finally:
+            try:
+                await bot.aclose()
+            except Exception as close_exc:
+                logger.warning("Error closing bot of scheduled run %s: %s", run_id, close_exc)
 
     def _subscribe_bot_events(
         self, bot: AgentOrchestrator, event_sink: Any, chat_id: str

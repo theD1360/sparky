@@ -97,3 +97,19 @@ async def enqueue_graph_compile(
             e,
         )
         return False
+
+
+async def dispatch_scheduled_run(run_id: str) -> bool:
+    """Fire-and-forget RunScheduledTaskCommand. Never raises: a run whose message is lost
+    stays ``queued`` and the worker's sweep dispatches it again."""
+    try:
+        from commands.bus import dispatch_async
+        from commands.commands import RunScheduledTaskCommand
+
+        await dispatch_async(RunScheduledTaskCommand(run_id=run_id), wait=False)
+        return True
+    except Exception as e:
+        logger.warning(
+            "Failed to dispatch scheduled run %s (the sweep will retry): %s", run_id, e
+        )
+        return False

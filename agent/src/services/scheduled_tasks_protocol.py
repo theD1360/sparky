@@ -1,8 +1,9 @@
 """Contract between the MCP scheduled-task tools and a scheduled-task implementation.
 
 The tools in ``servers/chat/mcp/tools_tasks.py`` are written against ``ScheduledTaskService``.
-Until a feature registers an implementation with ``register_scheduled_task_service`` they
-answer ``not_available``.
+Until an implementation is registered with ``register_scheduled_task_service`` they answer
+``not_available``. ``PostgresScheduledTaskService`` (``services/scheduled_task_service.py``)
+is registered at chat-server and worker startup.
 """
 
 from __future__ import annotations
@@ -20,8 +21,9 @@ class ScheduledTaskService(Protocol):
         ...
 
     async def create(self, user_id: str, spec: Dict[str, Any]) -> Dict[str, Any]:
-        """Create a task from ``spec`` (``name``, ``prompt``, ``schedule``, optional
-        ``timezone``, ``enabled``); returns the stored task."""
+        """Create a task from ``spec`` (``name``, ``prompt``, ``schedule`` (a cron string or
+        ``{kind, cron|run_at|interval_seconds, timezone}``), optional ``timezone``,
+        ``enabled``, ``model``, ``chat_mode``); returns the stored task."""
         ...
 
     async def update(self, user_id: str, task_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -32,8 +34,14 @@ class ScheduledTaskService(Protocol):
         """Delete a task."""
         ...
 
-    async def run_now(self, user_id: str, task_id: str) -> str:
-        """Start a task immediately; returns the run id."""
+    async def run_now(self, user_id: str, task_id: str, trigger: str = "manual") -> str:
+        """Start a task immediately (``trigger``: manual | mcp | agent); returns the run id."""
+        ...
+
+    async def list_runs(
+        self, user_id: str, task_id: str, limit: int = 20, before: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Newest-first runs of one task (``before``: a run id or ISO timestamp)."""
         ...
 
 

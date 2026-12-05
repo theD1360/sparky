@@ -861,45 +861,6 @@ class TaskQueue:
             logger.error(f"Error getting related tasks: {e}")
             return []
 
-    async def get_last_scheduled_task_execution(
-        self, scheduled_task_name: str
-    ) -> Optional[datetime]:
-        """Get the creation time of the last task for a scheduled task name.
-
-        Args:
-            scheduled_task_name: The name of the scheduled task from metadata
-
-        Returns:
-            The datetime of the last task creation, or None if no task found
-        """
-        try:
-            # Get all Task nodes
-            task_nodes = await self.repository.get_nodes(node_type="Task")
-
-            # Filter by scheduled_task_name in metadata and sort by created_at
-            matching_tasks = []
-            for node in task_nodes:
-                properties = node.properties or {}
-                metadata = properties.get("metadata", {})
-                if metadata.get("scheduled_task_name") == scheduled_task_name:
-                    matching_tasks.append(node)
-
-            if not matching_tasks:
-                return None
-
-            # Sort by created_at descending (most recent first)
-            matching_tasks.sort(key=lambda n: n.created_at or datetime.min, reverse=True)
-
-            # Return the most recent task's creation time
-            return matching_tasks[0].created_at
-
-        except Exception as e:
-            logger.error(
-                f"Error getting last scheduled task execution for '{scheduled_task_name}': {e}",
-                exc_info=True,
-            )
-            return None
-
 
 async def create_task_queue() -> TaskQueue:
     """Create a TaskQueue instance using repository from environment variables.

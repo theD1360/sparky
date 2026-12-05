@@ -71,6 +71,7 @@ Every tool returns a JSON object; errors are `{"error": {"code", "message", ...}
 | `update_scheduled_task` | `tasks` | `task_id, name?, prompt?, schedule?, timezone?, enabled?` | `{task}` |
 | `delete_scheduled_task` (destructive) | `tasks` | `task_id` | `{ok}` |
 | `run_scheduled_task_now` | `tasks` | `task_id` | `{ok, run_id}` |
+| `list_scheduled_task_runs` | `tasks` | `task_id, limit=20` | `{runs}` |
 | `admin_mcp_list` | `admin` | | system MCP servers (`mcp.json`), secrets masked |
 | `admin_mcp_add` / `admin_mcp_update` | `admin` | `name, command?, args?, url?, type?, transport?, env?, headers?, bearer_token?, description?, disabled?` | `{ok, server (masked), reloaded_connections}`; `update` replaces the definition, masked secrets keep the stored value |
 | `admin_mcp_set_disabled` | `admin` | `name, disabled` | `{ok, server, reloaded_connections}` |
@@ -99,7 +100,7 @@ The `admin_*`, `get_env`, `set_env` and `get_logs` tools are registered only whe
 * **`set_env`** accepts only the variables documented by `get_env` (`ENV_VAR_DESCRIPTIONS`), never sensitive ones (keys, tokens, passwords, database URL) nor endpoint URLs (`*_URL`): a changed endpoint would send API keys elsewhere. This is stricter than the REST route.
 * **`get_logs`** reads `$LOG_DIR/sparky.log` (the rotating file the server writes; `/app/agent/logs/sparky.log` in the compose stack), scanning at most the last 4 MB, and scrubs token, JWT, bearer, API key, `password=`/`secret=` values and URL credentials.
 * **Memory tools** reuse `knowledge_graph/recall.py`. `remember` there only stores what the user typed in the current turn (`fact_supported_by_user_text`); over MCP the authenticated caller's argument is the user's statement, so it is passed as that text. Every call is scoped to the token's user.
-* **Scheduled tasks** are written against the `ScheduledTaskService` protocol (`services/scheduled_tasks_protocol.py`: `list, create, update, delete, run_now`, each taking `user_id` first). Until a feature calls `register_scheduled_task_service(impl)` every one of these tools returns `{"error": {"code": "not_available", ...}}`.
+* **Scheduled tasks** are written against the `ScheduledTaskService` protocol (`services/scheduled_tasks_protocol.py`: `list, create, update, delete, run_now, list_runs`, each taking `user_id` first). The chat server registers `PostgresScheduledTaskService` at startup (see [scheduled_tasks.md](scheduled_tasks.md)); with none registered every one of these tools returns `{"error": {"code": "not_available", ...}}`. Runs started through `run_scheduled_task_now` have trigger `mcp`.
 
 ### Adding a tool
 

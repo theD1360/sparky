@@ -3159,6 +3159,8 @@ class KnowledgeRepository:
                     ),
                     "archived": props.get("archived", False),
                     "model": props.get("model"),
+                    # {task_id, run_id} when a scheduled task run produced this chat.
+                    "scheduled_task": props.get("scheduled_task"),
                 }
                 chats.append(chat_dict)
             chats.sort(
@@ -3342,6 +3344,29 @@ class KnowledgeRepository:
             await session.refresh(db_node)
             session.expunge(db_node)
             logger.info(f"Updated chat {chat_id} name to '{new_name}'")
+            return db_node
+
+    async def set_chat_scheduled_task(
+        self, chat_id: str, task_id: str, run_id: str
+    ) -> Optional[Node]:
+        """Mark a chat as produced by a scheduled-task run (``scheduled_task`` property).
+
+        The chat list API returns it as ``{task_id, run_id}``; a ``continue``-mode task
+        re-stamps the same chat with the latest run.
+        """
+        chat_node_id = f"chat:{chat_id}"
+        async with self.db_manager.get_session() as session:
+            result = await session.execute(select(Node).filter(Node.id == chat_node_id))
+            db_node = result.scalar_one_or_none()
+            if not db_node:
+                return None
+            if not db_node.properties:
+                db_node.properties = {}
+            db_node.properties["scheduled_task"] = {"task_id": task_id, "run_id": run_id}
+            flag_modified(db_node, "properties")
+            await session.commit()
+            await session.refresh(db_node)
+            session.expunge(db_node)
             return db_node
 
     async def update_chat_model(self, chat_id: str, model_name: str) -> Optional[Node]:

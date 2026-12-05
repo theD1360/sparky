@@ -11,6 +11,9 @@ import { Sidebar, ChatActionsMenu } from './components/layout';
 import { HelpModal, UserModal, SettingsModal } from './components/modals';
 import { SplashScreen, ConfirmDialog } from './components/common';
 import Home from './pages/Home';
+import Tasks from './pages/Tasks';
+import RunToast from './components/tasks/RunToast';
+import { useTasksIndicator, useUnseenRunIds } from './query/hooks/useTasksIndicator';
 import { useSettings } from './hooks';
 import { useAuth } from './components/auth/AuthProvider';
 import { stripMarkdown } from './utils/textUtils';
@@ -734,6 +737,10 @@ function App({ onAppearanceChange }) {
 
   // True while on any /chat route — used so chat-id URL changes do not reconnect WS.
   const isOnChatRoute = location.pathname.startsWith('/chat');
+  // The Tasks page shares the shell and the one chat socket: scheduled-task resource events and chat
+  // list updates keep arriving there, and moving between /chat and /tasks does not reconnect.
+  const isOnTasksRoute = location.pathname.startsWith('/tasks');
+  const socketWanted = isOnChatRoute || isOnTasksRoute;
 
   // Keep refs in sync for WebSocket handlers (avoid stale closures).
   useEffect(() => {
@@ -874,10 +881,10 @@ function App({ onAppearanceChange }) {
 
   // WebSocket setup - connect only when on chat route
   useEffect(() => {
-    // Only connect if we're on the chat route. Depend on isOnChatRoute (boolean),
+    // Only connect on the chat and tasks routes. Depend on socketWanted (boolean),
     // not the full pathname — otherwise every new/switched chat_id reconnects WS,
     // races start_chat with switch_chat, and surfaces "memory not set".
-    if (!isOnChatRoute) {
+    if (!socketWanted) {
       return;
     }
 
@@ -1324,7 +1331,7 @@ function App({ onAppearanceChange }) {
         socket.current.close();
       }
     };
-  }, [isOnChatRoute, token, refreshAccessToken, logout]); // eslint-disable-line react-hooks/exhaustive-deps -- Reconnect on chat-route enter/leave or auth change
+  }, [socketWanted, token, refreshAccessToken, logout]); // eslint-disable-line react-hooks/exhaustive-deps -- Reconnect on chat/tasks-route enter/leave or auth change
 
   // Keep the current model only if the server still offers it, else fall back to the server default.
   useEffect(() => {
@@ -1737,6 +1744,10 @@ function App({ onAppearanceChange }) {
   const menuChatArchived = archivedChats.some((c) => c.chat_id === chatMenu.chatId);
 
   const handleSuggestion = (suggestion) => {
+    if (suggestion.id === 'task') {
+      navigate('/tasks?new=1');
+      return;
+    }
     if (suggestion.id === 'research') {
       setResearchMode(true);
     } else {
@@ -1747,11 +1758,21 @@ function App({ onAppearanceChange }) {
     setSuggestionFocusToken((t) => t + 1);
   };
 
+  // Opens a chat from anywhere. On /tasks the chat may already be the loaded one, which handleSwitchChat
+  // ignores, so the URL is changed here.
+  const openChat = (chatId) => {
+    if (isOnTasksRoute && chatId === currentChatId) navigate(`/chat/${chatId}`);
+    else handleSwitchChat(chatId);
+    if (isMobile) setMobileLeftDrawerOpen(false);
+  };
+  const tasksIndicator = useTasksIndicator({ onTasksPage: isOnTasksRoute });
+  const unseenRunIds = useUnseenRunIds({ onTasksPage: isOnTasksRoute });
+
   const sidebar = (
     <Sidebar
       chats={userChats}
       archivedChats={archivedChats}
-      currentChatId={currentChatId}
+      currentChatId={isOnTasksRoute ? null : currentChatId}
       hiddenChatId={draftChatId}
       getChatTitle={displayChatName}
       busy={isLoadingChat}
@@ -1768,8 +1789,15 @@ function App({ onAppearanceChange }) {
       onToggleArchived={() => {
         setShowArchivedChats(!showArchivedChats);
       }}
-      onSelectChat={handleSwitchChat}
+      onSelectChat={openChat}
       onNewChat={() => handleNewChat()}
+      onOpenTasks={() => {
+        navigate('/tasks');
+        if (isMobile) setMobileLeftDrawerOpen(false);
+      }}
+      tasksActive={isOnTasksRoute}
+      tasksIndicator={tasksIndicator}
+      unseenRunIds={unseenRunIds}
       onGoHome={() => handleNewChat()}
       onCollapse={isMobile ? () => setMobileLeftDrawerOpen(false) : () => setLeftSidebarOpen(false)}
       onOpenChatMenu={(anchor, chatId) => setChatMenu({ anchor, chatId })}
@@ -1836,11 +1864,11 @@ function App({ onAppearanceChange }) {
           {/* Main column */}
           <Box component="main" sx={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
             <ChatHeader
-              title={headerTitle}
+              title={isOnTasksRoute ? 'Scheduled tasks' : headerTitle}
               showSidebarToggle={isMobile || !leftSidebarOpen}
               onToggleSidebar={openSidebar}
               onOpenTitleMenu={
-                titleChat && !isDraftChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
+                !isOnTasksRoute && titleChat && !isDraftChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
               }
               onOpenHelp={() => setShowHelpModal(true)}
               tokenUsage={tokenUsage}
@@ -1849,6 +1877,10 @@ function App({ onAppearanceChange }) {
               isSmallMobile={isSmallMobile}
             />
 
+            {isOnTasksRoute ? (
+              <Tasks onOpenChat={openChat} />
+            ) : (
+              <React.Fragment>
             {!isEmptyChat && (
               <Box sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
                 <MessageList messages={chatMessages} isTyping={isTyping} scrollRef={chatScrollRef} loading={isLoadingChat} />
@@ -1937,6 +1969,8 @@ function App({ onAppearanceChange }) {
                 </Box>
               )}
             </Box>
+              </React.Fragment>
+            )}
           </Box>
 
           {/* Speech Output - Only render when TTS is enabled to prevent loading VITS module */}
@@ -1953,6 +1987,9 @@ function App({ onAppearanceChange }) {
               showControls={false}
             />
           )}
+
+          {/* One toast per finished scheduled run, on any route */}
+          <RunToast onOpenChat={openChat} />
 
           {/* Chat actions menu (sidebar rows and header title) */}
           <ChatActionsMenu

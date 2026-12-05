@@ -16,12 +16,18 @@ def register_handlers() -> None:
         return
 
     from commands.bus_config import _ensure_router
-    from commands.commands import CompileGraphCommand, RunAgentTaskCommand
+    from commands.commands import (
+        CompileGraphCommand,
+        RunAgentTaskCommand,
+        RunScheduledTaskCommand,
+    )
     from commands.handlers.compile_graph import CompileGraphHandler
     from commands.handlers.run_agent_task import RunAgentTaskHandler
+    from commands.handlers.run_scheduled_task import RunScheduledTaskHandler
 
     router = _ensure_router()
     router.register(RunAgentTaskCommand, RunAgentTaskHandler)
     router.register(CompileGraphCommand, CompileGraphHandler)
+    router.register(RunScheduledTaskCommand, RunScheduledTaskHandler)
     _handlers_registered = True
-    logger.info("Command handlers registered (RunAgentTask, CompileGraph)")
+    logger.info("Command handlers registered (RunAgentTask, CompileGraph, RunScheduledTask)")

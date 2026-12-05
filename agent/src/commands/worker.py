@@ -10,7 +10,6 @@ import os
 import signal
 import sys
 import time
-from pathlib import Path
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
@@ -60,7 +59,7 @@ async def run_worker_async(
     redis_url: Optional[str] = None,
     enable_scheduled_tasks: bool = True,
 ) -> None:
-    """Stream consumer loop → dispatch handlers; also ticks schedules and reconciles."""
+    """Stream consumer loop → dispatch handlers; also sweeps schedules and reconciles."""
     global _shutdown
 
     if redis_url:
@@ -75,8 +74,6 @@ async def run_worker_async(
     )
     from commands.handlers.register import register_handlers
     from commands.reconcile import reconcile_pending_tasks
-    from commands.scheduler import tick_scheduled_tasks
-    from sparky.scheduled_tasks import load_scheduled_tasks
 
     reset_redis_client()
     register_handlers()
@@ -101,10 +98,11 @@ async def run_worker_async(
     qn = bus.queue_adapter.queue_name
     logger.info("Worker started, listening on queue: %s", qn)
 
-    scheduled_tasks = []
-    if enable_scheduled_tasks:
-        scheduled_tasks = load_scheduled_tasks()
-        logger.info("Loaded %d scheduled tasks", len(scheduled_tasks))
+    # The MCP tools and agent tools of this process talk to the same scheduled-task store.
+    from services.scheduled_task_service import PostgresScheduledTaskService
+    from services.scheduled_tasks_protocol import register_scheduled_task_service
+
+    register_scheduled_task_service(PostgresScheduledTaskService())
 
     # Reconcile pending tasks left without Redis messages
     try:
@@ -116,14 +114,15 @@ async def run_worker_async(
 
     cycle_count = 0
     last_heartbeat = time.time()
-    last_schedule_tick = 0.0
+    last_sched_sweep = 0.0
     last_reconcile = time.time()
     last_idle_sweep = 0.0
     idle_sweep_interval = float(os.getenv("SPARKY_COMPILE_IDLE_SWEEP_SECONDS", "15"))
-    schedule_interval = float(os.getenv("SPARKY_AGENT_POLL_INTERVAL", "10"))
+    from commands.scheduled_sweep import sweep_scheduled_tasks, sweep_seconds
+
+    sched_sweep_interval = sweep_seconds()
     reconcile_interval = float(os.getenv("SPARKY_RECONCILE_INTERVAL_SECONDS", "60"))
     heartbeat_interval = 180.0
-    base_path = Path(__file__).resolve().parents[2]
 
     try:
         while not _shutdown:
@@ -185,18 +184,17 @@ async def run_worker_async(
 
             now = time.time()
 
-            if enable_scheduled_tasks and now - last_schedule_tick >= schedule_interval:
-                last_schedule_tick = now
+            if (
+                enable_scheduled_tasks
+                and sched_sweep_interval > 0
+                and now - last_sched_sweep >= sched_sweep_interval
+            ):
+                last_sched_sweep = now
                 cycle_count += 1
                 try:
-                    await tick_scheduled_tasks(
-                        task_queue,
-                        scheduled_tasks,
-                        cycle_count,
-                        base_path=base_path,
-                    )
+                    await sweep_scheduled_tasks()
                 except Exception as e:
-                    logger.error("Schedule tick failed: %s", e, exc_info=True)
+                    logger.warning("Scheduled-task sweep failed: %s", e, exc_info=True)
 
             if now - last_reconcile >= reconcile_interval:
                 last_reconcile = now
@@ -224,6 +222,12 @@ async def run_worker_async(
                     cycle_count,
                 )
     finally:
+        try:
+            from commands.handlers.run_scheduled_task import shutdown_scheduled_runs
+
+            await shutdown_scheduled_runs()
+        except Exception as e:
+            logger.warning("Stopping scheduled runs failed: %s", e)
         try:
             from sparky.checkpointing import close_checkpointer
 
@@ -312,7 +316,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument(
         "--no-scheduled-tasks",
         action="store_true",
-        help="Disable scheduled task ticker in this worker",
+        help="Disable the scheduled-task sweep in this worker",
     )
     args = parser.parse_args(argv)
     _ensure_logging()

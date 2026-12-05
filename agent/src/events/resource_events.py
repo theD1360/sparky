@@ -36,6 +36,8 @@ RESOURCES = frozenset(
         "tool_cache",
         "knowledge",
         "oauth_app",
+        "scheduled_task",
+        "scheduled_task_run",
     }
 )
 ACTIONS = frozenset(
