@@ -30,7 +30,7 @@ Logging out removes the tokens from your browser. The server does not keep a rev
 
 ### Change or reset a password
 
-- **Change** your own password in the user dialog (your name in the sidebar, then **Change password**). It asks for the current password. The API route is `POST /api/auth/change-password`.
+- **Change** your own password in the account dialog (choose your name at the bottom of the sidebar, then **Account**, then **Change password**). It asks for the current password. The API route is `POST /api/auth/change-password`.
 - **Forgot password** is a stub. `POST /api/auth/forgot-password` always answers "If the email exists, a password reset link has been sent" and sends nothing.
 - **An admin can reset any password** from the admin page (Users, Edit) or the command line (below).
 
@@ -40,7 +40,7 @@ Two roles are used: `admin` and `user`. An admin can use the admin page, manage 
 
 ## Manage users in the web UI
 
-Admins open **Admin** in the sidebar, or press **Ctrl+Shift+A**, then choose the **Users** tab. Admin pages need the `admin` role; a non-admin who opens them is sent away.
+Admins open **Admin** from the account menu (your name at the bottom of the sidebar), or press **Ctrl+Shift+A**, then choose the **Users** tab. Admin pages need the `admin` role; a non-admin who opens them is sent away.
 
 The table lists each user with email, roles, status (Active or Inactive) and creation date. You can:
 
@@ -97,4 +97,4 @@ Described above.
 
 ## The same actions through the API
 
-Admin routes live under `/api/admin`. They are listed in the [HTTP API reference](../reference/http-api.md#admin).
+Admin routes live under `/api/admin`. They are listed in the [HTTP API reference](../reference/http-api.md#admin-apiadmin).

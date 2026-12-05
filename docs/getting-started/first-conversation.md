@@ -4,6 +4,8 @@ This page covers creating your account, what the first account can do, and your 
 
 ## Create your account
 
+![The Log in page with the Create an account link](../assets/screenshots/login.png)
+
 1. Open [http://localhost:3000](http://localhost:3000). You are sent to the **Log in** page.
 2. Choose **Create an account**.
 3. Enter a username, an email address, a password of at least 8 characters, and the password again. Choose **Create account**.
@@ -15,6 +17,8 @@ Registration is open: anyone who can reach the server can create an account. Spa
     The first account ever created on a server gets the `admin` role. Every later account gets the `user` role. Create your own account first, before you share the address. For what admins can do, see [Accounts, roles and the admin page](../user-guide/accounts-and-admin.md).
 
 ## Send a message
+
+![The empty chat screen with the model picker open](../assets/screenshots/chat-empty-model-picker.png)
 
 1. The new-chat screen shows the heading "What are we working on?", a message box with the text "Ask Sparky anything", and four suggestions:
     - Research a topic with sources

@@ -20,6 +20,8 @@ Some files Sparky cannot touch at all, with or without approval: `.env*` files a
 
 ## The approval card
 
+![An approval card for editing a sensitive file, showing the old and new text](../assets/screenshots/approval-file-edit.png)
+
 The card is titled for the kind of action, for example "Sparky wants to run a command". It shows:
 
 - **Tool**: the tool name.

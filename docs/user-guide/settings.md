@@ -2,7 +2,9 @@
 
 This page lists every section of the Settings dialog and says what each setting does and where it is stored.
 
-Open **Settings** from the account row in the sidebar. It has five sections: **General**, **Appearance**, **Tools**, **Connected apps** and **Privacy**.
+![The Settings dialog, Appearance section](../assets/screenshots/settings-appearance.png)
+
+Open **Settings** from the account menu: choose your name at the bottom of the sidebar, then **Settings**. It has five sections: **General**, **Appearance**, **Tools**, **Connected apps** and **Privacy**.
 
 !!! note "Where settings live"
     All settings on this page except your MCP servers and connected apps are stored in your browser (`localStorage`). They do not follow you to another browser or device, and clearing site data resets them.

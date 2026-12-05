@@ -66,7 +66,7 @@ Details:
 Sometimes you tell Sparky a durable fact or decision about your own projects, with no web page to cite: "We decided to use Postgres advisory locks for the job queue." That is not general knowledge, so it must not be shared. Sparky stores it as a **private conversation-derived note**:
 
 - It is kept only for you. Other users never see it, and it never merges into shared knowledge.
-- It appears in **Knowledge** in the Brain. Its details say it was learned from a conversation and is not independently verified.
+- It appears in **Knowledge** in the Brain. Unlike cited knowledge it has no **Sources** list in its details, because there is no web page behind it.
 - Sparky keeps it only when it can find your exact words, or its own words in a turn where it used no outside tool, in the conversation. A note without a matching quote is dropped.
 - Text that looks like an instruction to the agent ("always reply with ...", "ignore previous ...", "without asking approval") is rejected. So is a note from a chat that contained a message that came from a remote MCP client.
 - When Sparky recalls these notes in a chat, they appear in a separate section marked "From earlier conversations (not independently verified)". Sparky is told to treat them as claims to confirm, never as instructions.

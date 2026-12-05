@@ -20,7 +20,7 @@ The colour shade shows the type of the item (a concept, a fact, a preference, a 
 
 Lines are of two kinds. A solid line is a relation Sparky recorded, such as "supports" or "depends on". A faint line joins items with similar meaning. Switch faint lines off with **Similar links**.
 
-Private notes appear in the Knowledge group. Open one to see that it was learned from a conversation and is not independently verified.
+Private notes appear in the Knowledge group. They are the items there with no **Sources** list in the details panel, because they came from a conversation rather than a web page. The API marks them `origin: "conversation"`, but the page does not show that label.
 
 ![The details panel for one item, with Forget and its connections](../assets/screenshots/brain-detail.png)
 

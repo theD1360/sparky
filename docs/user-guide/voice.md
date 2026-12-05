@@ -6,7 +6,7 @@ Both features run in your browser. Speech recognition uses a Whisper model and s
 
 ## Turn it on
 
-1. Open **Settings** from the sidebar and go to **General**.
+1. Open **Settings** from the account menu (your name at the bottom of the sidebar) and go to **General**.
 2. In the **Voice** group, switch on **Auto-speak responses** to hear replies read aloud.
 3. Choose a **Speech language**: English (US), English (UK), Spanish, French, German, Italian, Portuguese (Brazil), Japanese, Korean or Chinese (Simplified).
 4. Choose a **Text-to-speech voice**. Use **Downloaded voices** to download or remove voices. A voice must be downloaded before it can speak. The default is `en_US-hfc_female-medium`.

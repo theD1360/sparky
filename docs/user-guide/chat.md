@@ -6,7 +6,7 @@ This page describes the chat screen: the sidebar, the message box, slash command
 
 ## The sidebar
 
-The sidebar lists your chats, newest first, grouped by when you last used them. At the top is **New chat**. Below the list are **Tasks** (see [Scheduled tasks](scheduled-tasks.md)), **Brain** (see [The Brain map](brain.md)), **Archived**, and your account row with **Help** and **Settings**. Admins also see an **Admin** entry.
+At the top of the sidebar is **New chat**, followed by **Tasks** (see [Scheduled tasks](scheduled-tasks.md)) and **Brain** (see [The Brain map](brain.md)). Below them your chats are listed, newest first, grouped by when you last used them, with an **Archived** group at the end. At the bottom is your account row. Choose it to open a menu with **Settings**, **Account**, **Help** and, for admins, **Admin**.
 
 A chat is created when you send its first message. Its name is taken from that message until the server names it.
 
@@ -32,6 +32,8 @@ If a step needs your permission, an approval card appears. See [Approvals](appro
 The header shows how much of the model's context is in use, as "12% of context". Hover it for the exact input, output and cached token counts. When a chat gets long, Sparky summarizes older messages automatically (see [Token budget](../concepts/token-budget.md)).
 
 ## Slash commands
+
+![The slash command list after typing a slash](../assets/screenshots/slash-autocomplete.png)
 
 Type `/` at the start of a message to see the prompts that Sparky's tool servers offer. The list shows only their names and filters as you type. Use the arrow keys to move through it and **Enter** to insert the choice. With the list open, **Enter** inserts the choice instead of sending, and **Esc** closes it.
 
