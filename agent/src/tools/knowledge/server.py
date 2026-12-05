@@ -5,12 +5,9 @@ Tools:
 - Workflows: save_workflow, list_workflows, get_workflow, delete_workflow
 - Thinking: create_thinking_pattern, apply_sequential_thinking,
   get_thinking_patterns, save_problem_solution
-- Knowledge (read-only): search_knowledge, get_knowledge_node
 
-The knowledge graph (kg_nodes/kg_edges) is written only by the background graph
-compiler from past conversations and research. This server can read the shared
-"domain" namespace but cannot modify it, and never exposes per-user "persona"
-data.
+Knowledge search (search_knowledge, get_knowledge_node) is provided in-process by
+``knowledge_graph.recall``, not by this server (see Section 6.1).
 
 PROMPTS (guidance templates):
 - ask, deep_dive: Answer questions / explore a topic using search_knowledge
@@ -29,7 +26,6 @@ import asyncio
 import json
 import logging
 import os
-import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -37,9 +33,7 @@ from typing import List, Optional
 from mcp.server.fastmcp import FastMCP
 
 from database.database import DatabaseManager, get_database_manager
-from database.embeddings import EmbeddingManager
 from database.repository import KnowledgeRepository
-from knowledge_graph.store import KGStore
 from models import MCPResponse
 from sparky.task_queue import TaskQueue
 
@@ -111,126 +105,14 @@ async def _load_graph():
 
 
 # ============================================================================
-# SECTION 6.1: READ-ONLY KNOWLEDGE SEARCH
+# SECTION 6.1: KNOWLEDGE SEARCH
 # ============================================================================
-
-
-def _format_search_result(node: dict) -> dict:
-    """Shape one KGStore.domain_context() row for the model."""
-    provenance = node.get("provenance") or {}
-    return {
-        "id": str(node["id"]),
-        "label": node.get("label"),
-        "type": node.get("node_type"),
-        "summary": node.get("summary") or "",
-        "similarity": round(float(node.get("similarity") or 0.0), 4),
-        "source_urls": list(provenance.get("source_urls") or []),
-        "is_proposal": bool(provenance.get("generated")),
-        "neighbors": [
-            {
-                "relation": n.get("relation"),
-                "direction": n.get("direction"),
-                "type": n.get("node_type"),
-                "label": n.get("label"),
-                "summary": n.get("summary") or "",
-            }
-            for n in node.get("neighbors") or []
-        ],
-    }
-
-
-@mcp.tool()
-async def search_knowledge(query: str, top_k: int = 5) -> dict:
-    """
-    Search the shared knowledge graph by meaning. This knowledge is compiled in
-    the background from past conversations and research; it is read-only (you
-    cannot add or change it with any tool). Results with is_proposal=true are
-    generated proposals: unverified hypotheses, not established facts.
-    Args:
-        query: Natural language description of what you want to know.
-        top_k: Maximum number of results (1-20, default 5).
-    Returns:
-        A dictionary whose result is a list of matches, each with id, label, type,
-        summary, similarity, source_urls, is_proposal and related neighbors.
-    """
-    if not _db_manager:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    if not query or not query.strip():
-        return MCPResponse.error("Query cannot be empty.").to_dict()
-
-    try:
-        top_k = max(1, min(int(top_k), 20))
-        embedding = await asyncio.to_thread(
-            EmbeddingManager.get_instance().embed_text, query
-        )
-        if embedding is None or len(embedding) == 0 or not any(embedding):
-            return MCPResponse.error(
-                "Could not embed the query (embedding service unavailable); "
-                "knowledge search is temporarily unavailable."
-            ).to_dict()
-
-        nodes = await KGStore(_db_manager).domain_context(embedding, k=top_k)
-        results = [_format_search_result(n) for n in nodes]
-        return MCPResponse.success(
-            result=results,
-            message=f"Found {len(results)} knowledge items for '{query}'",
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error searching knowledge: %s", e, exc_info=True)
-        return MCPResponse.error(f"Knowledge search failed: {str(e)}").to_dict()
-
-
-@mcp.tool()
-async def get_knowledge_node(node_id: str) -> dict:
-    """
-    Get one item from the shared knowledge graph by its ID (as returned by
-    search_knowledge). This knowledge is compiled in the background from past
-    conversations and research; it is read-only. Items of type proposal are
-    unverified hypotheses.
-    Args:
-        node_id: The UUID of the knowledge node.
-    Returns:
-        A dictionary containing the node (id, label, type, summary, source_urls,
-        is_proposal, timestamps), or an error if it does not exist.
-    """
-    if not _db_manager:
-        return MCPResponse.error("Database not initialized").to_dict()
-
-    try:
-        parsed_id = uuid.UUID(str(node_id).strip())
-    except (ValueError, AttributeError, TypeError):
-        return MCPResponse.error(
-            f"Invalid node ID '{node_id}': expected a UUID"
-        ).to_dict()
-
-    try:
-        node = await KGStore(_db_manager).get_node(parsed_id)
-        # Persona data is per-user; this server does not know the user.
-        if not node or str(node.get("namespace")) != "domain" or node.get("user_id"):
-            return MCPResponse.error(f"Knowledge node '{node_id}' not found").to_dict()
-
-        provenance = node.get("provenance") or {}
-        result = {
-            "id": str(node["id"]),
-            "label": node.get("label"),
-            "type": node.get("node_type"),
-            "summary": node.get("summary") or "",
-            "source_urls": list(provenance.get("source_urls") or []),
-            "is_proposal": bool(provenance.get("generated")),
-            "created_at": (
-                node["created_at"].isoformat() if node.get("created_at") else None
-            ),
-            "updated_at": (
-                node["updated_at"].isoformat() if node.get("updated_at") else None
-            ),
-        }
-        return MCPResponse.success(
-            result=result, message=f"Retrieved knowledge node '{node_id}'"
-        ).to_dict()
-    except Exception as e:
-        logger.error("Error getting knowledge node: %s", e, exc_info=True)
-        return MCPResponse.error(f"Failed to get knowledge node: {str(e)}").to_dict()
+# ``search_knowledge`` and ``get_knowledge_node`` are NOT served from here: they
+# need to know which user is asking and to share the agent's database and
+# embedding provider, so they run in-process (see ``knowledge_graph.recall``) and
+# are added to the agent next to the MCP tools. This stdio subprocess only
+# inherits the few environment variables listed in mcp.json, which is why the
+# MCP versions could not embed queries or see personal memory.
 
 
 @mcp.prompt()

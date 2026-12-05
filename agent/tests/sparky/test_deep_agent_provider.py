@@ -81,7 +81,14 @@ async def test_clashing_sparky_tool_is_dropped_for_builtin():
 
     assert agent is provider.agent
     # Sparky's read_file and execute are gone; only non-clashing tools remain.
-    assert safe_to_original == {"list_directory": "list_directory"}
+    assert safe_to_original == {
+        "list_directory": "list_directory",
+        # In-process long-term memory tools are always added with Postgres.
+        "search_knowledge": "search_knowledge",
+        "get_knowledge_node": "get_knowledge_node",
+        "remember": "remember",
+        "forget_memory": "forget_memory",
+    }
     bound = _ScriptedModel.bound_tool_names
     assert len(bound) == len(set(bound))
     assert {"read_file", "task", "list_directory"} <= set(bound)

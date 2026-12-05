@@ -226,6 +226,26 @@ class LangChainProvider(LLMProvider):
             )
         self.config.api_key = api_key
 
+    @staticmethod
+    def _with_memory_tools(
+        tools: Optional[List[BaseTool]],
+    ) -> Optional[List[BaseTool]]:
+        """Add the in-process long-term memory tools (``search_knowledge``,
+        ``get_knowledge_node``) when a database is configured.
+
+        They are not MCP tools: they must know which user is asking and share
+        the process's database and embedding provider. A same-named MCP tool
+        (older ``knowledge`` server) is replaced.
+        """
+        from ..checkpointing import is_postgres_configured
+
+        if not is_postgres_configured():
+            return tools
+        from knowledge_graph.recall import build_memory_tools, is_knowledge_tool_name
+
+        kept = [t for t in (tools or []) if not is_knowledge_tool_name(t.name)]
+        return kept + build_memory_tools()
+
     def _provider_model_kwargs(self) -> Dict[str, Any]:
         """Extra model kwargs that only apply to the resolved provider."""
         if self.provider_name != GOOGLE_PROVIDER:
@@ -326,6 +346,7 @@ class LangChainProvider(LLMProvider):
             self._safe_to_original = {}
             self._original_tools = {}
             wrapped_tools: List[BaseTool] = []
+            langchain_tools = self._with_memory_tools(langchain_tools)
             if langchain_tools:
                 if self.provider_name == GOOGLE_PROVIDER:
                     # Gemini rejects parts of JSON Schema other providers accept
@@ -463,9 +484,16 @@ class LangChainProvider(LLMProvider):
         specs = (
             [default_researcher_subagent()] if subagents is None else list(subagents)
         )
+        from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
+        from knowledge_graph.recall import is_knowledge_tool_name
+
+        # Sub-agents read untrusted pages and files: they never get the memory
+        # tools (search/get/remember/forget would hand personal memory to an
+        # agent exposed to prompt injection). Only the main agent has them.
+        safe_tools = [t for t in wrapped_tools if not is_knowledge_tool_name(t.name)]
         web_tools = [
             tool
-            for tool in wrapped_tools
+            for tool in safe_tools
             if any(hint in tool.name.lower() for hint in RESEARCHER_TOOL_HINTS)
         ]
         resolved: List[Dict[str, Any]] = []
@@ -486,7 +514,26 @@ class LangChainProvider(LLMProvider):
                 prompt = spec.get("system_prompt") or ""
                 if SAFETY_DIRECTIVES not in prompt:
                     spec["system_prompt"] = f"{prompt}\n\n{SAFETY_DIRECTIVES}".strip()
+            if "tools" not in spec:
+                # A declarative sub-agent without a tool list inherits ALL of the
+                # main agent's tools: give it the list without the memory tools.
+                spec["tools"] = list(safe_tools)
+            else:
+                spec["tools"] = [
+                    t
+                    for t in spec["tools"]
+                    if not is_knowledge_tool_name(getattr(t, "name", "") or "")
+                ]
             resolved.append(spec)
+        if not any(sp.get("name") == GENERAL_PURPOSE_SUBAGENT["name"] for sp in resolved):
+            # Deep Agents auto-adds a `general-purpose` sub-agent that inherits
+            # every tool unless the caller supplies a spec of that name (its
+            # documented way to override the default). Supply it, without the
+            # memory tools; it keeps the same default middleware (filesystem,
+            # summarisation) because declarative specs get that base stack.
+            resolved.insert(
+                0, {**GENERAL_PURPOSE_SUBAGENT, "tools": list(safe_tools)}
+            )
         return resolved
 
     async def start_chat(

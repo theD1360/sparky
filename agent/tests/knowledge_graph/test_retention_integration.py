@@ -169,6 +169,31 @@ async def test_purge_chat_removes_chat_and_task_threads_only(checkpointer):
     await _clean(checkpointer, [c2, lookalike])
 
 
+async def test_purge_chat_deletes_its_episode_and_idle_marker(checkpointer, store):
+    from commands import idle_compile
+    from knowledge_graph.retention import purge_chat
+
+    uid = uuid.uuid4().hex[:8]
+    gone, kept = f"gone-{uid}", f"kept-{uid}"
+    async with store.session() as s:
+        await store.lock_scope("persona", "alice", session=s)
+        for tid in (gone, kept):
+            await store.upsert_episode(
+                "alice", tid, "T", "summary", unit(9), {"last_at": "2026-12-03"}, session=s
+            )
+    redis = fakeredis.FakeRedis()
+    idle_compile.mark_active(redis, gone, "alice", "c1")
+    idle_compile.mark_active(redis, kept, "alice", "c1")
+    with patch("commands.bus_config.get_redis_client", return_value=redis):
+        out = await purge_chat(gone)
+
+    assert out["episodes_deleted"] == 1 and out["errors"] == 0
+    assert await store.get_episode("alice", gone) is None
+    assert await store.get_episode("alice", kept) is not None
+    assert redis.zscore(idle_compile.IDLE_ZSET_KEY, gone) is None
+    assert redis.zscore(idle_compile.IDLE_ZSET_KEY, kept) is not None
+
+
 async def _clean(saver, tids):
     for tid in tids:
         await saver.adelete_thread(tid)

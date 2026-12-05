@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from typing import Optional
 from pathlib import Path
 
 import typer
@@ -311,3 +312,53 @@ def backfill_embeddings_command(
     )
     if total["failed"] and not total["embedded"]:
         raise typer.Exit(1)
+
+
+@db.command("compile-history")
+def compile_history_command(
+    user_id: Optional[str] = typer.Option(
+        None, "--user-id", help="Only compile this user's chats"
+    ),
+    limit: Optional[int] = typer.Option(
+        None, "--limit", min=1, help="Compile at most this many chats (oldest first)"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="List what would be compiled without calling the LLM"
+    ),
+):
+    """Compile existing chats into long-term memory (facts, preferences, episodes).
+
+    Incremental and safe to re-run: chats already compiled are skipped.
+    """
+    from knowledge_graph.backfill import compile_history
+    from knowledge_graph.compiler import GraphCompiler
+    from knowledge_graph.store import KGStore
+
+    async def _run() -> dict:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        try:
+            store = KGStore(db_manager)
+            return await compile_history(
+                store,
+                GraphCompiler(store),
+                user_id=user_id,
+                limit=limit,
+                dry_run=dry_run,
+            )
+        finally:
+            try:
+                from sparky.checkpointing import close_checkpointer
+
+                await close_checkpointer()
+            except Exception:
+                pass
+            await db_manager.close()
+
+    try:
+        totals = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"History compile failed: {e}")
+        raise typer.Exit(1)
+    logger.info("✓ Compile history done: %s", totals)

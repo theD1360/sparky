@@ -230,8 +230,10 @@ async def test_concurrent_compiles_do_not_duplicate_nodes(store, db_manager):
     redis = fakeredis.FakeRedis()
     comps = [make(store, redis, delta()) for _ in range(2)]
     results = await asyncio.gather(
-        comps[0].compile("t", "c1", user_id="alice"),
-        comps[1].compile("t", "c2", user_id="alice"),
+        # Two different chats of one user compile at the same time (compiles of
+        # ONE chat are serialised by the per-thread lock, see test_compile_races).
+        comps[0].compile("t1", "c1", user_id="alice"),
+        comps[1].compile("t2", "c2", user_id="alice"),
     )
     assert all(r["status"] == "compiled" for r in results)
     assert sum(r["nodes_created"] for r in results) == 3

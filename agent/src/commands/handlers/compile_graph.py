@@ -54,7 +54,29 @@ class CompileGraphHandler(Handler):
                 e,
                 exc_info=True,
             )
+            await self._retry_later(message)
             return {"status": "failed", "error": str(e)}
+
+    @staticmethod
+    async def _retry_later(message: CompileGraphCommand) -> None:
+        """Make sure a failed compile is picked up by a later idle sweep (bounded
+        attempts). A marker the compiler already left is not counted twice."""
+        try:
+            import asyncio
+
+            from commands import idle_compile
+            from commands.bus_config import get_redis_client
+
+            await asyncio.to_thread(
+                idle_compile.schedule_retry,
+                get_redis_client(),
+                message.thread_id,
+                message.user_id,
+                message.checkpoint_id,
+                message.mode,
+            )
+        except Exception:
+            logger.warning("Could not schedule a compile retry", exc_info=True)
 
     @staticmethod
     async def _backfill_batch(store: Any) -> None:

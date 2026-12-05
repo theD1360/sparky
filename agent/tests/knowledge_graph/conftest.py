@@ -81,3 +81,10 @@ def store(db_manager):
     from knowledge_graph.store import KGStore
 
     return KGStore(db_manager)
+
+
+@pytest.fixture(autouse=True)
+def _compiler_cost_guards_off(monkeypatch):
+    """Tests use tiny messages: switch off the minimum-content guard (the cap per
+    hour is high enough already); tests of the guards set their own values."""
+    monkeypatch.setenv("SPARKY_COMPILE_MIN_USER_CHARS", "0")

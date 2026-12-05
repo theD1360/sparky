@@ -115,7 +115,7 @@ async def test_send_message_uses_thread_and_context_not_pre_search(
 
     assert text == "answer"
     assembler.assemble.assert_awaited_once_with(
-        "alice", "hello there", extra_system_context="EXTRA"
+        "alice", "hello there", extra_system_context="EXTRA", thread_id="chat-1"
     )
     kwargs = provider.send_message.await_args.kwargs
     assert provider.send_message.await_args.args == ("hello there",)
@@ -265,7 +265,7 @@ async def test_research_turn_enqueues_once_with_research_mode(monkeypatch, enque
     assert "researcher" in sent and "source URL" in sent
     assert not sent.startswith("/research")
     assembler.assemble.assert_awaited_once_with(
-        "alice", "what is pgvector?", extra_system_context=None
+        "alice", "what is pgvector?", extra_system_context=None, thread_id="chat-1"
     )
 
 
@@ -354,12 +354,68 @@ async def test_every_zero_disables_the_counter(monkeypatch, enqueue):
 
 
 @pytest.mark.asyncio
-async def test_default_threshold_is_eight_turns(monkeypatch, enqueue):
+async def test_default_threshold_is_three_turns(monkeypatch, enqueue):
     bot, _, _, _ = await build(monkeypatch)
-    for i in range(8):
+    for i in range(2):
         await bot.send_message(f"m{i}")
         await settle(bot)
+    enqueue.assert_not_awaited()
+    await bot.send_message("m2")
+    await settle(bot)
     assert enqueue.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_non_due_turn_leaves_an_idle_marker_and_a_due_turn_clears_it(
+    monkeypatch, enqueue
+):
+    import json as _json
+
+    redis_client = fakeredis.FakeRedis()
+    bot, _, _, _ = await build(monkeypatch, every=2, redis_client=redis_client)
+
+    await bot.send_message("first")
+    await settle(bot)
+    enqueue.assert_not_awaited()
+    assert redis_client.zscore("sparky:compile:idle", "chat-1") is not None
+    meta = _json.loads(redis_client.hget("sparky:compile:idle:meta", "chat-1"))
+    assert meta == {"user_id": "alice", "checkpoint_id": "ckpt-1", "mode": "chat"}
+
+    await bot.send_message("second")  # due: enqueued, marker cleared
+    await settle(bot)
+    enqueue.assert_awaited_once()
+    assert redis_client.zscore("sparky:compile:idle", "chat-1") is None
+    assert redis_client.hget("sparky:compile:idle:meta", "chat-1") is None
+
+
+@pytest.mark.asyncio
+async def test_failed_enqueue_keeps_the_idle_marker_for_retry(monkeypatch, enqueue):
+    enqueue.return_value = False
+    redis_client = fakeredis.FakeRedis()
+    bot, _, _, _ = await build(monkeypatch, every=1, redis_client=redis_client)
+    await bot.send_message("hi")
+    await settle(bot)
+    assert redis_client.zscore("sparky:compile:idle", "chat-1") is not None
+
+
+@pytest.mark.asyncio
+async def test_idle_marker_disabled_and_skipped_for_autonomous_users(
+    monkeypatch, enqueue
+):
+    redis_client = fakeredis.FakeRedis()
+    monkeypatch.setenv("SPARKY_COMPILE_IDLE_SECONDS", "0")
+    bot, _, _, _ = await build(monkeypatch, every=5, redis_client=redis_client)
+    await bot.send_message("hi")
+    await settle(bot)
+    assert redis_client.zscore("sparky:compile:idle", "chat-1") is None
+
+    monkeypatch.delenv("SPARKY_COMPILE_IDLE_SECONDS")
+    bot2, _, _, _ = await build(
+        monkeypatch, user_id="agent", every=5, redis_client=redis_client
+    )
+    await bot2.send_message("task")
+    await settle(bot2)
+    assert redis_client.zscore("sparky:compile:idle", "chat-1") is None
 
 
 @pytest.mark.asyncio
@@ -387,7 +443,7 @@ async def test_synthetic_agent_user_is_not_passed_to_the_compiler(monkeypatch, e
     await settle(bot)
     enqueue.assert_awaited_once_with("chat-1", "ckpt-1", "chat", None)
     assembler.assemble.assert_awaited_once_with(
-        None, "do the task", extra_system_context=None
+        None, "do the task", extra_system_context=None, thread_id="chat-1"
     )
 
 
@@ -525,3 +581,35 @@ async def test_token_service_is_moved_onto_the_orchestrator_bus(monkeypatch):
     bot.events.subscribe(BotEvents.TOKEN_ESTIMATE, on_estimate)
     await bot.events.async_dispatch(BotEvents.TOOL_USE, "t", {"a": 1})
     assert "tool_call" in seen  # the service's own TOOL_USE handler now fires
+
+
+@pytest.mark.asyncio
+async def test_memory_tool_context_is_the_users_typed_text_for_the_turn(
+    monkeypatch, enqueue
+):
+    from knowledge_graph.recall import (
+        CURRENT_THREAD_ID,
+        CURRENT_USER_ID,
+        CURRENT_USER_TEXT,
+    )
+
+    seen = {}
+    provider = make_provider()
+
+    async def send(message, **kwargs):
+        seen["user"] = CURRENT_USER_ID.get()
+        seen["text"] = CURRENT_USER_TEXT.get()
+        seen["thread"] = CURRENT_THREAD_ID.get()
+        return TurnResponse("answer")
+
+    provider.send_message = AsyncMock(side_effect=send)
+    bot, provider, _, _ = await build(monkeypatch, provider=provider)
+    await bot.send_message("remember that my dog is Biscuit")
+    await settle(bot)
+    assert seen == {
+        "user": "alice",
+        "text": "remember that my dog is Biscuit",
+        "thread": "chat-1",
+    }
+    # nothing leaks past the turn
+    assert CURRENT_USER_ID.get() is None and CURRENT_USER_TEXT.get() is None

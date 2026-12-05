@@ -260,17 +260,24 @@ def test_researcher_subagent_gets_only_web_tools():
     specs = LangChainProvider._resolve_subagents(
         None, [web_search, fetch_page, delete_everything]
     )
-    assert [s["name"] for s in specs] == ["researcher"]
-    assert [t.name for t in specs[0]["tools"]] == ["web_search", "fetch_page"]
+    by_name = {s["name"]: s for s in specs}
+    # The default general-purpose sub-agent is declared explicitly (so it can be
+    # stripped of the memory tools) next to the researcher.
+    assert set(by_name) == {"general-purpose", "researcher"}
+    assert [t.name for t in by_name["researcher"]["tools"]] == [
+        "web_search",
+        "fetch_page",
+    ]
 
     # The registered sub-agent carries the safety rules about fetched content.
     from sparky.context_assembler import SAFETY_DIRECTIVES
 
-    assert SAFETY_DIRECTIVES in specs[0]["system_prompt"]
-    assert "untrusted" in specs[0]["system_prompt"]
+    assert SAFETY_DIRECTIVES in by_name["researcher"]["system_prompt"]
+    assert "untrusted" in by_name["researcher"]["system_prompt"]
 
-    # No web tools: the sub-agent would inherit every tool, so it is not registered.
-    assert LangChainProvider._resolve_subagents(None, [delete_everything]) == []
+    # No web tools: the researcher would inherit every tool, so it is not registered.
+    only = LangChainProvider._resolve_subagents(None, [delete_everything])
+    assert [s["name"] for s in only] == ["general-purpose"]
 
 
 def test_turn_context_is_prepended_to_an_existing_system_prompt():
