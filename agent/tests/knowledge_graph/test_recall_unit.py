@@ -1,0 +1,160 @@
+"""search_knowledge / get_knowledge_node: user scoping, text output, failures."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from knowledge_graph import recall
+from knowledge_graph.recall import CURRENT_USER_ID, build_memory_tools
+
+
+class FakeStore:
+    def __init__(self):
+        self.calls = []
+        self.persona = [
+            {
+                "id": uuid.uuid4(),
+                "node_type": "fact",
+                "label": "Dog's name",
+                "summary": "The user's dog is named Biscuit.",
+                "similarity": 0.71,
+            }
+        ]
+        self.episodes = [
+            {
+                "id": uuid.uuid4(),
+                "label": "Pets chat",
+                "summary": "Talked about Biscuit.",
+                "provenance": {"thread_id": "t1", "last_at": "2026-12-03T10:00:00+00:00"},
+                "similarity": 0.66,
+            }
+        ]
+        self.domain = [
+            {
+                "id": uuid.uuid4(),
+                "node_type": "concept",
+                "label": "pgvector",
+                "summary": "Postgres vector extension.",
+                "similarity": 0.8,
+                "provenance": {"source_urls": ["https://x.example"]},
+                "neighbors": [{"relation": "RELATES_TO", "label": "HNSW"}],
+            }
+        ]
+        self.nodes = {}
+
+    async def persona_search(self, user_id, embedding, **kw):
+        self.calls.append(("persona", user_id, kw))
+        return self.persona
+
+    async def search_episodes(self, user_id, embedding=None, **kw):
+        self.calls.append(("episodes", user_id, embedding is None, kw))
+        return self.episodes
+
+    async def domain_context(self, embedding, **kw):
+        self.calls.append(("domain", kw))
+        return self.domain
+
+    async def get_node(self, node_id):
+        return self.nodes.get(node_id)
+
+
+def tools(store, embedder=lambda t: [0.1, 0.2]):
+    by_name = {t.name: t for t in build_memory_tools(store=store, embedder=embedder)}
+    return by_name["search_knowledge"], by_name["get_knowledge_node"]
+
+
+@pytest.fixture(autouse=True)
+def _user():
+    token = CURRENT_USER_ID.set("alice")
+    yield
+    CURRENT_USER_ID.reset(token)
+
+
+async def test_search_returns_persona_episodes_and_domain_text():
+    store = FakeStore()
+    search, _ = tools(store)
+    out = await search.ainvoke({"query": "my dog"})
+    assert "About the user" in out and "Dog's name [fact]" in out and "Biscuit" in out
+    assert "Past conversations:" in out and "[2026-12-03] Pets chat" in out
+    assert "Shared knowledge:" in out and "pgvector" in out and "https://x.example" in out
+    assert "related: RELATES_TO HNSW" in out
+    persona_call = next(c for c in store.calls if c[0] == "persona")
+    assert persona_call[1] == "alice" and persona_call[2]["min_similarity"] == 0.5
+
+
+async def test_without_a_user_only_the_domain_is_searched():
+    CURRENT_USER_ID.set(None)
+    store = FakeStore()
+    search, _ = tools(store)
+    out = await search.ainvoke({"query": "my dog"})
+    assert "Shared knowledge:" in out
+    assert "About the user" not in out and "Past conversations" not in out
+    assert [c[0] for c in store.calls] == ["domain"]
+
+
+async def test_recent_lists_latest_episodes_without_embedding():
+    store = FakeStore()
+    search, _ = tools(store, embedder=lambda t: pytest.fail("must not embed"))
+    out = await search.ainvoke({"query": "", "recent": True})
+    assert "Past conversations:" in out
+    assert store.calls == [("episodes", "alice", True, {"k": 5})]
+
+
+async def test_empty_query_without_recent_is_an_error_text():
+    search, _ = tools(FakeStore())
+    assert (await search.ainvoke({"query": "  "})).startswith("Error:")
+
+
+async def test_no_matches_says_so():
+    store = FakeStore()
+    store.persona = store.episodes = store.domain = []
+    search, _ = tools(store)
+    assert await search.ainvoke({"query": "zzz"}) == "No memory found for 'zzz'."
+
+
+async def test_embedding_failure_is_reported_not_raised():
+    search, _ = tools(FakeStore(), embedder=lambda t: [0.0, 0.0])
+    assert "could not embed" in await search.ainvoke({"query": "x"})
+
+
+async def test_store_failure_is_reported_not_raised():
+    class Boom(FakeStore):
+        async def domain_context(self, *a, **k):
+            raise RuntimeError("db down")
+
+    search, _ = tools(Boom())
+    out = await search.ainvoke({"query": "x"})
+    assert out.startswith("Error: memory search failed") and "db down" in out
+
+
+async def test_top_k_is_clamped():
+    store = FakeStore()
+    search, _ = tools(store)
+    await search.ainvoke({"query": "x", "top_k": 500})
+    assert store.calls[0][-1]["k"] == recall.MAX_TOP_K
+
+
+async def test_get_node_scopes_persona_to_its_owner():
+    store = FakeStore()
+    mine, theirs, shared = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    base = {"label": "L", "summary": "S", "provenance": {}, "updated_at": None}
+    store.nodes = {
+        mine: {**base, "namespace": "persona", "node_type": "fact", "user_id": "alice"},
+        theirs: {**base, "namespace": "persona", "node_type": "fact", "user_id": "bob"},
+        shared: {**base, "namespace": "domain", "node_type": "concept", "user_id": None},
+    }
+    _, get_node = tools(store)
+    assert "persona/fact" in await get_node.ainvoke({"node_id": str(mine)})
+    assert "not found" in await get_node.ainvoke({"node_id": str(theirs)})
+    assert "domain/concept" in await get_node.ainvoke({"node_id": str(shared)})
+    assert "invalid node id" in await get_node.ainvoke({"node_id": "nope"})
+    CURRENT_USER_ID.set(None)
+    assert "not found" in await get_node.ainvoke({"node_id": str(mine)})
+
+
+def test_knowledge_tool_name_matching_covers_mcp_prefix():
+    assert recall.is_knowledge_tool_name("search_knowledge")
+    assert recall.is_knowledge_tool_name("knowledge_get_knowledge_node")
+    assert not recall.is_knowledge_tool_name("search_web")

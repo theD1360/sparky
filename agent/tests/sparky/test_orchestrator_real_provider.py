@@ -266,7 +266,10 @@ async def test_worker_run_uses_its_own_thread_and_no_persona(monkeypatch, enqueu
     assert [m.text for m in stored][0] == "do the chore"
     # ...no persona is read or learned, although "alice" owns the chat...
     assembler.assemble.assert_awaited_once_with(
-        None, "do the chore", extra_system_context="FRAMING"
+        None,
+        "do the chore",
+        extra_system_context="FRAMING",
+        thread_id="chat-1:task:t9",
     )
     args = enqueue.await_args.args
     assert args[0] == "chat-1:task:t9" and args[3] is None
@@ -536,4 +539,5 @@ async def test_set_model_keeps_previous_tools_when_loading_fails(monkeypatch, ca
 async def test_no_researcher_subagent_without_web_tools(monkeypatch):
     bot, _, _, _ = await build(monkeypatch, toolchain=toolchain_with([lookup]))
     specs = LangChainProvider._resolve_subagents(None, bot.provider._wrapped_tools)
-    assert specs == []
+    # Only the (memory-tool-free) general-purpose sub-agent remains.
+    assert [s["name"] for s in specs] == ["general-purpose"]

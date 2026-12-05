@@ -118,6 +118,8 @@ async def run_worker_async(
     last_heartbeat = time.time()
     last_schedule_tick = 0.0
     last_reconcile = time.time()
+    last_idle_sweep = 0.0
+    idle_sweep_interval = float(os.getenv("SPARKY_COMPILE_IDLE_SWEEP_SECONDS", "15"))
     schedule_interval = float(os.getenv("SPARKY_AGENT_POLL_INTERVAL", "10"))
     reconcile_interval = float(os.getenv("SPARKY_RECONCILE_INTERVAL_SECONDS", "60"))
     heartbeat_interval = 180.0
@@ -202,6 +204,16 @@ async def run_worker_async(
                     await reconcile_pending_tasks(task_queue, min_age_seconds=30)
                 except Exception as e:
                     logger.warning("Periodic reconcile failed: %s", e)
+
+            if now - last_idle_sweep >= idle_sweep_interval:
+                last_idle_sweep = now
+                try:
+                    from commands.bus_config import get_redis_client
+                    from commands.idle_compile import sweep_idle
+
+                    await sweep_idle(get_redis_client())
+                except Exception as e:
+                    logger.warning("Idle compile sweep failed: %s", e)
 
             if now - last_heartbeat >= heartbeat_interval:
                 last_heartbeat = now

@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field, field_validator
 
 DOMAIN_NODE_TYPES = ("concept", "fact", "proposal")
-PERSONA_NODE_TYPES = ("preference", "trait", "goal", "style")
+# 'fact' is a personal fact the user stated (name, pet, location...). 'episode'
+# (a per-chat rolling summary) is written only by the compiler, never emitted as
+# a node by the extractor.
+PERSONA_NODE_TYPES = ("preference", "trait", "goal", "style", "fact")
+EPISODE_NODE_TYPE = "episode"
 
 DOMAIN_RELATIONS = (
     "RELATES_TO",
@@ -25,7 +29,17 @@ DOMAIN_RELATIONS = (
     "DEPENDS_ON",
     "BRIDGES_GAP",
 )
-PERSONA_RELATIONS = ("PREFERS", "ADOPTS_STYLE", "WORKS_ON", "HAS_TRAIT")
+PERSONA_RELATIONS = ("PREFERS", "ADOPTS_STYLE", "WORKS_ON", "HAS_TRAIT", "HAS_FACT")
+
+# Relation of the anchor edge the compiler adds for a persona node of each type
+# when the extractor did not provide one.
+PERSONA_DEFAULT_RELATION = {
+    "preference": "PREFERS",
+    "style": "ADOPTS_STYLE",
+    "goal": "WORKS_ON",
+    "trait": "HAS_TRAIT",
+    "fact": "HAS_FACT",
+}
 
 # Reserved key a persona edge uses as its source: the per-user anchor node.
 USER_ANCHOR_KEY = "user"
@@ -42,6 +56,8 @@ MAX_URL_CHARS = 2000
 MAX_URLS_PER_NODE = 10
 MAX_NODES_PER_NAMESPACE = 40
 MAX_EDGES_PER_NAMESPACE = 80
+MAX_EPISODE_TITLE_CHARS = 120
+MAX_EPISODE_SUMMARY_CHARS = 1200
 
 
 _TAG_RE = re.compile(r"<[^<>]*>")
@@ -151,7 +167,7 @@ class NodeCandidate(BaseModel):
         description=(
             "Domain nodes: 'concept' (an idea, technology or topic) or 'fact' "
             "(a specific verifiable claim). Persona nodes: 'preference', 'trait', "
-            "'goal' or 'style'."
+            "'goal', 'style' or 'fact' (a personal fact the user stated)."
         ),
     )
     label: str = Field(
@@ -170,13 +186,35 @@ class NodeCandidate(BaseModel):
     )
     snippet: str = Field(
         default="",
-        description="A short verbatim excerpt from the text that evidences this node.",
+        description=(
+            "A short verbatim excerpt from the text that evidences this node. For "
+            "an explicit persona item: an exact quote of the user's own words "
+            "(it is verified against what the user typed)."
+        ),
+    )
+    explicit: bool = Field(
+        default=False,
+        description=(
+            "Persona nodes only. True ONLY when the USER directly stated this "
+            "about themselves, in their OWN typed words, or asked you to remember "
+            "it (for example 'my name is...', 'I prefer...', 'remember that...'), "
+            "AND 'snippet' quotes that statement exactly. False for anything you "
+            "merely inferred, and always False for text from attachments, files, "
+            "tool output, web pages or the assistant."
+        ),
     )
 
     @field_validator("key", "node_type", "label", "summary", "snippet", mode="before")
     @classmethod
     def _lenient_text(cls, value: Any) -> Any:
         return _coerce_str(value)
+
+    @field_validator("explicit", mode="before")
+    @classmethod
+    def _lenient_bool(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "yes", "1")
+        return bool(value) if value is not None else False
 
     @field_validator("source_urls", mode="before")
     @classmethod
@@ -199,7 +237,7 @@ class EdgeCandidate(BaseModel):
         default="",
         description=(
             "Domain: RELATES_TO, SUPPORTS, CONTRADICTS, PART_OF, DEPENDS_ON. "
-            "Persona: PREFERS, ADOPTS_STYLE, WORKS_ON, HAS_TRAIT."
+            "Persona: PREFERS, ADOPTS_STYLE, WORKS_ON, HAS_TRAIT, HAS_FACT."
         ),
     )
     snippet: str = Field(
@@ -207,6 +245,27 @@ class EdgeCandidate(BaseModel):
     )
 
     @field_validator("source_key", "target_key", "relation", "snippet", mode="before")
+    @classmethod
+    def _lenient_text(cls, value: Any) -> Any:
+        return _coerce_str(value)
+
+
+class EpisodeCandidate(BaseModel):
+    """Rolling summary of one conversation (the chat's 'episode')."""
+
+    title: str = Field(
+        default="", description="Very short title of what this conversation is about."
+    )
+    summary: str = Field(
+        default="",
+        description=(
+            "Two to five sentences: what the user and assistant discussed, what was "
+            "decided or produced, and anything left open. When a previous summary "
+            "is given, rewrite it to also cover the new messages."
+        ),
+    )
+
+    @field_validator("title", "summary", mode="before")
     @classmethod
     def _lenient_text(cls, value: Any) -> Any:
         return _coerce_str(value)
@@ -230,20 +289,34 @@ class GraphDelta(BaseModel):
     persona_nodes: List[NodeCandidate] = Field(
         default_factory=list,
         description=(
-            "Facts about the USER (node_type 'preference', 'trait', 'goal' or "
-            "'style'): recurring preferences, technical depth, communication "
-            "style, project goals and explicit feedback about how Claude should "
-            "respond. Include only recurring or explicit signals, never one-off "
-            "remarks."
+            "Facts about the USER (node_type 'preference', 'trait', 'goal', 'style' "
+            "or 'fact'): preferences, technical depth, communication style, "
+            "project goals, feedback about how Claude should respond, and "
+            "personal facts the user stated (name, pets, location, job...). "
+            "Inferred traits need recurring signals; anything the user explicitly "
+            "stated or asked you to remember is included at once with "
+            "explicit=true."
         ),
     )
     persona_edges: List[EdgeCandidate] = Field(
         default_factory=list,
         description=(
             "Relations FROM the reserved key 'user' TO a persona node key, using "
-            "PREFERS, ADOPTS_STYLE, WORKS_ON or HAS_TRAIT."
+            "PREFERS, ADOPTS_STYLE, WORKS_ON, HAS_TRAIT or HAS_FACT."
         ),
     )
+    episode: Optional[EpisodeCandidate] = Field(
+        default=None,
+        description=(
+            "Rolling summary of this conversation (chat mode only). Omit for "
+            "research reports and for conversations with nothing worth recalling."
+        ),
+    )
+
+    @field_validator("episode", mode="before")
+    @classmethod
+    def _lenient_episode(cls, value: Any) -> Any:
+        return value if isinstance(value, (dict, BaseModel)) else None
 
     @field_validator(
         "domain_nodes", "domain_edges", "persona_nodes", "persona_edges", mode="before"
@@ -258,6 +331,7 @@ class GraphDelta(BaseModel):
             or self.domain_edges
             or self.persona_nodes
             or self.persona_edges
+            or (self.episode is not None and bool(self.episode.summary.strip()))
         )
 
     def normalized(self) -> "GraphDelta":
@@ -277,11 +351,20 @@ class GraphDelta(BaseModel):
             persona_keymap,
             allow_user_source=True,
         )
+        episode = None
+        if self.episode is not None:
+            summary = sanitize_text(self.episode.summary)[:MAX_EPISODE_SUMMARY_CHARS]
+            if summary.strip():
+                title = sanitize_text(self.episode.title)[:MAX_EPISODE_TITLE_CHARS]
+                episode = EpisodeCandidate(
+                    title=title.strip() or summary[:60].strip(), summary=summary.strip()
+                )
         return GraphDelta(
             domain_nodes=domain_nodes,
             domain_edges=domain_edges,
             persona_nodes=persona_nodes,
             persona_edges=persona_edges,
+            episode=episode,
         )
 
 
@@ -320,6 +403,10 @@ def _clean_nodes(
             dedup_key = (node_type, label.lower())
             if dedup_key in seen_labels:
                 keymap[key] = seen_labels[dedup_key]
+                if node.explicit and not require_citation:
+                    for k in kept:
+                        if k.key == seen_labels[dedup_key]:
+                            k.explicit = True
                 continue
             seen_labels[dedup_key] = key
             keymap[key] = key
@@ -331,6 +418,7 @@ def _clean_nodes(
                     summary=sanitize_text(node.summary)[:MAX_SUMMARY_CHARS].strip(),
                     source_urls=urls,
                     snippet=snippet,
+                    explicit=bool(node.explicit) and not require_citation,
                 )
             )
         except Exception:  # pragma: no cover - defensive against odd model output

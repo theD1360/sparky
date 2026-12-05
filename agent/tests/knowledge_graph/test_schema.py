@@ -382,3 +382,60 @@ def test_caps_apply_after_sanitising():
     )
     assert len(node.label) <= MAX_LABEL_CHARS and node.label.startswith("x")
     assert len(node.summary) <= MAX_SUMMARY_CHARS and "\n" not in node.summary
+
+
+# -- explicit flag, fact type, episode -------------------------------------------
+
+
+def test_persona_fact_and_explicit_flag_survive_normalization():
+    delta = GraphDelta.model_validate(
+        {
+            "persona_nodes": [
+                {"key": "d", "node_type": "fact", "label": "Dog", "explicit": True},
+                {"key": "t", "node_type": "trait", "label": "Terse", "explicit": "no"},
+            ],
+            "persona_edges": [
+                {"source_key": "user", "target_key": "d", "relation": "has_fact"}
+            ],
+        }
+    ).normalized()
+    by_key = {n.key: n for n in delta.persona_nodes}
+    assert by_key["d"].explicit is True and by_key["d"].node_type == "fact"
+    assert by_key["t"].explicit is False
+    assert delta.persona_edges[0].relation == "HAS_FACT"
+
+
+def test_domain_nodes_can_never_be_explicit():
+    delta = GraphDelta.model_validate(
+        {
+            "domain_nodes": [
+                {"key": "a", "node_type": "fact", "label": "A", "snippet": "s",
+                 "explicit": True}
+            ]
+        }
+    ).normalized()
+    assert delta.domain_nodes[0].explicit is False
+
+
+def test_duplicate_persona_labels_merge_explicit():
+    delta = GraphDelta.model_validate(
+        {
+            "persona_nodes": [
+                {"key": "a", "node_type": "fact", "label": "Dog"},
+                {"key": "b", "node_type": "fact", "label": "dog", "explicit": True},
+            ]
+        }
+    ).normalized()
+    assert len(delta.persona_nodes) == 1 and delta.persona_nodes[0].explicit
+
+
+def test_episode_is_sanitized_and_dropped_when_empty():
+    delta = GraphDelta.model_validate(
+        {"episode": {"title": "<b>Pets</b>\n# x", "summary": "  Talked   about dogs. "}}
+    ).normalized()
+    assert delta.episode.title == "Pets x" and delta.episode.summary == "Talked about dogs."
+    assert not delta.is_empty()
+    assert GraphDelta.model_validate({"episode": {"summary": "  "}}).normalized().episode is None
+    assert GraphDelta.model_validate({"episode": "nonsense"}).episode is None
+    untitled = GraphDelta.model_validate({"episode": {"summary": "Only a summary here."}}).normalized()
+    assert untitled.episode.title == "Only a summary here."

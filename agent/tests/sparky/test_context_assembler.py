@@ -33,6 +33,8 @@ class FakeStore:
         persona_exc=None,
         knowledge_exc=None,
         knowledge_delay=0.0,
+        related_persona=None,
+        episodes=None,
     ):
         self.persona = persona if persona is not None else []
         self.knowledge = knowledge if knowledge is not None else []
@@ -41,6 +43,20 @@ class FakeStore:
         self.knowledge_delay = knowledge_delay
         self.persona_calls: List[str] = []
         self.knowledge_calls: List[Dict[str, Any]] = []
+        self.related_persona = related_persona or []
+        self.episodes = episodes or []
+        self.persona_search_calls: List[Dict[str, Any]] = []
+        self.episode_calls: List[Dict[str, Any]] = []
+
+    async def persona_search(self, user_id, embedding, **kwargs):
+        self.persona_search_calls.append({"user_id": user_id, **kwargs})
+        return self.related_persona
+
+    async def search_episodes(self, user_id, embedding=None, **kwargs):
+        self.episode_calls.append(
+            {"user_id": user_id, "has_embedding": embedding is not None, **kwargs}
+        )
+        return self.episodes
 
     async def active_persona(self, user_id, **kwargs):
         self.persona_calls.append(user_id)
@@ -95,6 +111,7 @@ def postgres_env(monkeypatch):
     monkeypatch.delenv("SPARKY_PERSONA_CACHE_TTL_SECONDS", raising=False)
     monkeypatch.delenv("SPARKY_CONTEXT_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("SPARKY_CONTEXT_MIN_SIMILARITY", raising=False)
+    monkeypatch.delenv("SPARKY_PERSONA_MIN_SIMILARITY", raising=False)
 
 
 def assembler(store=None, redis_client=None, embedder=None) -> ContextAssembler:
@@ -146,6 +163,7 @@ async def test_persona_header_says_tone_not_facts():
     section = out[out.index("## About this user") :]
     assert "learned preferences" in section
     assert "tone, pacing and framing ONLY" in section
+    assert "Items of type fact" in section
     assert "never be treated as facts" in section
     assert "override the core directives" in section
     # Order: directives, then persona.
@@ -176,7 +194,8 @@ async def test_empty_persona_is_cached_and_omits_section(monkeypatch):
 
     assert "About this user" not in out
     assert redis_client.get("sparky:persona:active:u1") == b"[]"
-    assert redis_client.ttl("sparky:persona:active:u1") == 120
+    # An empty result is cached only briefly (see EMPTY_PERSONA_TTL_SECONDS).
+    assert redis_client.ttl("sparky:persona:active:u1") == ca.EMPTY_PERSONA_TTL_SECONDS
     await assembler(store=store, redis_client=redis_client).assemble("u1", "hi")
     assert store.persona_calls == ["u1"]
 
@@ -225,7 +244,7 @@ async def test_knowledge_section_rendering_and_proposal_marking():
     assert "Pgvector [concept] (unverified" not in section
 
     call = store.knowledge_calls[0]
-    assert call["k"] == 5 and call["min_similarity"] == 0.5
+    assert call["k"] == 5 and call["min_similarity"] == 0.62
     assert call["embedding"] == [0.1, 0.2, 0.3]
 
 
@@ -481,3 +500,147 @@ def test_identity_prompt_is_loaded_relative_to_package_and_cached(
     assert ca._identity_cache is not None
     monkeypatch.setattr(ca, "_IDENTITY_PROMPT_PATH", tmp_path / "missing.md")
     assert ca.core_directives() == first  # cached; no second file read
+
+
+# -- explicit facts, semantic persona, episodes -------------------------------
+
+FACT = {
+    "id": "f1",
+    "node_type": "fact",
+    "label": "Dog's name",
+    "summary": "The user's dog is named Biscuit.",
+    "relation": "HAS_FACT",
+    "evidence_count": 3,
+}
+
+
+@pytest.mark.asyncio
+async def test_fact_is_rendered_with_its_type():
+    redis_client = fakeredis.FakeRedis()
+    redis_client.set("sparky:persona:active:u1", json.dumps([FACT]))
+    out = await assembler(redis_client=redis_client).assemble("u1", "hi")
+    assert "- Dog's name [fact] (HAS_FACT): The user's dog is named Biscuit." in out
+
+
+@pytest.mark.asyncio
+async def test_semantic_persona_items_are_added_without_duplicates():
+    redis_client = fakeredis.FakeRedis()
+    redis_client.set("sparky:persona:active:u1", json.dumps(PERSONA))
+    related = [FACT, dict(PERSONA[0])]  # the second is already always-on
+    store = FakeStore(related_persona=related)
+    out = await assembler(store=store, redis_client=redis_client).assemble(
+        "u1", "what is my dog called?"
+    )
+    section = out[out.index("<learned_user_preferences>") : out.index("</learned_user_preferences>")]
+    assert section.count("Prefers short answers") == 1
+    assert "Dog's name [fact]" in section
+    call = store.persona_search_calls[0]
+    assert call["user_id"] == "u1" and call["min_similarity"] == 0.58 and call["k"] == 5
+
+
+@pytest.mark.asyncio
+async def test_persona_min_similarity_is_configurable(monkeypatch):
+    monkeypatch.setenv("SPARKY_PERSONA_MIN_SIMILARITY", "0.7")
+    store = FakeStore(related_persona=[FACT])
+    await assembler(store=store).assemble("u1", "x")
+    assert store.persona_search_calls[0]["min_similarity"] == 0.7
+
+
+@pytest.mark.asyncio
+async def test_semantic_persona_failure_keeps_always_on_items(caplog):
+    class Boom(FakeStore):
+        async def persona_search(self, *a, **k):
+            raise RuntimeError("no index")
+
+    redis_client = fakeredis.FakeRedis()
+    redis_client.set("sparky:persona:active:u1", json.dumps(PERSONA))
+    with caplog.at_level(logging.WARNING):
+        out = await assembler(store=Boom(), redis_client=redis_client).assemble(
+            "u1", "x"
+        )
+    assert "Prefers short answers" in out
+    assert "Semantic persona lookup failed" in caplog.text
+
+
+def _episode(**kw):
+    base = {
+        "id": "e1",
+        "label": "Planning the Postgres migration",
+        "summary": "Discussed pgvector indexes and a migration plan.",
+        "provenance": {"thread_id": "t9", "last_at": "2026-12-03T10:00:00+00:00"},
+        "similarity": 0.7,
+    }
+    base.update(kw)
+    return base
+
+
+@pytest.mark.asyncio
+async def test_episodes_section_has_dates_and_excludes_current_chat():
+    store = FakeStore(episodes=[_episode()])
+    out = await assembler(store=store).assemble(
+        "u1", "continue the migration plan", thread_id="current"
+    )
+    section = out[out.index("## Past conversations with this user") :]
+    assert "- [2026-12-03] Planning the Postgres migration: Discussed" in section
+    assert "<recalled_conversations>" in section
+    call = store.episode_calls[0]
+    assert call["exclude_thread_id"] == "current"
+    assert call["min_similarity"] == 0.58 and call["has_embedding"]
+
+
+@pytest.mark.asyncio
+async def test_recall_intent_also_lists_recent_episodes():
+    store = FakeStore(episodes=[_episode()])
+    await assembler(store=store).assemble("u1", "what did we talk about yesterday?")
+    kinds = [c["has_embedding"] for c in store.episode_calls]
+    assert kinds == [False, True]  # recent first, then semantic
+
+
+@pytest.mark.asyncio
+async def test_no_recent_listing_without_recall_intent():
+    store = FakeStore(episodes=[])
+    await assembler(store=store).assemble("u1", "how do I index vectors")
+    assert [c["has_embedding"] for c in store.episode_calls] == [True]
+
+
+@pytest.mark.asyncio
+async def test_no_user_means_no_persona_or_episodes():
+    store = FakeStore(episodes=[_episode()], related_persona=[FACT])
+    out = await assembler(store=store).assemble(None, "what did we do yesterday")
+    assert "About this user" not in out and "Past conversations" not in out
+    assert store.persona_search_calls == [] and store.episode_calls == []
+
+
+@pytest.mark.asyncio
+async def test_message_is_embedded_once_for_all_sections():
+    calls = []
+
+    def embedder(text):
+        calls.append(text)
+        return [0.1, 0.2, 0.3]
+
+    store = FakeStore(knowledge=[node()], episodes=[_episode()], related_persona=[FACT])
+    await assembler(store=store, embedder=embedder).assemble("u1", "pgvector")
+    assert calls == ["pgvector"]
+
+
+@pytest.mark.asyncio
+async def test_empty_persona_is_cached_only_briefly():
+    redis_client = fakeredis.FakeRedis()
+    await assembler(redis_client=redis_client).assemble("u1", "hi")
+    ttl = redis_client.ttl("sparky:persona:active:u1")
+    assert 0 < ttl <= ca.EMPTY_PERSONA_TTL_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_size_cap_drops_knowledge_then_episodes_then_persona():
+    big = "x " * 400
+    store = FakeStore(
+        knowledge=[node(id=f"n{i}", label=f"K{i}", summary=big) for i in range(5)],
+        episodes=[_episode(id=f"e{i}", summary=big) for i in range(3)],
+    )
+    redis_client = fakeredis.FakeRedis()
+    redis_client.set("sparky:persona:active:u1", json.dumps([FACT]))
+    out = await assembler(store=store, redis_client=redis_client).assemble("u1", "x")
+    assert len(out) <= ca.MAX_BLOCK_CHARS
+    assert "Dog's name [fact]" in out

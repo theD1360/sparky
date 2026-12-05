@@ -20,11 +20,18 @@ import asyncio
 import logging
 from typing import Any, Dict, Iterable, List
 
-from knowledge_graph.compiler import COMPILE_CURSOR_KEY_PREFIX, PERSONA_CACHE_KEY_PREFIX
+from knowledge_graph.compiler import (
+    COMPILE_CURSOR_CP_KEY_PREFIX,
+    COMPILE_CURSOR_KEY_PREFIX,
+    COMPILE_LOCK_KEY_PREFIX,
+    COMPILE_TURNS_KEY_PREFIX,
+    PERSONA_CACHE_KEY_PREFIX,
+)
+
+from commands.idle_compile import ATTEMPTS_KEY_PREFIX
 
 logger = logging.getLogger(__name__)
 
-COMPILE_TURNS_KEY_PREFIX = "sparky:compile:turns:"
 TASK_THREAD_INFIX = ":task:"
 
 _CHECKPOINT_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
@@ -104,10 +111,44 @@ async def purge_chat(chat_id: str) -> Dict[str, Any]:
                     )
                     result["errors"] += 1
 
+    # The chat's own episode summary goes with it (the persona facts learned from
+    # it are separate memory and stay, like in other assistants).
+    result["episodes_deleted"] = 0
+    if _postgres_configured():
+        try:
+            from database.database import get_database_manager
+            from knowledge_graph.store import KGStore
+
+            db_manager = get_database_manager()
+            if db_manager.engine is None:
+                await db_manager.connect()
+            result["episodes_deleted"] = await KGStore(
+                db_manager
+            ).delete_episodes_for_thread(chat_id)
+        except Exception:
+            logger.warning(
+                "Could not delete episode of chat %s", chat_id, exc_info=True
+            )
+            result["errors"] += 1
+    try:
+        from commands import idle_compile
+        from commands.bus_config import get_redis_client
+
+        await asyncio.to_thread(idle_compile.clear, get_redis_client(), *threads)
+    except Exception:
+        logger.warning("Could not clear idle marker of chat %s", chat_id, exc_info=True)
+        result["errors"] += 1
+
     keys = [
         f"{prefix}{thread_id}"
         for thread_id in threads
-        for prefix in (COMPILE_CURSOR_KEY_PREFIX, COMPILE_TURNS_KEY_PREFIX)
+        for prefix in (
+            COMPILE_CURSOR_KEY_PREFIX,
+            COMPILE_CURSOR_CP_KEY_PREFIX,
+            COMPILE_TURNS_KEY_PREFIX,
+            COMPILE_LOCK_KEY_PREFIX,
+            ATTEMPTS_KEY_PREFIX,
+        )
     ]
     try:
         result["redis_keys_deleted"] = await _delete_redis_keys(keys)

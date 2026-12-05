@@ -41,6 +41,9 @@ class FakeStore:
         self.calls = 0
         self.depth = 0  # number of currently open transactions
         self.locks = []  # (namespace, user_id) in acquisition order
+        self.episodes = {}  # (user_id, thread_id) -> {"title", "summary", ...}
+        self.node_kwargs = {}  # label -> extra upsert_node kwargs
+        self.edge_kwargs = []  # (relation, extra upsert_edge kwargs)
 
     @asynccontextmanager
     async def session(self, session=None):
@@ -65,8 +68,10 @@ class FakeStore:
         user_id=None,
         threshold=0.88,
         session=None,
+        **extra,
     ):
         self.calls += 1
+        self.node_kwargs[label] = extra
         key = (namespace, label, user_id)
         if key in self.nodes:
             return self.nodes[key], False
@@ -77,10 +82,34 @@ class FakeStore:
         self.calls += 1
         return self.anchors.setdefault(user_id, uuid.uuid4())
 
-    async def upsert_edge(
-        self, source_id, target_id, namespace, relation, provenance, *, session=None
+    async def get_episode(self, user_id, thread_id, *, session=None):
+        return self.episodes.get((user_id, thread_id))
+
+    async def upsert_episode(
+        self, user_id, thread_id, title, summary, embedding, provenance, *, session=None
     ):
         self.calls += 1
+        created = (user_id, thread_id) not in self.episodes
+        self.episodes[(user_id, thread_id)] = {
+            "title": title,
+            "summary": summary,
+            "provenance": provenance,
+        }
+        return uuid.uuid4(), created
+
+    async def upsert_edge(
+        self,
+        source_id,
+        target_id,
+        namespace,
+        relation,
+        provenance,
+        *,
+        session=None,
+        **extra,
+    ):
+        self.calls += 1
+        self.edge_kwargs.append((relation, extra))
         key = (source_id, target_id, relation)
         created = key not in self.edges
         self.edges[key] = self.edges.get(key, 0) + 1
@@ -861,3 +890,165 @@ async def test_default_loader_reads_state_through_graph():
     }
     with pytest.raises(CompileError):
         await comp._default_state_loader("t", "gone")
+
+
+# -- explicit statements, anchor edges, episodes, logging --------------------------
+
+
+DOG_MESSAGES = [HumanMessage("My dog is  Biscuit, remember it"), AIMessage("ok")]
+
+
+def _persona_delta(**node):
+    base = {
+        "key": "d",
+        "node_type": "fact",
+        "label": "Dog's name",
+        "summary": "Biscuit",
+        "snippet": "my dog is Biscuit",
+    }
+    base.update(node)
+    return GraphDelta.model_validate(
+        {
+            "persona_nodes": [base],
+            "persona_edges": [
+                {"source_key": "user", "target_key": "d", "relation": "HAS_FACT"}
+            ],
+        }
+    ).normalized()
+
+
+async def test_explicit_persona_passes_the_evidence_gate_at_once():
+    from knowledge_graph.store import persona_min_evidence
+
+    store = FakeStore()
+    delta = _persona_delta(explicit=True)
+    await make_compiler(store, delta=delta, messages=DOG_MESSAGES).compile(
+        "t", "c1", user_id="u"
+    )
+    assert store.node_kwargs["Dog's name"] == {"replace_summary": True}
+    assert store.edge_kwargs == [
+        ("HAS_FACT", {"initial_evidence": persona_min_evidence()})
+    ]
+
+
+async def test_inferred_persona_keeps_the_gate():
+    store = FakeStore()
+    await make_compiler(store, delta=_persona_delta(explicit=False)).compile(
+        "t", "c1", user_id="u"
+    )
+    assert store.node_kwargs["Dog's name"] == {}
+    assert store.edge_kwargs == [("HAS_FACT", {})]
+
+
+async def test_persona_node_without_edge_gets_an_anchor_edge():
+    delta = GraphDelta.model_validate(
+        {
+            "persona_nodes": [
+                {"key": "p", "node_type": "preference", "label": "Metric units",
+                 "explicit": True, "snippet": "I like metric units"}
+            ]
+        }
+    ).normalized()
+    store = FakeStore()
+    await make_compiler(
+        store,
+        delta=delta,
+        messages=[HumanMessage("Please note I like metric units"), AIMessage("ok")],
+    ).compile("t", "c1", user_id="u")
+    assert [r for r, _ in store.edge_kwargs] == ["PREFERS"]
+    assert store.edge_kwargs[0][1]["initial_evidence"] >= 1
+
+
+async def test_persona_drop_without_user_is_counted_and_logged(caplog):
+    caplog.set_level("INFO")
+    stats = await make_compiler(delta=_persona_delta(explicit=True)).compile(
+        "t", "c1", user_id=None
+    )
+    assert stats["persona_dropped"] == 1
+    assert "persona_dropped=1" in caplog.text
+
+
+async def test_episode_written_with_provenance_and_recompile_sees_previous_summary():
+    seen = []
+    delta = GraphDelta.model_validate(
+        {"episode": {"title": "Pets", "summary": "Talked about the dog Biscuit."}}
+    ).normalized()
+
+    async def extractor(text, mode):
+        seen.append(text)
+        return delta
+
+    store, redis = FakeStore(), fakeredis.FakeRedis()
+    msgs1 = [HumanMessage("my dog is Biscuit", id="m1"), AIMessage("nice", id="m2")]
+    comp = make_compiler(store, redis, messages=msgs1, extractor=extractor)
+    first = await comp.compile("t", "c1", user_id="u")
+    assert first["episode"] == "created"
+    ep = store.episodes[("u", "t")]
+    assert ep["title"] == "Pets" and ep["provenance"]["checkpoint_id"] == "c1"
+    assert "last_at" in ep["provenance"]
+    assert not seen[0].startswith("Previous summary")
+
+    msgs2 = msgs1 + [HumanMessage("what is 2+2", id="m3"), AIMessage("4", id="m4")]
+    comp2 = make_compiler(store, redis, messages=msgs2, extractor=extractor)
+    second = await comp2.compile("t", "c2", user_id="u")
+    assert second["episode"] == "updated"
+    assert seen[1].startswith(
+        "Previous summary of this conversation:\nTalked about the dog Biscuit."
+    )
+    assert "what is 2+2" in seen[1] and "my dog is Biscuit" not in seen[1]  # incremental
+
+
+async def test_no_episode_for_research_or_without_user():
+    delta = GraphDelta.model_validate({"episode": {"title": "T", "summary": "S"}})
+    store = FakeStore()
+    comp = make_compiler(store, delta=delta)
+    assert (await comp.compile("t", "c1", mode="research", user_id="u"))["status"] == "compiled"
+    assert (await comp.compile("t", "c2", user_id=None))["status"] == "compiled"
+    assert store.episodes == {}
+
+
+async def test_compile_logs_one_info_line_with_counts(caplog):
+    caplog.set_level("INFO", logger="knowledge_graph.compiler")
+    await make_compiler().compile("thread-9", "c1", user_id="u")
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("kg compile")]
+    assert len(lines) == 1
+    line = lines[0]
+    assert "thread=thread-9" in line and "mode=chat" in line
+    assert "nodes=+3/~0" in line and "edges=+2/~0" in line
+    assert "persona_changed=True" in line
+
+
+async def test_skips_and_failures_log_a_warning_with_the_reason(caplog):
+    caplog.set_level("INFO", logger="knowledge_graph.compiler")
+    redis = fakeredis.FakeRedis()
+    comp = make_compiler(redis=redis)
+    await comp.compile("t", "c1", user_id="u")
+    await comp.compile("t", "c1", user_id="u")  # same checkpoint
+    skipped = [r for r in caplog.records if "SKIPPED" in r.getMessage()]
+    assert skipped and "reason=already_compiled" in skipped[-1].getMessage()
+    assert skipped[-1].levelname == "WARNING"
+
+    caplog.clear()
+    empty = make_compiler(redis=redis, messages=[ToolMessage("x", tool_call_id="1")])
+    await empty.compile("t2", "c3")
+    assert any("reason=empty" in r.getMessage() for r in caplog.records)
+
+    async def boom(text, mode):
+        raise RuntimeError("llm down")
+
+    caplog.clear()
+    with pytest.raises(RuntimeError):
+        await make_compiler(redis=redis, extractor=boom).compile("t3", "c4", user_id="u")
+    failed = [r for r in caplog.records if "FAILED" in r.getMessage()]
+    assert failed and "llm down" in failed[0].getMessage()
+    assert failed[0].levelname == "WARNING"
+
+
+async def test_messages_override_skips_the_state_loader():
+    loader = FakeStateLoader(missing=True)  # would raise if used
+    comp = make_compiler(state_loader=loader)
+    res = await comp.compile(
+        "t", "history:t:m2", user_id="u",
+        messages=[HumanMessage("remember I like tea", id="m1"), AIMessage("ok", id="m2")],
+    )
+    assert res["status"] == "compiled"

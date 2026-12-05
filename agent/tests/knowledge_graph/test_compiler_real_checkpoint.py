@@ -182,3 +182,14 @@ async def test_missing_checkpoint_raises_and_releases_key(store, saver, thread):
 async def _rows(db_manager, sql):
     async with db_manager.get_session() as s:
         return [dict(r) for r in (await s.execute(text(sql))).mappings().all()]
+
+
+async def test_backfill_reads_the_latest_real_checkpoint(store, saver, thread):
+    from knowledge_graph.backfill import _latest_checkpoint
+
+    thread_id, checkpoint_ids = thread
+    comp = _make(store, fakeredis.FakeRedis(), saver, [])
+    checkpoint_id, messages = await _latest_checkpoint(comp, thread_id)
+    assert checkpoint_id == checkpoint_ids[-1]
+    assert [m.type for m in messages].count("human") == len(TURNS)
+    assert await _latest_checkpoint(comp, f"kg-real-missing-{uuid.uuid4().hex}") is None

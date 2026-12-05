@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import text
 
-from knowledge_graph.schema import DOMAIN_NODE_TYPES, PERSONA_NODE_TYPES
+from knowledge_graph.schema import (
+    DOMAIN_NODE_TYPES,
+    EPISODE_NODE_TYPE,
+    PERSONA_NODE_TYPES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +28,21 @@ SUMMARY_CAP = 2000
 SOURCES_CAP = 20
 EDGE_WEIGHT_STEP = 0.25
 EDGE_WEIGHT_MAX = 5.0
+DEFAULT_PERSONA_MIN_EVIDENCE = 3
+
+
+def persona_min_evidence() -> int:
+    """Edge evidence an INFERRED persona item needs before it is shown.
+
+    Items the user stated explicitly are stored with this much evidence, so they
+    pass the same gate immediately (``SPARKY_PERSONA_MIN_EVIDENCE``, default 3).
+    """
+    try:
+        value = int(os.getenv("SPARKY_PERSONA_MIN_EVIDENCE") or "")
+    except ValueError:
+        return DEFAULT_PERSONA_MIN_EVIDENCE
+    return value if value > 0 else DEFAULT_PERSONA_MIN_EVIDENCE
+
 
 # Node types a new node may be merged into (never generated proposals).
 _MERGEABLE_TYPES = [t for t in DOMAIN_NODE_TYPES if t != "proposal"] + list(
@@ -216,33 +236,48 @@ class KGStore:
         *,
         user_id: Optional[str] = None,
         threshold: float = 0.88,
+        replace_summary: bool = False,
         session: Any = None,
     ) -> Tuple[uuid.UUID, bool]:
         """Insert a node, or merge into a near-duplicate. Returns (id, created).
+
+        ``replace_summary`` makes the new summary AND label win over the merged
+        node's old ones (an explicit user statement corrects what was stored
+        before; the label must keep describing the summary).
 
         The caller must hold ``lock_scope`` for this scope in the same
         transaction, otherwise concurrent writers can duplicate or overwrite.
         """
         _check_scope(namespace, user_id)
         async with self.session(session) as s:
+            # Persona nodes only ever merge with the same type: a "goal" must
+            # never swallow a "fact" or a "preference" that happens to be close.
             matches = await self.find_similar(
                 namespace,
                 embedding,
                 user_id=user_id,
                 threshold=threshold,
                 limit=1,
-                node_types=_MERGEABLE_TYPES,
+                node_types=[node_type] if namespace == "persona" else _MERGEABLE_TYPES,
                 session=s,
             )
             if matches:
                 match = matches[0]
-                merged_summary = _merge_summary(match.get("summary"), summary)
+                merged_summary = (
+                    (summary or "").strip()[:SUMMARY_CAP]
+                    if replace_summary and (summary or "").strip()
+                    else _merge_summary(match.get("summary"), summary)
+                )
                 merged_prov = merge_node_provenance(match.get("provenance"), provenance)
+                replaced = bool(
+                    replace_summary and (summary or "").strip() and (label or "").strip()
+                )
                 await s.execute(
                     text(
                         """
                         UPDATE kg_nodes
                         SET summary = :summary,
+                            label = CASE WHEN :replace_label THEN :label ELSE label END,
                             provenance = CAST(:provenance AS jsonb),
                             updated_at = now()
                         WHERE id = :id
@@ -250,6 +285,8 @@ class KGStore:
                     ),
                     {
                         "summary": merged_summary,
+                        "label": label,
+                        "replace_label": replaced,
                         "provenance": json.dumps(merged_prov),
                         "id": match["id"],
                     },
@@ -362,6 +399,151 @@ class KGStore:
             result = await s.execute(sql, {"user_id": user_id})
             return int(result.rowcount or 0)
 
+    async def persona_find(
+        self,
+        user_id: str,
+        *,
+        node_id: Optional[uuid.UUID] = None,
+        embedding: Optional[Sequence[float]] = None,
+        query: Optional[str] = None,
+        k: int = 5,
+        min_similarity: float = 0.6,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The caller's OWN persona facts (never the anchor, episodes, domain or
+        another user's) by id, or matching ``query`` by meaning or by words.
+
+        No evidence gate: this is for showing and removing what is stored, so
+        low-evidence inferred items are included too. Rows carry ``similarity``
+        (None without an embedding) and ``text_match`` (the words matched).
+        """
+        if not user_id:
+            raise ValueError("persona_find requires a user_id")
+        types = list(PERSONA_NODE_TYPES)
+        params: Dict[str, Any] = {"user_id": user_id, "types": types, "k": max(1, k)}
+        select = """
+            SELECT id, node_type, label, summary, updated_at
+        """
+        base = """
+            FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND user_id = :user_id
+              AND node_type = ANY(:types)
+        """
+        if node_id is not None:
+            params["id"] = node_id
+            sql = text(select + base + " AND id = :id")
+        else:
+            conds = []
+            sim = "NULL::double precision"
+            text_match = "FALSE"
+            if embedding is not None:
+                params["embedding"] = vector_literal(embedding)
+                params["min_similarity"] = min_similarity
+                sim = "1 - (embedding <=> CAST(:embedding AS vector))"
+                conds.append(
+                    "(embedding IS NOT NULL AND "
+                    "1 - (embedding <=> CAST(:embedding AS vector)) >= :min_similarity)"
+                )
+            q = " ".join((query or "").split())
+            if len(q) >= 3:
+                params["pat"] = (
+                    "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                )
+                text_match = "(label ILIKE :pat ESCAPE '\\' OR summary ILIKE :pat ESCAPE '\\')"
+                conds.append(text_match)
+            if not conds:
+                return []
+            sql = text(
+                f"{select}, {sim} AS similarity, {text_match} AS text_match {base} "
+                f"AND ({' OR '.join(conds)}) "
+                "ORDER BY similarity DESC NULLS LAST, updated_at DESC LIMIT :k"
+            )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def delete_persona_nodes(
+        self, user_id: str, node_ids: Sequence[uuid.UUID], *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Delete these persona facts of ``user_id`` (edges go by FK cascade).
+
+        Only that user's persona facts qualify: the anchor, episodes, domain
+        nodes and other users' nodes are never deleted, whatever ids are given.
+        Returns the deleted rows (id, node_type, label, summary).
+        """
+        if not user_id:
+            raise ValueError("delete_persona_nodes requires a user_id")
+        ids = list(node_ids or [])
+        if not ids:
+            return []
+        sql = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND user_id = :user_id
+              AND node_type = ANY(:types)
+              AND id = ANY(:ids)
+            RETURNING id, node_type, label, summary
+            """
+        )
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    sql,
+                    {"user_id": user_id, "types": list(PERSONA_NODE_TYPES), "ids": ids},
+                )
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def forget_threads(
+        self, user_id: str, thread_ids: Sequence[str], *, session: Any = None
+    ) -> int:
+        """Delete the user's persona items learned ONLY from these chats.
+
+        A node whose provenance also cites another chat is kept (it is still
+        supported there). Episodes of these chats go too; the user anchor never.
+        Edges go with their nodes by FK cascade. Returns the nodes deleted.
+        """
+        if not user_id:
+            raise ValueError("forget_threads requires a user_id")
+        threads = [str(t) for t in thread_ids or [] if t]
+        if not threads:
+            return 0
+        sql = text(
+            """
+            DELETE FROM kg_nodes n
+            WHERE n.namespace = CAST('persona' AS kg_namespace)
+              AND n.user_id = :user_id
+              AND n.node_type <> 'user'
+              AND jsonb_typeof(n.provenance->'sources') = 'array'
+              AND jsonb_array_length(n.provenance->'sources') > 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(n.provenance->'sources') s
+                  WHERE NOT (COALESCE(s->>'thread_id', '') = ANY(:threads))
+              )
+            """
+        )
+        episodes = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND node_type = :episode AND user_id = :user_id
+              AND provenance->>'thread_id' = ANY(:threads)
+            """
+        )
+        async with self.session(session) as s:
+            deleted = (
+                await s.execute(sql, {"user_id": user_id, "threads": threads})
+            ).rowcount
+            deleted += (
+                await s.execute(
+                    episodes,
+                    {"episode": EPISODE_NODE_TYPE, "user_id": user_id, "threads": threads},
+                )
+            ).rowcount
+        return int(deleted or 0)
+
     async def set_embedding(
         self, node_id: uuid.UUID, embedding: Sequence[float], session: Any = None
     ) -> None:
@@ -384,20 +566,36 @@ class KGStore:
         relation: str,
         provenance: Dict[str, Any],
         *,
+        initial_evidence: int = 1,
         session: Any = None,
     ) -> Dict[str, Any]:
-        """Create an edge or reinforce an existing one (weight/evidence)."""
+        """Create an edge or reinforce an existing one (weight/evidence).
+
+        ``initial_evidence`` > 1 is for statements that need no corroboration
+        (the user said it): a new edge starts with that evidence and weight, and
+        an existing one is lifted to at least that.
+        """
+        initial_evidence = max(1, int(initial_evidence))
+        initial_weight = min(
+            EDGE_WEIGHT_MAX, 1.0 + EDGE_WEIGHT_STEP * (initial_evidence - 1)
+        )
         sql = text(
             """
             INSERT INTO kg_edges
-                (source_id, target_id, namespace, relation, provenance)
+                (source_id, target_id, namespace, relation, provenance,
+                 evidence_count, weight)
             VALUES
                 (:source_id, :target_id, CAST(:namespace AS kg_namespace), :relation,
                  jsonb_build_object('sources', jsonb_build_array(CAST(:entry AS jsonb)))
-                 || CAST(:entry AS jsonb))
+                 || CAST(:entry AS jsonb),
+                 :initial_evidence, :initial_weight)
             ON CONFLICT (source_id, target_id, relation) DO UPDATE SET
-                evidence_count = kg_edges.evidence_count + 1,
-                weight = LEAST(kg_edges.weight + :step, :max_weight),
+                evidence_count = GREATEST(
+                    kg_edges.evidence_count + 1, :initial_evidence
+                ),
+                weight = LEAST(
+                    GREATEST(kg_edges.weight + :step, :initial_weight), :max_weight
+                ),
                 last_reinforced_at = now(),
                 provenance = jsonb_set(
                     kg_edges.provenance,
@@ -426,6 +624,8 @@ class KGStore:
             "entry": json.dumps(provenance),
             "step": EDGE_WEIGHT_STEP,
             "max_weight": EDGE_WEIGHT_MAX,
+            "initial_evidence": initial_evidence,
+            "initial_weight": initial_weight,
             "sources_cap": SOURCES_CAP,
         }
         async with self.session(session) as s:
@@ -443,15 +643,22 @@ class KGStore:
         self,
         user_id: str,
         *,
-        min_evidence: int = 3,
+        min_evidence: Optional[int] = None,
         limit: int = 20,
         decay_rate: float = 0.05,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Persona nodes the user is linked to with enough evidence, by decayed weight."""
+        """Persona nodes the user is linked to with enough evidence, by decayed weight.
+
+        Inferred items need ``persona_min_evidence()``; explicit statements are
+        stored with that much evidence, so the one gate covers both.
+        """
+        if min_evidence is None:
+            min_evidence = persona_min_evidence()
         sql = text(
             """
-            SELECT n.node_type, n.label, n.summary, e.relation, e.evidence_count,
+            SELECT n.id, n.node_type, n.label, n.summary, e.relation,
+                   e.evidence_count,
                    e.weight * EXP(
                        -1.0 * CAST(:decay_rate AS double precision)
                        * CAST(EXTRACT(EPOCH FROM (now() - e.last_reinforced_at))
@@ -463,6 +670,7 @@ class KGStore:
                 AND a.node_type = 'user'
                 AND a.user_id = :user_id
             JOIN kg_nodes n ON n.id = e.target_id
+                AND n.user_id = :user_id
             WHERE e.namespace = CAST('persona' AS kg_namespace)
               AND e.evidence_count >= :min_evidence
             ORDER BY score DESC
@@ -478,6 +686,218 @@ class KGStore:
         async with self.session(session) as s:
             rows = (await s.execute(sql, params)).mappings().all()
         return [dict(r) for r in rows]
+
+    async def persona_search(
+        self,
+        user_id: str,
+        embedding: Sequence[float],
+        *,
+        k: int = 5,
+        min_similarity: float = 0.0,
+        min_evidence: Optional[int] = None,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The user's own persona nodes most similar to ``embedding`` (same gate
+        as ``active_persona``; never another user's)."""
+        if not user_id:
+            raise ValueError("persona_search requires a user_id")
+        if min_evidence is None:
+            min_evidence = persona_min_evidence()
+        sql = text(
+            """
+            SELECT n.id, n.node_type, n.label, n.summary, e.relation,
+                   e.evidence_count,
+                   1 - (n.embedding <=> CAST(:embedding AS vector)) AS similarity
+            FROM kg_edges e
+            JOIN kg_nodes a ON a.id = e.source_id
+                AND a.namespace = CAST('persona' AS kg_namespace)
+                AND a.node_type = 'user'
+                AND a.user_id = :user_id
+            JOIN kg_nodes n ON n.id = e.target_id
+                AND n.user_id = :user_id
+                AND n.embedding IS NOT NULL
+            WHERE e.namespace = CAST('persona' AS kg_namespace)
+              AND e.evidence_count >= :min_evidence
+              AND 1 - (n.embedding <=> CAST(:embedding AS vector)) >= :min_similarity
+            ORDER BY similarity DESC
+            LIMIT :k
+            """
+        )
+        params = {
+            "user_id": user_id,
+            "embedding": vector_literal(embedding),
+            "min_evidence": min_evidence,
+            "min_similarity": min_similarity,
+            "k": k,
+        }
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    # -- episodes (per-chat rolling summaries, persona namespace) --------------
+
+    async def get_episode(
+        self, user_id: str, thread_id: str, *, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        """The user's episode for one chat (thread), or None."""
+        if not user_id or not thread_id:
+            return None
+        sql = text(
+            """
+            SELECT id, label, summary, provenance, created_at, updated_at
+            FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND node_type = :episode AND user_id = :user_id
+              AND provenance->>'thread_id' = :thread_id
+            LIMIT 1
+            """
+        )
+        async with self.session(session) as s:
+            row = (
+                (
+                    await s.execute(
+                        sql,
+                        {
+                            "episode": EPISODE_NODE_TYPE,
+                            "user_id": user_id,
+                            "thread_id": thread_id,
+                        },
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        return dict(row) if row else None
+
+    async def upsert_episode(
+        self,
+        user_id: str,
+        thread_id: str,
+        title: str,
+        summary: str,
+        embedding: Sequence[float],
+        provenance: Dict[str, Any],
+        *,
+        session: Any = None,
+    ) -> Tuple[uuid.UUID, bool]:
+        """Create or replace the one episode of ``thread_id``. (id, created).
+
+        The caller must hold ``lock_scope('persona', user_id)``. Provenance keeps
+        ``thread_id``, ``started_at`` (first compile) and ``last_at`` (latest).
+        """
+        _check_scope("persona", user_id)
+        async with self.session(session) as s:
+            existing = await self.get_episode(user_id, thread_id, session=s)
+            prov = dict(provenance or {})
+            prov["thread_id"] = thread_id
+            if existing:
+                old = existing.get("provenance") or {}
+                prov["started_at"] = old.get("started_at") or prov.get("last_at")
+                await s.execute(
+                    text(
+                        """
+                        UPDATE kg_nodes
+                        SET label = :label, summary = :summary,
+                            embedding = CAST(:embedding AS vector),
+                            provenance = CAST(:provenance AS jsonb),
+                            updated_at = now()
+                        WHERE id = :id
+                        """
+                    ),
+                    {
+                        "label": title,
+                        "summary": (summary or "")[:SUMMARY_CAP],
+                        "embedding": vector_literal(embedding),
+                        "provenance": json.dumps(prov),
+                        "id": existing["id"],
+                    },
+                )
+                return existing["id"], False
+            prov.setdefault("started_at", prov.get("last_at"))
+            node_id = await self.insert_node(
+                "persona",
+                EPISODE_NODE_TYPE,
+                title,
+                summary,
+                embedding,
+                prov,
+                user_id=user_id,
+                session=s,
+            )
+            return node_id, True
+
+    async def search_episodes(
+        self,
+        user_id: str,
+        embedding: Optional[Sequence[float]] = None,
+        *,
+        k: int = 3,
+        min_similarity: float = 0.0,
+        exclude_thread_id: Optional[str] = None,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The user's episodes: most similar to ``embedding``, or (without one)
+        the most recent. ``exclude_thread_id`` drops the current chat."""
+        if not user_id:
+            raise ValueError("search_episodes requires a user_id")
+        params: Dict[str, Any] = {
+            "user_id": user_id,
+            "episode": EPISODE_NODE_TYPE,
+            "k": k,
+            "exclude": exclude_thread_id,
+        }
+        if embedding is not None:
+            params["embedding"] = vector_literal(embedding)
+            params["min_similarity"] = min_similarity
+            select = (
+                "1 - (embedding <=> CAST(:embedding AS vector)) AS similarity"
+            )
+            where = (
+                "AND embedding IS NOT NULL "
+                "AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :min_similarity"
+            )
+            order = "similarity DESC"
+        else:
+            select = "NULL::float AS similarity"
+            where = ""
+            order = "updated_at DESC"
+        sql = text(
+            f"""
+            SELECT id, label, summary, provenance, created_at, updated_at,
+                   {select}
+            FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND node_type = :episode AND user_id = :user_id
+              AND (CAST(:exclude AS text) IS NULL
+                   OR provenance->>'thread_id' <> CAST(:exclude AS text))
+              {where}
+            ORDER BY {order}
+            LIMIT :k
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def delete_episodes_for_thread(
+        self, thread_id: str, *, session: Any = None
+    ) -> int:
+        """Delete the episode(s) summarising a (deleted) chat. Returns the count."""
+        if not thread_id:
+            return 0
+        sql = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('persona' AS kg_namespace)
+              AND node_type = :episode
+              AND provenance->>'thread_id' = :thread_id
+            """
+        )
+        async with self.session(session) as s:
+            result = await s.execute(
+                sql, {"episode": EPISODE_NODE_TYPE, "thread_id": thread_id}
+            )
+            return int(result.rowcount or 0)
 
     async def domain_context(
         self,

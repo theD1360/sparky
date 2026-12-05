@@ -40,7 +40,7 @@ RESEARCH_PREFIX = "/research "
 RESEARCH_PROMPT_PATH = (
     Path(__file__).resolve().parents[2] / "prompts" / "research_prompt.md"
 )
-DEFAULT_COMPILE_EVERY_TURNS = 8
+DEFAULT_COMPILE_EVERY_TURNS = 3
 COMPILE_COUNTER_TTL_SECONDS = 30 * 24 * 3600
 RESEARCH_QUESTION_TAG = "research_question"
 _RESEARCH_TAG_RE = re.compile(
@@ -1050,8 +1050,24 @@ class AgentOrchestrator:
             self._context_user_id(),
             context_query,
             extra_system_context=extra_system_context,
+            thread_id=self._thread_id,
         )
 
+        # The memory tools read the asking user from this ContextVar (set for the
+        # duration of the turn only; None for autonomous runs: domain-only search).
+        from knowledge_graph.recall import (
+            CURRENT_THREAD_ID,
+            CURRENT_USER_ID,
+            CURRENT_USER_TEXT,
+        )
+
+        user_token = CURRENT_USER_ID.set(self._context_user_id())
+        # What the user typed this turn (never attachments or tool output): the
+        # `remember` tool only stores what this text supports.
+        thread_token = CURRENT_THREAD_ID.set(self._thread_id)
+        text_token = CURRENT_USER_TEXT.set(
+            research_question if research_question is not None else message
+        )
         try:
             kwargs: Dict[str, Any] = {}
             if seed_messages:
@@ -1074,6 +1090,10 @@ class AgentOrchestrator:
             await self._drain_writer()
             self._current_file_id = None
             raise
+        finally:
+            CURRENT_USER_ID.reset(user_token)
+            CURRENT_USER_TEXT.reset(text_token)
+            CURRENT_THREAD_ID.reset(thread_token)
         self._history_checked = True
 
         # Tool/thought rows are written in the background; wait (bounded) for them
@@ -1115,7 +1135,12 @@ class AgentOrchestrator:
         task.add_done_callback(self._background_tasks.discard)
 
     async def _maybe_enqueue_compile(self, response: Any, mode: str) -> None:
-        """Enqueue a graph compile for research turns, compaction or every N turns."""
+        """Enqueue a graph compile for research turns, compaction or every N turns.
+
+        A turn that is not due leaves an idle marker instead, so the worker
+        compiles the chat once it has been quiet for a while (short chats, and
+        the tail of long ones, would otherwise never reach the graph).
+        """
         try:
             every = self._compile_every_turns()
             turns = await self._count_turn() if every > 0 else 0
@@ -1124,8 +1149,6 @@ class AgentOrchestrator:
                 or bool(getattr(response, "compacted", False))
                 or (every > 0 and turns >= every)
             )
-            if not due:
-                return
             # Ids were captured by the provider around the invoke. On compaction the
             # dropped messages only exist in the checkpoint from before the turn.
             checkpoint_id = (
@@ -1139,6 +1162,9 @@ class AgentOrchestrator:
                     self._thread_id,
                 )
                 return
+            if not due:
+                await self._mark_idle(checkpoint_id, mode)
+                return
             from commands import enqueue as enqueue_module
 
             enqueued = await enqueue_module.enqueue_graph_compile(
@@ -1146,8 +1172,45 @@ class AgentOrchestrator:
             )
             if enqueued:
                 await self._reset_turn_count()
+                await self._clear_idle()
+            else:
+                await self._mark_idle(checkpoint_id, mode)
         except Exception as e:
             logger.warning("Graph compile trigger failed: %s", e, exc_info=True)
+
+    async def _mark_idle(self, checkpoint_id: str, mode: str) -> None:
+        """Leave a marker so the worker compiles this chat when it goes idle."""
+        from commands import idle_compile
+
+        # Autonomous task threads have no user to remember; they keep the plain
+        # every-N-turns trigger.
+        if idle_compile.idle_seconds() <= 0 or not self._context_user_id():
+            return
+        try:
+            await asyncio.to_thread(
+                idle_compile.mark_active,
+                self._get_redis(),
+                self._thread_id,
+                self._context_user_id(),
+                checkpoint_id,
+                mode,
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not record idle-compile marker for thread %s: %s",
+                self._thread_id,
+                e,
+            )
+
+    async def _clear_idle(self) -> None:
+        from commands import idle_compile
+
+        try:
+            await asyncio.to_thread(
+                idle_compile.clear, self._get_redis(), self._thread_id
+            )
+        except Exception as e:
+            logger.debug("Could not clear idle-compile marker: %s", e)
 
     @staticmethod
     def _compile_every_turns() -> int:
