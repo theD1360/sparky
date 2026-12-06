@@ -581,6 +581,34 @@ def _grouped_hit(text: str, path: str, line: int, strip_prefixes: Sequence[str])
     return False
 
 
+def _norm_file(path: str, strip_prefixes: Sequence[str]) -> str:
+    return _path_variants(path, strip_prefixes)[-1]
+
+
+def _same_file(a: str, b: str) -> bool:
+    """Two normalised paths name one file when they are equal or one is the other's tail
+    on a directory boundary (``src/x/a.py`` and ``/app/src/x/a.py``)."""
+    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
+
+
+def _bare_file(name: str, sources: "ToolSources", strip_prefixes: Sequence[str]) -> str:
+    """The file for a path written with no directory part. ``file`` is the one distinct
+    file named ``name`` among the targets of this turn's successful reads and the paths in its search
+    output; ``""`` when there is none or more than one. The name must be the whole last segment: ``grounding.py`` is not ``test_grounding.py``."""
+    found: List[str] = [
+        _norm_file(t, strip_prefixes) for t, _o, _l in sources.reads if t.rsplit("/", 1)[-1] == name
+    ]
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9_.@+~/-])(/?(?:[A-Za-z0-9_.@+~-]+/)+" + re.escape(name) + r")(?![A-Za-z0-9_])"
+    )
+    found += [_norm_file(m.group(1), strip_prefixes) for m in pattern.finditer(sources.results["search"])]
+    distinct: List[str] = []
+    for f in sorted(dict.fromkeys(found), key=len, reverse=True):
+        if not any(_same_file(f, d) for d in distinct):
+            distinct.append(f)
+    return distinct[0] if len(distinct) == 1 else ""
+
+
 def _classify_tool(
     ident: Identifier, sources: ToolSources, strip_prefixes: Sequence[str]
 ) -> Optional[str]:
@@ -599,9 +627,16 @@ def _classify_tool(
             path, lines = _line_parts(ident)
             if not lines:
                 return None
+        bare_file = ""
+        if "/" not in path:  # a bare filename: it is the one file of that name this turn saw, or nothing
+            bare_file = _bare_file(path, sources, strip_prefixes)
         for target, offset, limit in sources.reads:
+            if "/" not in path:
+                same = bool(bare_file) and _same_file(_norm_file(target, strip_prefixes), bare_file)
+            else:
+                same = _read_target_matches(target, path, strip_prefixes)
             # A range is read only if the window covers both of its ends.
-            if _read_target_matches(target, path, strip_prefixes) and all(
+            if same and all(
                 _read_covers(offset, limit, n) for n in lines
             ):
                 return "tool_read"
@@ -638,6 +673,36 @@ def _own_tool_names() -> frozenset:
         return frozenset(STOCK_TOOL_NAMES) | in_process_tool_names()
     except Exception:  # pragma: no cover - the floor is the prompt text
         return frozenset()
+
+
+def _line_path_label(
+    ident: Identifier, rest: Sequence[Tuple[str, "_Haystack"]], strip_prefixes: Sequence[str]
+) -> str:
+    """``user`` / ``earlier`` / ``prompt`` when the path part of a line item is named in that
+    text as a ``path`` item would be, else ``none``. A bare filename counts only when the text
+    names one distinct file of that name by a directory path (or none, only the bare name)."""
+    path, _ = _line_parts(ident)
+    if not path:
+        return "none"
+    pident = Identifier(path, "path")
+    for name, hay in rest:
+        if "/" not in path:
+            pattern = re.compile(
+                r"(?<![A-Za-z0-9_.@+~/-])(/?(?:[A-Za-z0-9_.@+~-]+/)+" + re.escape(path) + r")(?![A-Za-z0-9_])"
+            )
+            distinct: List[str] = []
+            for f in sorted(
+                dict.fromkeys(_norm_file(m.group(1), strip_prefixes) for m in pattern.finditer(hay.text)),
+                key=len,
+                reverse=True,
+            ):
+                if not any(_same_file(f, d) for d in distinct):
+                    distinct.append(f)
+            if len(distinct) > 1:
+                continue
+        if hay.contains(pident, strip_prefixes):
+            return name
+    return "none"
 
 
 def classify(
@@ -679,6 +744,10 @@ def classify(
                 if hay.contains(ident, strip_prefixes):
                     label = name
                     break
+            if label == "none" and ident.kind in ("line", "fileline"):
+                # No tool grounded the line this turn: its file may still have been named by the
+                # user, earlier in the chat or in the prompt. Never a tool class.
+                label = _line_path_label(ident, rest, strip_prefixes)
         if label == "none" and ident.kind == "symbol" and ident.text in _own_tool_names():
             label = "prompt"  # a tool the agent can call is in its own tool list, not a made-up name
         out.append({"text": ident.text, "kind": ident.kind, "class": label})

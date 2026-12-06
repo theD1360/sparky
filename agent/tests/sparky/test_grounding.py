@@ -1079,8 +1079,9 @@ def test_a_prose_line_falls_back_to_the_other_classes_like_file_line():
     assert cls_of("agent/src/a.py line 449", [], user="look at agent/src/a.py:449")["agent/src/a.py:449"] == "user"
     assert cls_of("agent/src/a.py line 449", [], prompt="agent/src/a.py:449")["agent/src/a.py:449"] == "prompt"
     assert cls_of("agent/src/a.py line 449", [], earlier=[HumanMessage(content="agent/src/a.py:449")])["agent/src/a.py:449"] == "earlier"
-    # the path alone elsewhere does not ground the line, and a prose "line 449" does not either
-    assert cls_of("agent/src/a.py line 449", [], user="open agent/src/a.py, around line 449")["agent/src/a.py:449"] == "none"
+    # the path alone named by the user is that class (never a tool class); an unnamed path is none
+    assert cls_of("agent/src/a.py line 449", [], user="open agent/src/a.py, around line 449")["agent/src/a.py:449"] == "user"
+    assert cls_of("agent/src/a.py line 449", [], user="open agent/src/b.py")["agent/src/a.py:449"] == "none"
 
 
 def syms(text):
@@ -1306,3 +1307,74 @@ def test_a_quoted_example_line_reference_is_not_extracted(text):
 
 def test_an_unquoted_line_reference_is_still_extracted_next_to_a_quoted_one():
     assert lines_of('agent/src/a.py: not "line 9" but line 449') == [("agent/src/a.py:449", "line")]
+
+
+def _src(reads, search=""):
+    return g.ToolSources(
+        results={"read": "", "search": search, "other": ""},
+        args={"read": "", "search": "", "other": ""},
+        reads=reads,
+    )
+
+
+def _bare(kind, text, sources):
+    return g._classify_tool(Identifier(text, kind), sources, ())
+
+
+def test_a_bare_filename_matches_the_one_file_of_that_name_by_its_read_window():
+    src = _src([("/agent/src/sparky/grounding.py", 260, 50)])  # lines 261-310
+    assert _bare("fileline", "grounding.py:271", src) == "tool_read"
+    assert _bare("line", "grounding.py:271-304", src) == "tool_read"
+    assert _bare("fileline", "grounding.py:400", src) != "tool_read"
+    # the same file in a search listing and a read is still one file
+    both = _src([("/agent/src/sparky/grounding.py", 0, 10)], search="agent/src/sparky/grounding.py:5: x")
+    assert _bare("fileline", "grounding.py:5", both) == "tool_read"
+
+
+def test_a_bare_filename_with_two_files_of_that_name_matches_no_read():
+    src = _src([("/agent/src/a/grounding.py", 0, 1000)], search="agent/src/b/grounding.py:3: x")
+    assert _bare("path", "grounding.py", src) != "tool_read"
+    two_reads = _src([("/agent/src/a/grounding.py", 0, 1000), ("/agent/src/b/grounding.py", 0, 1000)])
+    assert _bare("fileline", "grounding.py:5", two_reads) != "tool_read"
+    # a full path still names its file
+    assert _bare("fileline", "agent/src/a/grounding.py:5", two_reads) == "tool_read"
+
+
+def test_a_bare_filename_never_matches_a_longer_name():
+    src = _src([("/agent/tests/test_grounding.py", 0, 1000)], search="agent/src/grounding_x.py:1: y")
+    assert _bare("path", "grounding.py", src) is None
+    assert _bare("fileline", "grounding.py:9", src) is None
+    assert g._bare_file("grounding.py", src, ()) == ""
+
+
+def _line_class(kind, text, *, reads=(), earlier="", user="", prompt=""):
+    out = classify(
+        [Identifier(text, kind)], user_text=user, earlier_text=earlier, prompt_text=prompt,
+        tool_sources=_src(list(reads)),
+    )
+    return out[0]["class"]
+
+
+def test_a_line_item_whose_file_was_named_earlier_in_the_chat_is_earlier_not_none():
+    earlier = "I read /agent/src/sparky/grounding.py and it has the classifier"
+    assert _line_class("line", "grounding.py:271-304", earlier=earlier) == "earlier"
+    assert _line_class("fileline", "agent/src/sparky/grounding.py:271", earlier=earlier) == "earlier"
+    assert _line_class("fileline", "grounding.py:9", user="look at agent/src/x/grounding.py") == "user"
+    assert _line_class("fileline", "grounding.py:9", prompt="see agent/src/x/grounding.py") == "prompt"
+
+
+def test_a_line_item_with_an_unknown_or_ambiguous_file_is_still_none():
+    earlier = "I read /agent/src/sparky/grounding.py"
+    assert _line_class("line", "other.py:271-304", earlier=earlier) == "none"
+    assert _line_class("fileline", "agent/src/zzz/grounding.py:5", earlier="nothing here") == "none"
+    assert _line_class("fileline", "test_grounding.py:5", earlier=earlier) == "none"
+    two = "agent/src/a/grounding.py and agent/src/b/grounding.py"
+    assert _line_class("fileline", "grounding.py:5", earlier=two) == "none"
+
+
+def test_a_line_item_read_this_turn_stays_tool_read_and_never_becomes_a_tool_class_otherwise():
+    earlier = "I read /agent/src/sparky/grounding.py"
+    reads = [("/agent/src/sparky/grounding.py", 260, 50)]
+    assert _line_class("line", "grounding.py:271-304", reads=reads, earlier=earlier) == "tool_read"
+    assert _line_class("fileline", "grounding.py:900", reads=reads, earlier=earlier) == "earlier"
+    assert not _line_class("line", "grounding.py:271-304", earlier=earlier).startswith("tool")

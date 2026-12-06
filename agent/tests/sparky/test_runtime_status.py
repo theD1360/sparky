@@ -3,6 +3,8 @@ self-model gates, and that they carry no content."""
 
 from __future__ import annotations
 
+import asyncio
+
 import fakeredis
 import pytest
 from langchain.agents.middleware.types import ModelRequest
@@ -203,6 +205,103 @@ async def test_a_fact_that_cannot_be_read_is_omitted(counter):
     assert "learning for this chat" not in out and "views you may still record" not in out
     assert "this chat has read outside content: no" in out
     assert "limit is reached" not in out
+
+
+# -- citations line --------------------------------------------------------------------------
+
+
+class GroundedStore(FakeStore):
+    """Mimics the store's per-chat, per-user filtering over a list of rows."""
+
+    def __init__(self, rows):
+        super().__init__()
+        self.rows = rows
+        self.asked = []
+
+    async def grounding_last_counts(self, user_id, chat_id, *, session=None):
+        self.asked.append((user_id, chat_id))
+        for r in self.rows:
+            if r["user"] == user_id and r["chat"] == chat_id and not r.get("partial"):
+                if r["read"] is None:
+                    return None
+                return {"read": r["read"], "search": r["search"], "none": r["none"]}
+        return None
+
+
+def _row(read=3, search=1, none=0, **kw):
+    return {"user": "bob", "chat": "t1", "read": read, "search": search, "none": none, **kw}
+
+
+async def _grounding_out(store, kind=KIND_LIVE):
+    status, _ = _status(kind=kind, store=store)
+    return await status.render([HumanMessage("hi")])
+
+
+async def test_citations_line_is_shown_with_exact_wording_and_numbers_only(counter):
+    out = await _grounding_out(GroundedStore([_row(read=4, search=2, none=1)]))
+    line = rs.GROUNDING_LINE_TEMPLATE.format(read=4, search=2, none=1)
+    assert line in out.splitlines()
+    assert line == (
+        "- Citations in your last checked reply here: 4 read, 2 search only, "
+        "1 found nowhere (grounding_report names them)"
+    )
+    assert out.index("this chat has read outside content") < out.index(line)
+
+
+@pytest.mark.parametrize("search,none", [(1, 0), (0, 2)])
+async def test_citations_line_shows_when_search_or_none_is_positive(search, none, counter):
+    out = await _grounding_out(GroundedStore([_row(read=0, search=search, none=none)]))
+    assert "Citations in your last checked reply here" in out
+
+
+async def test_citations_line_is_omitted_when_nothing_to_act_on(counter):
+    assert "Citations" not in await _grounding_out(GroundedStore([_row(read=5, search=0, none=0)]))
+
+
+async def test_citations_line_is_omitted_for_old_rows_partial_rows_and_no_rows(counter):
+    assert "Citations" not in await _grounding_out(GroundedStore([_row(read=None, search=None, none=3)]))
+    assert "Citations" not in await _grounding_out(GroundedStore([_row(none=3, partial=True)]))
+    assert "Citations" not in await _grounding_out(GroundedStore([]))
+
+
+async def test_citations_line_uses_only_this_chat_and_this_user(counter):
+    other_chat = _row(none=3, chat="t2")
+    other_user = _row(none=3, user="eve")
+    store = GroundedStore([other_chat, other_user])
+    assert "Citations" not in await _grounding_out(store)
+    assert store.asked == [("bob", "t1")]
+
+
+async def test_citations_line_is_omitted_on_a_store_error_or_timeout(counter, monkeypatch):
+    class Broken(GroundedStore):
+        async def grounding_last_counts(self, *a, **k):
+            raise RuntimeError("db down")
+
+    out = await _grounding_out(Broken([_row(none=3)]))
+    assert "Citations" not in out and "this chat has read outside content: no" in out
+
+    class Slow(GroundedStore):
+        async def grounding_last_counts(self, *a, **k):
+            await asyncio.sleep(5)
+
+    monkeypatch.setattr(rs, "_DB_TIMEOUT", 0.01)
+    out = await _grounding_out(Slow([_row(none=3)]))
+    assert "Citations" not in out and "Turn kind" in out
+
+
+async def test_citations_line_follows_the_live_chat_gating(counter):
+    store = GroundedStore([_row(none=3)])
+    for kind in (KIND_UNATTENDED, KIND_RESEARCH, KIND_SUBAGENT, KIND_RESTRICTED):
+        assert "Citations" not in await _grounding_out(store, kind)
+    assert store.asked == []  # the reduced block never queries
+    assert "Citations" in await _grounding_out(store, KIND_LIVE)
+
+
+async def test_citations_line_carries_no_identifier_text(counter):
+    row = _row(none=2)
+    row["items"] = [{"text": "agent/src/secret_name.py", "class": "none"}]
+    out = await _grounding_out(GroundedStore([row]))
+    assert "secret_name" not in out and "agent/src" not in out
 
 
 # -- last reply model ------------------------------------------------------------------------
@@ -431,3 +530,12 @@ async def test_turn_and_chat_refusals_name_the_condition():
     comp = _compiler([HumanMessage("x"), *_fetch_turn(), AIMessage("d")], store)
     with pytest.raises(CompileError, match="read content from outside"):
         await comp.check_self_removal("t1")
+
+
+async def test_citations_line_is_read_once_per_turn(counter):
+    store = GroundedStore([_row(none=3)])
+    status, _ = _status(kind=KIND_LIVE, store=store)
+    first = await status.render([HumanMessage("hi")])
+    second = await status.render([HumanMessage("hi")])
+    assert "Citations" in first and "Citations" in second
+    assert len(store.asked) == 1
