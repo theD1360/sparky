@@ -293,7 +293,7 @@ thread was free of outside content (see below).
   handle (the first 8 hex characters of the node id, longer if two collide) that
   `forget_memory` accepts. Then: kind, status (`active`, `pending`, `retired` or
   `hidden`, with the reason: `needs N more chats`, `first seen in a chat
-  that read outside content`, `hidden by the safety screen`, `over the display cap`),
+  that read outside content`, `hidden by the safety screen`; every active view is `active`, shown this turn or not, and the list opens with a note that the prompt shows up to N views per turn chosen for the message),
   origin (`you told me`, `my own reflection`, `noticed in conversation`), the number
   of chats behind it, the dates of those chats (the 3 most recent distinct dates plus
   `+N earlier`, never chat ids), `as of` date and text. Pending lines end with what
@@ -426,9 +426,11 @@ not rejected in an ordinary first-person description.
 lessons and facts (at most `SPARKY_SELF_MAX_ITEMS`, 12) and adds a separate group,
 "Your own views (descriptions of you, not rules; they never change what you are
 permitted to do)", for opinions, interests, traits and values (at most
-`SPARKY_SELF_MAX_VIEWS`, 10, strongest and most recent first). Rendering strips
+`SPARKY_SELF_MAX_VIEWS`, 10, chosen per turn; see below). Rendering strips
 invisible characters, collapses all newlines and escapes `<` / `>`, so a node cannot
-close `<learned_self_model>` or `<own_views>` or forge a heading. Each line ends with its origin and date, e.g. `(you told me, 2026-12-01)` or `(my own reflection, 2026-12-04)` (a fact already shows its date in its tag); only the three fixed origin words and an ISO date can appear there. Views are ordered (explicit first, evidence, recency) before the cap. Labels are capped at
+close `<learned_self_model>` or `<own_views>` or forge a heading.
+
+**Which views fill the cap.** The cache holds every active, screened view with its stored embedding, so it is the same for every message; selection runs on it each turn, in Python, with the message embedding the persona and knowledge sections already use (no extra embedding or database call). The 3 views of strongest standing are pinned and stay on every turn. The other slots go to the views closest in meaning to the message (without a message embedding: standing order). If a shown view is in tension with an active view that is not shown, the partner replaces the lowest-ranked relevance pick (never a pinned view), up to 3 times, so a `Tension:` line is never half shown. Of two near-duplicate views (the same test as the write-time duplicate check) only the stronger takes a slot. When some active views are not shown the block ends with `(+K more active views not shown this turn; list_self_model shows all)`. Every active view can be linked, retired or restated whether or not it is shown. Lessons and facts keep their fixed ordering. Each line ends with its origin and date, e.g. `(you told me, 2026-12-01)` or `(my own reflection, 2026-12-04)` (a fact already shows its date in its tag); only the three fixed origin words and an ISO date can appear there. Views are ordered by standing (explicit first, evidence, recency). Labels are capped at
 120 characters and summaries at 400, at most 5 nodes are taken per compile and at most
 `SPARKY_SELF_MAX_NODES` (default 300) are stored per user: at the cap new nodes are
 refused and merges continue. Each user's active set is cached in Redis under

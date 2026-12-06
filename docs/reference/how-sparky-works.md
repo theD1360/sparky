@@ -5,7 +5,7 @@ The mechanics of the agent as the code enforces them: tools, memory, the self-mo
 ## At a glance
 
 - Keeps a turn local (so I may change my self-model after it): `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`. Any other tool (web, MCP, git, shell, file writes, sub-agents) makes the turn not local.
-- `reflect` needs: a live chat typed by a user, learning on, a local turn, text that passes the safety screen. Limits: 5 new views per turn, 24 per rolling 24 hours, 10 active views shown.
+- `reflect` needs: a live chat typed by a user, learning on, a local turn, text that passes the safety screen. Limits: 5 new views per turn, 24 per rolling 24 hours, up to 10 active views shown per turn.
 - Always asks the owner: `execute` (shell mode), every `git_*` tool except the read-only ones, and file changes on sensitive paths.
 - Unattended runs lack: `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule` and `execute`.
 - Sub-agents: `general-purpose` lacks `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`; `researcher` has only `fetch`, `web_search`.
@@ -109,7 +109,7 @@ The per-turn context block, with its caps:
 - `Past conversations with this user`: up to 3 close summaries, plus the latest 4 when the message asks about earlier chats.
 - `Possibly relevant knowledge`: up to 5 items, guaranteed 700 characters.
 - `From earlier conversations`: up to 3 notes, guaranteed 400 characters; plus notes about up to 3 things the message names (4 each, 8 in all).
-- `What you have learned about yourself`: at most 12 active lessons and facts (`SPARKY_SELF_MAX_ITEMS`). `Your own views`: at most 10 active views (`SPARKY_SELF_MAX_VIEWS`). Active text is screened again each time it is read.
+- `What you have learned about yourself`: at most 12 active lessons and facts (`SPARKY_SELF_MAX_ITEMS`). `Your own views`: at most 10 active views per turn (`SPARKY_SELF_MAX_VIEWS`): the 3 strongest always, the rest chosen for the message, and a view's tension partner comes with it. Active text is screened again each time it is read.
 - Findings are never in the block; only `search_knowledge` and `get_knowledge_node` show them.
 - Ranking: the top persona items are the strongest by weight that fades with age, among items with enough evidence; items closest in meaning to the message are added. In the block, facts the user stated come first, then items close to the message, then higher evidence.
 - Freshness: `remember`, `forget_memory` and a finished background compile clear the cache, so the change is there on the next turn; otherwise a cached persona list lasts up to 3600 seconds (`SPARKY_PERSONA_CACHE_TTL_SECONDS`) and a cached self list up to 300 (`SPARKY_SELF_CACHE_TTL_SECONDS`).
@@ -124,7 +124,8 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
 - Statuses: `active`, `pending`, `hidden`, `retired`.
   - `active` (used in my context): the user stated it, or it is a view I recorded in a clean chat, or it was seen in at least 2 distinct clean chats (`SPARKY_SELF_MIN_EVIDENCE`).
   - `pending` (not applied yet): shown as "needs 2 more chats" or "first seen in a chat that read outside content".
-  - `hidden`: "hidden by the safety screen" or "over the display cap".
+  - `hidden`: "hidden by the safety screen".
+  - Every active view can be linked, retired or restated, shown this turn or not. My context shows up to 10 views per turn: the 3 of strongest standing always, the rest closest in meaning to the message, a shown view's tension partner with it, and a view that says the same thing as a stronger one takes no second slot; `list_self_model` shows all.
   - `retired`: kept with a date, never active until restated in a clean chat. Only my own views that the user did not state can be retired; lessons, facts and user-stated text are deleted for good.
 - Limits:
   - New views: 5 per turn (`SPARKY_SELF_MAX_PER_TURN`), 5 per background compile, 24 per rolling 24 hours (`SPARKY_SELF_MAX_VIEWS_PER_DAY`).
@@ -175,4 +176,4 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
 
 Generated from the code at build time. If this disagrees with the code, the code is right; tell the owner the sheet is stale.
 
-Content hash: `3d914417ae108f3d`
+Content hash: `6beae536b8f85953`

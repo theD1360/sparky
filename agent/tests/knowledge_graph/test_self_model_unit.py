@@ -437,6 +437,8 @@ class FakeStore:
         rows = [r for r in self.self_rows if r.get("user_id", user_id) == user_id]
         lessons = [r for r in rows if r["node_type"] not in sm.REFLECTION_TYPES]
         views = [r for r in rows if r["node_type"] in sm.REFLECTION_TYPES]
+        if kw.get("all_views"):
+            return lessons[: kw.get("limit", 99)] + views
         return lessons[: kw.get("limit", 99)] + views[: kw.get("view_limit", kw.get("limit", 99))]
 
     async def active_persona(self, user_id, **kw):

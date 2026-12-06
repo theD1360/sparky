@@ -124,7 +124,7 @@ async def test_listing_shows_text_only_for_active_nodes(store, users, live_chat)
     out = await listing(store)
     assert "CY-ONLY" not in out
     assert "2 active, 2 pending, 1 hidden" in out
-    assert "1 by the safety screen, 0 over the display cap" in out
+    assert "(1 by the safety screen)" in out and "display cap" not in out
 
     lesson = line_with(out, "lesson | active")
     assert "Keep replies short ACTIVE-LESSON" in lesson
@@ -141,7 +141,7 @@ async def test_listing_shows_text_only_for_active_nodes(store, users, live_chat)
         assert heading in out
     assert out.index("Active lessons") < out.index("Active views") < out.index("Pending:") \
         < out.index("Hidden:") < out.index("Retired:")
-    assert "shown in your prompt)" in out and out.rstrip().splitlines()[-2].endswith("(none)")
+    assert "shown per turn)" in out and out.rstrip().splitlines()[-2].endswith("(none)")
     assert "PENDING-LESSON" not in out
     hidden = line_with(out, "hidden by the safety screen")
     assert "hidden" in hidden and WITHHELD in hidden and "HIDDEN-LESSON" not in out
@@ -154,18 +154,25 @@ async def test_listing_shows_text_only_for_active_nodes(store, users, live_chat)
 
 
 @needs_db
-async def test_an_active_node_over_the_display_cap_shows_its_text(
+async def test_every_active_node_is_listed_active_whatever_the_prompt_cap(
     store, users, live_chat, monkeypatch
 ):
     monkeypatch.setenv("SPARKY_SELF_MAX_ITEMS", "1")
+    monkeypatch.setenv("SPARKY_SELF_MAX_VIEWS", "1")
     await put(store, "bob", "lesson", "First lesson KEPT-TEXT", unit(1), prov("t1", explicit=True))
     await put(store, "bob", "lesson", "Second lesson OVERFLOW-TEXT", unit(2), prov("t2", explicit=True))
+    await put(store, "bob", "opinion", "I like one VIEW-ONE", unit(3), prov("t3", reflected=True))
+    await put(store, "bob", "opinion", "I like two VIEW-TWO", unit(4), prov("t4", reflected=True))
     out = await listing(store)
-    assert "1 active, 0 pending, 1 hidden" in out and "0 by the safety screen, 1 over" in out
-    over = line_with(out, "over the display cap")
-    assert "hidden" in over and ("OVERFLOW-TEXT" in over or "KEPT-TEXT" in over)
-    assert WITHHELD not in out.splitlines()[1] and WITHHELD not in out.splitlines()[2]  # both are active and screened: both texts are shown
-    assert "KEPT-TEXT" in out and "OVERFLOW-TEXT" in out
+    assert "display cap" not in out
+    assert (
+        "Your prompt shows up to 1 views per turn, chosen for the message; "
+        "all active views below can be linked, retired or restated."
+    ) in out.splitlines()[0]
+    assert "4 active, 0 pending, 0 hidden" in out
+    for text in ("KEPT-TEXT", "OVERFLOW-TEXT", "VIEW-ONE", "VIEW-TWO"):
+        assert text in out
+    assert WITHHELD not in out
 
 
 @needs_db

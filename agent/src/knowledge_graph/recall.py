@@ -1324,7 +1324,7 @@ async def list_self_model_view(
     text can never be repeated in a clean chat and so confirm what outside content
     planted. Only the caller's nodes: there is no user argument."""
     from knowledge_graph.self_model import (
-        STATUS_ACTIVE, STATUS_HIDDEN, STATUS_PENDING, STATUS_RETIRED, REASON_CAP,
+        STATUS_ACTIVE, STATUS_HIDDEN, STATUS_PENDING, STATUS_RETIRED,
         REASON_SCREEN, self_max_items, self_max_views, self_min_evidence,
     )
 
@@ -1353,11 +1353,10 @@ async def list_self_model_view(
         logger.warning("list_self_model failed: %s: %s", type(e).__name__, e, exc_info=True)
         return "Error: could not read my self-model right now."
     counts = {STATUS_ACTIVE: 0, STATUS_PENDING: 0, STATUS_HIDDEN: 0, STATUS_RETIRED: 0}
-    n_screen = n_cap = 0
+    n_screen = 0
     for r in rows:
         counts[r["status"]] += 1
         n_screen += r.get("reason") == REASON_SCREEN
-        n_cap += r.get("reason") == REASON_CAP
     handles = self_handles(r["id"] for r in rows)
     all_rows = rows
     if wanted:
@@ -1366,13 +1365,17 @@ async def list_self_model_view(
     lines = [
         f"My self-model with this user: {counts[STATUS_ACTIVE]} active, "
         f"{counts[STATUS_PENDING]} pending, {counts[STATUS_HIDDEN]} hidden "
-        f"({n_screen} by the safety screen, {n_cap} over the display cap), "
-        f"{counts[STATUS_RETIRED]} retired. The prompt "
-        f"carries at most {self_max_items()} lessons/facts and {self_max_views()} views. "
+        f"({n_screen} by the safety screen), "
+        f"{counts[STATUS_RETIRED]} retired. The prompt carries at most "
+        f"{self_max_items()} lessons/facts. "
         "Text of pending nodes and of nodes the safety screen hides is withheld until "
         "confirmed; a retired view shows text only if it was active. Each line starts "
         "with a handle: pass it to forget_memory (about='self') to act on that one item."
     ]
+    lines[0] += (
+        f" Your prompt shows up to {self_max_views()} views per turn, chosen for the "
+        "message; all active views below can be linked, retired or restated."
+    )
     if wanted:
         lines.append(
             f"Totals above are for everything; showing only {kind.strip().lower()}: "
@@ -1443,11 +1446,11 @@ async def list_self_model_view(
     n_lf = sum(1 for r in active if r.get("node_type") in lesson_fact)
     groups = [
         (
-            f"Active lessons and facts ({n_lf} of {self_max_items()} shown in your prompt)",
+            f"Active lessons and facts ({n_lf}; up to {self_max_items()} shown per turn)",
             [r for r in active if r.get("node_type") in lesson_fact],
         ),
         (
-            f"Active views ({len(active) - n_lf} of {self_max_views()} shown in your prompt)",
+            f"Active views ({len(active) - n_lf}; up to {self_max_views()} shown per turn)",
             [r for r in active if r.get("node_type") not in lesson_fact],
         ),
         ("Pending", [r for r in rows if r["status"] == STATUS_PENDING]),

@@ -100,6 +100,10 @@ LINK_SHORT_CHARS = 60
 # (see ``self_dup_threshold``) and one a judge may be asked about (the CLI cleanup).
 DEFAULT_SELF_DUP_THRESHOLD = 0.90
 SELF_DUP_JUDGE_FLOOR = 0.78
+# Views of the strongest standing that stay in the prompt on every turn (stable core),
+# and the most tension partners a turn may bring in to complete a pair.
+SELF_PINNED_VIEWS = 3
+MAX_TENSION_PARTNERS = 3
 MAX_SELF_LABEL_CHARS = 120
 MAX_SELF_SUMMARY_CHARS = 400
 MAX_REFLECTION_CHARS = 300
@@ -187,6 +191,116 @@ def live_links(links: List[Dict[str, Any]], active_ids: Set[str]) -> List[Dict[s
         l for l in links
         if str(l.get("source_id")) in active_ids and str(l.get("target_id")) in active_ids
     ]
+
+
+def _cos(a: Any, b: Any) -> Optional[float]:
+    """Cosine of two vectors, None when either is missing, mismatched or zero."""
+    if not a or not b or len(a) != len(b):
+        return None
+    dot = na = nb = 0.0
+    for x, y in zip(a, b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na <= 0.0 or nb <= 0.0:
+        return None
+    return dot / ((na ** 0.5) * (nb ** 0.5))
+
+
+def select_views(
+    views: List[Dict[str, Any]],
+    query: Optional[List[float]],
+    cap: int,
+    tension_pairs: Optional[List[Any]] = None,
+    *,
+    pinned: int = SELF_PINNED_VIEWS,
+    max_partners: int = MAX_TENSION_PARTNERS,
+) -> Dict[str, Any]:
+    """Which of the active, screened ``views`` fill ``cap`` slots this turn.
+
+    ``views`` come in order of standing (user-stated, then evidence, then recency),
+    each ``{id, node_type, text, embedding?}``; ``text`` is what the safety screen
+    passed. Rules, in order:
+
+    1. near-duplicates (same kind, cosine above ``self_dup_threshold`` and
+       ``same_view_guard`` agrees): only the stronger takes a slot, the other is
+       shown through its twin (counted neither shown nor hidden);
+    2. the ``pinned`` strongest stay, whatever the message;
+    3. the rest of the slots go to the views closest to ``query`` (cosine); without a
+       query, or for a view with no embedding, standing order decides;
+    4. a selected view in tension with an unselected candidate pulls that partner in
+       over the lowest-ranked relevance pick (never a pinned one, never the view that
+       pulled it), at most ``max_partners`` times.
+
+    Pure and deterministic. Returns ``{"selected": views in display order (pinned
+    first, then by relevance), "unshown": count of candidates left out}``."""
+    cap = max(0, int(cap))
+    threshold = self_dup_threshold()
+    cands: List[Dict[str, Any]] = []
+    for v in views:
+        twin = False
+        for kept in cands:
+            if kept.get("node_type") != v.get("node_type"):
+                continue
+            sim = _cos(kept.get("embedding"), v.get("embedding"))
+            if (sim is not None and sim > threshold
+                    and same_view_guard(str(kept.get("text") or ""), str(v.get("text") or ""))):
+                twin = True
+                break
+        if not twin:
+            cands.append(v)
+    standing = {str(v["id"]): i for i, v in enumerate(cands)}
+    by_id = {str(v["id"]): v for v in cands}
+
+    def relevance_key(v: Dict[str, Any]) -> tuple:
+        sim = _cos(query, v.get("embedding")) if query else None
+        return (0 if sim is not None else 1, -(sim or 0.0), standing[str(v["id"])])
+
+    core = cands[: min(max(0, pinned), cap)]
+    core_ids = {str(v["id"]) for v in core}
+    rest = sorted((v for v in cands if str(v["id"]) not in core_ids), key=relevance_key)
+    picks = rest[: max(0, cap - len(core))]
+    chosen = {str(v["id"]) for v in picks}
+
+    partners: Dict[str, List[str]] = {}
+    for pair in tension_pairs or []:
+        a, b = str(pair[0]), str(pair[1])
+        if a in by_id and b in by_id and a != b:
+            partners.setdefault(a, []).append(b)
+            partners.setdefault(b, []).append(a)
+    # a pick already shown with its tension partner keeps its slot: evicting it would
+    # break a pair the prompt can show
+    protected: Set[str] = set(core_ids)
+    shown_now = core_ids | chosen
+    for vid in chosen:
+        if any(o in shown_now for o in partners.get(vid, [])):
+            protected.add(vid)
+    added = 0
+    progress = True
+    while progress and added < max_partners:
+        progress = False
+        for v in core + picks:
+            vid = str(v["id"])
+            for other in partners.get(vid, []):
+                if other in chosen or other in core_ids:
+                    continue
+                victims = [p for p in picks if str(p["id"]) not in protected and str(p["id"]) != vid]
+                if not victims:
+                    continue
+                victim = victims[-1]  # the lowest-ranked relevance pick
+                picks.remove(victim)
+                chosen.discard(str(victim["id"]))
+                picks.append(by_id[other])
+                chosen.add(other)
+                protected.update((other, vid))
+                added += 1
+                progress = True
+                break
+            if progress:
+                break
+        picks.sort(key=relevance_key)
+    selected = core + picks
+    return {"selected": selected, "unshown": len(cands) - len(selected)}
 
 
 def self_dup_threshold() -> float:
@@ -903,7 +1017,6 @@ STATUS_HIDDEN = "hidden"
 STATUS_RETIRED = "retired"
 
 REASON_SCREEN = "hidden by the safety screen"
-REASON_CAP = "over the display cap"
 REASON_OUTSIDE = "first seen in a chat that read outside content"
 
 

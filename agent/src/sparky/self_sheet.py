@@ -392,7 +392,7 @@ def _at_a_glance() -> List[str]:
         "Any other tool (web, MCP, git, shell, file writes, sub-agents) makes the turn not local.",
         f"- `reflect` needs: a live chat typed by a user, learning on, a local turn, text that passes the safety "
         f"screen. Limits: {recall.MAX_REFLECTIONS_PER_TURN} new views per turn, "
-        f"{c.MAX_NEW_REFLECTIONS_PER_DAY} per rolling 24 hours, {ca.self_max_views()} active views shown.",
+        f"{c.MAX_NEW_REFLECTIONS_PER_DAY} per rolling 24 hours, up to {ca.self_max_views()} active views shown per turn.",
         f"- Always asks the owner: `{rt.EXECUTE_TOOL}` (shell mode), every `{rt.GIT_TOOL_PREFIX}*` tool except "
         "the read-only ones, and file changes on sensitive paths.",
         f"- Unattended runs lack: {_code(gone)}, {_code(sched)} and `{rt.EXECUTE_TOOL}`.",
@@ -527,6 +527,7 @@ def _scheduling_names() -> List[str]:
 
 def _my_memory() -> List[str]:
     from knowledge_graph import compiler, findings, kg_types, schema, store
+    from knowledge_graph import self_model as sm
     from sparky import context_assembler as ca
 
     def head(h: str) -> str:
@@ -565,8 +566,9 @@ def _my_memory() -> List[str]:
         f"message names ({ca.ENTITY_NOTES_PER} each, {ca.ENTITY_NOTES_TOTAL} in all).",
         f"- `{head(ca.SELF_HEADER)}`: at most {ca.self_max_items()} active lessons and facts "
         f"({_env('SPARKY_SELF_MAX_ITEMS', ca.self_max_items)}). `{head(ca.VIEWS_HEADER)}`: at most "
-        f"{ca.self_max_views()} active views ({_env('SPARKY_SELF_MAX_VIEWS', ca.self_max_views)}). "
-        "Active text is screened again each time it is read.",
+        f"{ca.self_max_views()} active views per turn ({_env('SPARKY_SELF_MAX_VIEWS', ca.self_max_views)}): "
+        f"the {sm.SELF_PINNED_VIEWS} strongest always, the rest chosen for the message, and a view's tension partner "
+        "comes with it. Active text is screened again each time it is read.",
         "- Findings are never in the block; only `search_knowledge` and `get_knowledge_node` show them.",
         "- Ranking: the top persona items are the strongest by weight that fades with age, among items with enough "
         "evidence; items closest in meaning to the message are added. In the block, facts the user "
@@ -619,7 +621,11 @@ def _my_self_model() -> List[str]:
         f"({_env('SPARKY_SELF_MIN_EVIDENCE', sm.self_min_evidence)}).",
         f"  - `{sm.STATUS_PENDING}` (not applied yet): shown as \"{sm.pending_reason(None)}\" or "
         f"\"{sm.REASON_OUTSIDE}\".",
-        f"  - `{sm.STATUS_HIDDEN}`: \"{sm.REASON_SCREEN}\" or \"{sm.REASON_CAP}\".",
+        f"  - `{sm.STATUS_HIDDEN}`: \"{sm.REASON_SCREEN}\".",
+        f"  - Every active view can be linked, retired or restated, shown this turn or not. My context shows up to "
+        f"{sm.self_max_views()} views per turn: the {sm.SELF_PINNED_VIEWS} of strongest standing always, the rest "
+        "closest in meaning to the message, a shown view's tension partner with it, and a view that says the same "
+        "thing as a stronger one takes no second slot; `list_self_model` shows all.",
         f"  - `{sm.STATUS_RETIRED}`: kept with a date, never active until restated in a clean chat. Only my own "
         "views that the user did not state can be retired; lessons, facts and user-stated text are deleted "
         "for good.",
