@@ -551,11 +551,17 @@ class KGStore:
                         # assistant's own reflection comes over noticed text.
                         # (the compiler also marks assistant-quoted views as reflected;
                         # what tells the tool's own write apart is its source tag)
+                        # Text first seen only in chats with outside content is never
+                        # entitled: a clean sighting replaces it (as the ordinary merge
+                        # does), or it would go live with that wording.
                         replaced = bool(
-                            provenance.get("source") == "reflect"
-                            and not any(
-                                isinstance(x, dict) and x.get("source") == "reflect"
-                                for x in old_prov.get("sources") or []
+                            not text_is_entitled(old_prov.get("self"))
+                            or (
+                                provenance.get("source") == "reflect"
+                                and not any(
+                                    isinstance(x, dict) and x.get("source") == "reflect"
+                                    for x in old_prov.get("sources") or []
+                                )
                             )
                         )
                     previous = None
@@ -3227,7 +3233,11 @@ class KGStore:
         Never another user's node, never another kind, never a retired one."""
         if not user_id or not thread_id:
             return None
+        if embedding is None or not any(embedding):
+            return None  # a zero vector has a NaN cosine, which Postgres ranks highest
         chat = self_chat_of(thread_id)
+        if not chat:  # a thread id that is only a task suffix names no chat
+            return None
         threshold = self_same_chat_merge()
         found = await self.find_similar(
             "self", embedding, user_id=user_id, threshold=threshold - 1e-9, limit=20,

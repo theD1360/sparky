@@ -204,3 +204,20 @@ async def test_reflect_tool_names_the_matched_view_and_takes_no_turn_slot(store,
     assert "already recorded from this chat" in out
     assert self_handles([node["id"]])[node["id"]] in out
     assert len(await views(db_manager)) == 1
+
+
+async def test_a_clean_sighting_replaces_text_first_seen_only_in_an_unclean_task_thread(
+    store, users, db_manager
+):
+    from test_self_model_integration import unclean_thread
+
+    vec_for(0.86)
+    redis = fakeredis.FakeRedis()
+    await compile_as(
+        store, redis, "bob", "chat-1:task:7", self_delta(view(SEEN)), messages=unclean_thread()
+    )
+    assert (await store.list_self("bob"))[0]["active"] is False
+    await compile_as(store, redis, "bob", "chat-1", self_delta(view(SAID)))
+    (node,) = await views(db_manager)
+    assert node["summary"].startswith(SAID) and SEEN not in node["summary"]  # outside wording never goes live
+    assert (await store.list_self("bob"))[0]["active"] is True
