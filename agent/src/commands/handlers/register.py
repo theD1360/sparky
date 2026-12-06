@@ -18,10 +18,12 @@ def register_handlers() -> None:
     from commands.bus_config import _ensure_router
     from commands.commands import (
         CompileGraphCommand,
+        OutsideViewCommand,
         RunAgentTaskCommand,
         RunScheduledTaskCommand,
     )
     from commands.handlers.compile_graph import CompileGraphHandler
+    from commands.handlers.outside_view import OutsideViewHandler
     from commands.handlers.run_agent_task import RunAgentTaskHandler
     from commands.handlers.run_scheduled_task import RunScheduledTaskHandler
 
@@ -29,5 +31,6 @@ def register_handlers() -> None:
     router.register(RunAgentTaskCommand, RunAgentTaskHandler)
     router.register(CompileGraphCommand, CompileGraphHandler)
     router.register(RunScheduledTaskCommand, RunScheduledTaskHandler)
+    router.register(OutsideViewCommand, OutsideViewHandler)
     _handlers_registered = True
-    logger.info("Command handlers registered (RunAgentTask, CompileGraph, RunScheduledTask)")
+    logger.info("Command handlers registered (RunAgentTask, CompileGraph, RunScheduledTask, OutsideView)")

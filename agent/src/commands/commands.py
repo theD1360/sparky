@@ -24,3 +24,9 @@ class RunScheduledTaskCommand(CommandMessage):
     """Execute one queued run of a user's scheduled task (``scheduled_task_runs.id``)."""
 
     run_id: str
+
+
+class OutsideViewCommand(CommandMessage):
+    """Run the blind outside-view reviewer over one user's recent chats."""
+
+    user_id: str

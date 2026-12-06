@@ -471,6 +471,19 @@ export const fetchBrainNode = async (id, includeEpisodes = false) =>
 export const deleteBrainNode = async (id) =>
   apiRequest(`/api/brain/node/${encodeURIComponent(id)}`, { method: 'DELETE', fallback: 'Could not forget this' });
 
+/**
+ * Outside view: a separate reviewer's observations of the assistant's habits, written without seeing its views.
+ * GET -> { run: null | { id, created_at, chat_count, model, observations: [{ statement, kind, chats }],
+ * comparison_available, matched: [{ observation, view: { handle, text } }], unseen_by_you: [obs],
+ * unobserved: [{ handle, text }] }, min_interval_hours }.
+ * POST queues a run: { queued, already }; 429 (ApiError, status 429) inside the rate-limit window.
+ */
+export const fetchOutsideView = async () =>
+  apiRequest('/api/self-model/outside-view', { fallback: 'Failed to load the outside view' });
+
+export const queueOutsideView = async () =>
+  apiRequest('/api/self-model/outside-view', { method: 'POST', fallback: 'Could not queue the outside view' });
+
 /** The signed-in account (same payload AuthProvider keeps as `user`). */
 export const fetchMe = async () => apiRequest('/api/auth/me', { fallback: 'Failed to load account' });
 

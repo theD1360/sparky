@@ -85,6 +85,7 @@ async def test_sparky_tools_run_next_to_the_builtins():
         "reflect": "reflect",
         "list_self_model": "list_self_model",
         "link_views": "link_views",
+        "outside_view": "outside_view",
     }
     bound = _ScriptedModel.bound_tool_names
     assert len(bound) == len(set(bound))

@@ -670,3 +670,83 @@ def compile_history_command(
         logger.error(f"History compile failed: {e}")
         raise typer.Exit(1)
     logger.info("✓ Compile history done: %s", totals)
+
+
+async def _resolve_user_id(db_manager, user: str) -> Optional[str]:
+    """The id of the user named by an id, a username or an email; None if unknown."""
+    from services.user_management_service import UserManagementService
+
+    async with db_manager.SessionLocal() as session:
+        service = UserManagementService(session)
+        found = None
+        try:
+            found = await service.get_user_by_id(user)
+        except Exception:
+            found = None
+        if not found:
+            found = await service.get_user_by_username(user)
+        if not found:
+            found = await service.get_user_by_email(user)
+        return str(found.id) if found else None
+
+
+@db.command("outside-view")
+def outside_view_command(
+    user: str = typer.Option(..., "--user", help="User id, username or email"),
+    chats: Optional[int] = typer.Option(
+        None, "--chats", min=1, help="Recent chats to read (default 12, SPARKY_OUTSIDE_VIEW_CHATS)"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Run the reviewer and report, but store nothing"
+    ),
+):
+    """Run the blind outside-view reviewer for one user, inline.
+
+    A separate model call reads the user's recent chats (their own messages and the
+    assistant's final replies only) and describes the assistant's habits without seeing
+    its self-model. Observations are stored apart from the self-model and never change
+    a view. Prints counts and ids only. The dry run still calls the model.
+    """
+    from knowledge_graph.outside_view import run_outside_view
+    from knowledge_graph.store import KGStore
+
+    async def _run() -> Optional[dict]:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        try:
+            uid = await _resolve_user_id(db_manager, user)
+            if uid is None:
+                return None
+            return await run_outside_view(
+                KGStore(db_manager), uid, chats=chats, dry_run=dry_run
+            )
+        finally:
+            try:
+                from sparky.checkpointing import close_checkpointer
+
+                await close_checkpointer()
+            except Exception:
+                pass
+            await db_manager.close()
+
+    try:
+        report = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"Outside view failed: {type(e).__name__}")
+        raise typer.Exit(1)
+    if report is None:
+        logger.error("User not found")
+        raise typer.Exit(1)
+    logger.info(
+        "✓ Outside view %s: status %s, %d chat(s) read, %d observation(s) kept, "
+        "dropped %s, chats left out %s, run %s%s",
+        "(dry run, nothing stored)" if dry_run else "done",
+        report["status"], report["chats"], report["observations"],
+        report["dropped"] or {}, report.get("excluded") or {}, report.get("run_id") or "-",
+        ""
+        if report["status"] not in ("no_chats", "too_few_chats")
+        else f" (needs at least {report.get('min_chats', 3)} usable chats; nothing stored)",
+    )
+    if report.get("chat_ids"):
+        logger.info("Chats read: %s", ", ".join(report["chat_ids"]))
