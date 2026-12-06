@@ -114,6 +114,7 @@ nav:
       - WebSocket protocol: reference/websocket.md
       - Remote MCP server: reference/mcp-server.md
       - Agent capabilities and tools: reference/capabilities.md
+      - How Sparky works (generated): reference/how-sparky-works.md
       - Scheduled tasks API: reference/scheduled-tasks-api.md
       - Internal event types: reference/events.md
       - Text client: reference/text-client.md

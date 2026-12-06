@@ -22,6 +22,7 @@ from knowledge_graph.recall import (
 )
 from knowledge_graph.schema import GraphDelta, NodeCandidate
 from sparky.context_assembler import ContextAssembler, runtime_lines
+from sparky.self_sheet import SHEET_RUNTIME_LINE
 from sparky.workspace_paths import ROOT_NOTE
 
 
@@ -1206,10 +1207,13 @@ def test_runtime_facts_come_from_the_providers_config(monkeypatch):
     monkeypatch.delenv("SPARKY_APPROVE_SHELL", raising=False)
     bot = _bot()
     facts = bot._runtime_facts()
-    assert facts == {"model": "openai:some-model", "backend": "shell", "shell_approval": True}
+    assert facts == {
+        "model": "openai:some-model", "backend": "shell", "shell_approval": True, "live_chat": True
+    }
     bot.provider = MagicMock(config=type(bot.provider.config)(model_name="m", unattended=True))
     facts = bot._runtime_facts()
     assert facts["backend"] == "filesystem" and facts["shell_approval"] is False
+    assert facts["live_chat"] is False  # an unattended run is not pointed at the sheet
     bot.provider = object()
     assert bot._runtime_facts()["backend"] == "shell"  # unknown model is left out, not invented
     assert bot._runtime_facts()["model"] is None
@@ -1229,6 +1233,7 @@ def test_runtime_line_values_for_a_normal_turn(monkeypatch):
         "- Backend mode: shell",
         "- Shell commands: each one needs the user's approval first",
         "- " + ROOT_NOTE,
+        "- " + SHEET_RUNTIME_LINE,
         f"- Today's date: {today}",
     ]
 
@@ -1257,6 +1262,25 @@ def test_runtime_line_values_for_a_scheduled_unattended_run(monkeypatch):
     ]
     assert lines[4] == "- " + ROOT_NOTE
     assert lines[5].startswith("- Today's date: ")
+
+
+def test_only_a_live_chat_is_pointed_at_the_sheet(monkeypatch):
+    """Scheduled, autonomous (worker) and research runs get no pointer to the sheet; the
+    pointer is also left out where ``read_file`` cannot read it (state backend)."""
+    monkeypatch.setenv("SPARKY_AGENT_BACKEND", "shell")
+
+    def has_pointer(facts):
+        return ("- " + SHEET_RUNTIME_LINE) in _lines(facts)
+
+    assert has_pointer(_bot()._runtime_facts())
+    assert has_pointer(_bot()._runtime_facts("chat"))
+    assert not has_pointer(_bot()._runtime_facts("research"))
+    assert not has_pointer(_bot(unattended=True)._runtime_facts())
+    worker = _bot()
+    worker._autonomous = True
+    assert not has_pointer(worker._runtime_facts())
+    assert not has_pointer({**_bot()._runtime_facts(), "backend": "state"})
+    assert not has_pointer({"live_chat": True})  # nothing known about the backend
 
 
 def test_self_writes_are_only_allowed_in_attended_non_mcp_turns():
