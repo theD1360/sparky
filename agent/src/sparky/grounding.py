@@ -35,6 +35,8 @@ API and the Brain read them through ``summarize``.
 from __future__ import annotations
 
 import asyncio
+import bisect
+import functools
 import json
 import logging
 import os
@@ -54,6 +56,8 @@ DEFAULT_MAX_ROWS = 2000
 DEFAULT_DAYS = 7
 MAX_DAYS = 90
 RECENT_NONE_SHOWN = 10
+RECENT_TURNS_SHOWN = 5  # turns listed one by one in the report
+TURN_IDENTIFIERS_SHOWN = 8  # none / search only identifiers named per listed turn
 
 TOOL_CLASSES = ("tool_read", "tool_search", "tool_other")
 CLASSES = TOOL_CLASSES + ("user", "earlier", "prompt", "none")
@@ -67,11 +71,11 @@ READ_TOOLS = frozenset({"read_file", "get_knowledge_node"})
 SEARCH_TOOLS = frozenset({"grep", "glob", "ls", "search_knowledge", "list_self_model"})
 READ_FILE_TOOL = "read_file"
 _PATH_ARG_KEYS = ("file_path", "path", "filename")
-KINDS = ("hex", "uuid", "path", "fileline", "url")
+KINDS = ("hex", "uuid", "path", "fileline", "url", "line", "symbol")
 
 # Kinds of identifier the model-facing tool may print, and only in these shapes (see
 # ``model_safe``): anything else is counted but never shown to the model.
-MODEL_SHOWN_KINDS = ("hex", "uuid", "path", "fileline")
+MODEL_SHOWN_KINDS = ("hex", "uuid", "path", "fileline", "line", "symbol")
 
 CODE_EXTENSIONS = frozenset(
     "py js ts tsx jsx md json yml yaml toml sql sh css html txt ini cfg".split()
@@ -95,13 +99,14 @@ EXPLANATION = (
 SHEET_BULLET = (
     "`grounding_report(days=7)` is read-only and written by the runtime, not by me: for each live chat "
     "turn it matched the checkable identifiers in my final reply (commit-like hashes, file paths with an "
-    "optional line, UUIDs, URLs; never dates, numbers or words) against the tool results and tool call "
+    "optional line, UUIDs, URLs, lines given in prose such as `line 449` when a path can be bound to them, and code names in backticks or before a parenthesis such as `read_window` or `READ_LIMIT`; never dates, numbers or other words) against the tool results and tool call "
     "arguments of that turn, the user's message, earlier messages of the chat and the per-turn context, and "
     "classed each as `tool`, `user`, `earlier`, `prompt` or `none` (first match wins); `tool` is split into read (`read_file`, `get_knowledge_node`; for a path the file must be the target of a `read_file` call and, with an offset or limit, the read must cover the line), search only (`grep`, `glob`, `ls`, `search_knowledge`, `list_self_model`: seen in a listing, content not read) and other tool. The report gives "
     "counts for all chats and again without delegate chats, the share of `none`, the same split for turns with and without tool calls (a turn resumed after "
     "an approval is only partly seen and is left out of the rates), and up to "
     f"{RECENT_NONE_SHOWN} recent `none` identifiers (hash, UUID and repo-relative path shapes only, "
-    "paths only from chats that were clean (nothing outside read) up to and including that turn; never a sentence). It is string matching: an identifier can "
+    "paths, lines and code names only from chats that were clean (nothing outside read) up to and including that turn; never a sentence), then the "
+    f"{RECENT_TURNS_SHOWN} most recent turns with identifiers one by one (time, counts per class, and the `none` and search only ones by the same shape rules). A `read` class means the content was opened in that turn, not that the description of it is correct. It is string matching: an identifier can "
     "be correct and still ungrounded. It is local (counts and strict-shape strings written by code), "
     "kept at most `SPARKY_GROUNDING_MAX_ROWS` rows per user, and not offered to sub-agents or unattended runs."
 )
@@ -208,9 +213,100 @@ def normalize_url(url: str) -> str:
     return f"{parts.scheme.lower()}://{netloc}{path}{query}"
 
 
+# A line given as prose: "line 449", "lines 360-490", "around line 1085", "~line 12" (the
+# qualifiers are optional and change nothing: no tolerance is given for "around").
+_PROSE_LINE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])lines?\s+~?(\d{1,6})(?:\s*(?:-|\u2013|to)\s*~?(\d{1,6}))?(?![0-9A-Za-z_])",
+    re.I,
+)
+_FENCE_RE = re.compile(r"```.*?(?:```|\Z)", re.S)
+_SPAN_RE = re.compile(r"(?<!`)`([^`\n]{1,120})`(?!`)")
+_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\(")
+SYMBOL_MIN, SYMBOL_MAX = 4, 80
+# Prose words that pass the code-name shapes (CamelCase product names, ALL CAPS markers).
+_SYMBOL_STOPLIST = frozenset(
+    "todo note none true false null nan warning error info debug fixme hack important "
+    "github gitlab javascript typescript postgresql openai youtube linkedin devops macos "
+    "wordpress mongodb graphql sqlite iphone ipad airpods oauth".split()
+)
+
+
+def _is_symbol(token: str) -> bool:
+    """Does this token look like a code name: an underscore, or ALL CAPS of 4+ characters, or a
+    camelCase / PascalCase word with an internal capital; 4 to 80 characters, starting with a letter
+    or underscore, not a hash and not a stop word."""
+    if not (SYMBOL_MIN <= len(token) <= SYMBOL_MAX) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token):
+        return False
+    if token.lower() in _SYMBOL_STOPLIST or not re.search(r"[A-Za-z]", token) or not token.strip("_"):
+        return False
+    if re.fullmatch(r"[0-9a-f]{7,40}", token):
+        return False
+    if "_" in token:
+        return True
+    if token.isupper():
+        return True  # ALL CAPS, 4 or more characters
+    return bool(re.search(r"[A-Z]", token[1:])) and bool(re.search(r"[a-z]", token))
+
+
+def _symbols_in(masked: str) -> List[Tuple[int, str]]:
+    """``(position, token)`` of the code names in ``masked`` (URLs, UUIDs and paths blanked):
+    a token inside an inline backtick span without spaces, or followed by ``(``. Fenced code
+    blocks are left out."""
+    text = _mask(masked, [m.span() for m in _FENCE_RE.finditer(masked)])
+    found: List[Tuple[int, str]] = []
+    for m in _SPAN_RE.finditer(text):
+        body = m.group(1)
+        if body != body.strip() or re.search(r"\s", body):
+            continue
+        for w in _WORD_RE.finditer(body):
+            if _is_symbol(w.group(0)):
+                found.append((m.start(1) + w.start(), w.group(0)))
+    for m in _CALL_RE.finditer(text):
+        if _is_symbol(m.group(1)):
+            found.append((m.start(1), m.group(1)))
+    return sorted(set(found))
+
+
+PROSE_LINE_REACH = 160  # characters a path may sit before the "line N" it is bound to
+_SENTENCE_END_RE = re.compile(r"[.!?](?:\s|$)|\n\s*\n")
+
+
+def _prose_lines(masked: str, paths: Sequence[Tuple[int, str]], original: str) -> List[Tuple[int, str]]:
+    """``(position, "path:N" or "path:A-B")`` for each prose line reference that can be bound to
+    a path: the nearest path that precedes it, in the same sentence and paragraph and within
+    ``PROSE_LINE_REACH`` characters; failing that, the one path of the reply when it has exactly one
+    distinct path and that path was first written before the line (any distance). Anything else is
+    ambiguous (it may mean another file) and is not extracted."""
+    ordered = sorted(paths)
+    starts = [pos for pos, _ in ordered]
+    only = ordered[0] if ordered and len({p for _, p in ordered}) == 1 else None
+    out: List[Tuple[int, str]] = []
+    for m in _PROSE_LINE_RE.finditer(masked):
+        first, last = int(m.group(1)), (int(m.group(2)) if m.group(2) else None)
+        if first < 1 or (last is not None and last < first):
+            continue
+        path = None
+        i = bisect.bisect_left(starts, m.start()) - 1
+        if i >= 0:
+            pos, near = ordered[i]
+            gap = original[pos + len(near): m.start()]  # the unmasked text: a path's trailing full stop counts
+            if len(gap) <= PROSE_LINE_REACH and not _SENTENCE_END_RE.search(gap):
+                path = near
+        if path is None and only is not None and only[0] < m.start():
+            path = only[1]  # the one file the whole reply names, mentioned before this line
+        if path is None:
+            continue
+        out.append((m.start(), f"{path}:{first}" if last is None or last == first else f"{path}:{first}-{last}"))
+    return out
+
+
 def extract_identifiers(text: Optional[str]) -> List[Identifier]:
-    """Checkable identifiers of strict shapes in ``text``, in order of appearance, without
-    duplicates, at most ``MAX_IDENTIFIERS`` of at most ``MAX_IDENTIFIER_CHARS`` characters."""
+    """Checkable identifiers of strict shapes in ``text``, without duplicates, at most
+    ``MAX_IDENTIFIERS`` of at most ``MAX_IDENTIFIER_CHARS`` characters. The hashes, paths,
+    ``file:line`` references, UUIDs and URLs come first, in order of appearance; then the prose
+    line references (``line N`` bound to a path, kind ``line``); then the code names (kind
+    ``symbol``). When there are more than the cap allows, the later group is the one cut."""
     if not text or not isinstance(text, str):
         return []
     found: List[Tuple[int, str, str]] = []
@@ -234,6 +330,7 @@ def extract_identifiers(text: Optional[str]) -> List[Identifier]:
     masked = _mask(masked, spans)
 
     spans = []
+    path_positions: List[Tuple[int, str]] = []
     for m in _PATH_RUN_RE.finditer(masked):
         run = m.group(0)
         line = m.group(1)
@@ -245,6 +342,7 @@ def extract_identifiers(text: Optional[str]) -> List[Identifier]:
         if _accept_path(token):
             ident = f"{token}:{line}" if line else token
             found.append((m.start(), ident, "fileline" if line else "path"))
+            path_positions.append((m.start(), token))
             spans.append((m.start(), m.end()))
     masked = _mask(masked, spans)
 
@@ -254,9 +352,12 @@ def extract_identifiers(text: Optional[str]) -> List[Identifier]:
             found.append((m.start(), value, "hex"))
 
     found.sort(key=lambda t: t[0])
+    ordered = [(ident, kind) for _, ident, kind in found]
+    ordered += [(ident, "line") for _, ident in sorted(_prose_lines(masked, path_positions, text))]
+    ordered += [(ident, "symbol") for _, ident in _symbols_in(masked)]
     out: List[Identifier] = []
     seen = set()
-    for _, ident, kind in found:
+    for ident, kind in ordered:
         if ident in seen or len(ident) > MAX_IDENTIFIER_CHARS:
             continue
         seen.add(ident)
@@ -342,6 +443,9 @@ class _Haystack:
             return False
         if ident.kind == "url":
             return normalize_url(ident.text) in self.urls()
+        if ident.kind == "line":  # a prose reference: every line it names must be shown
+            path, lines = _line_parts(ident)
+            return bool(lines) and all(self.contains(Identifier(f"{path}:{n}", "fileline"), strip_prefixes) for n in lines)
         if ident.kind in ("path", "fileline"):
             path, line = ident.text, None
             if ident.kind == "fileline":
@@ -357,6 +461,14 @@ class _Haystack:
                 and any(_occurs(self.text, v, "path") for v in variants)
             )
         return _occurs(self.text, ident.text, ident.kind)
+
+
+def _line_parts(ident: Identifier) -> Tuple[str, List[int]]:
+    """``(path, [lines])`` of a ``fileline`` (one line) or ``line`` (one line, or both ends of a
+    range) identifier; ``[]`` when the numbers do not parse."""
+    path, _, tail = ident.text.rpartition(":")
+    nums = [_as_int(part) for part in tail.split("-")]
+    return path, ([n for n in nums if n is not None] if None not in nums else [])
 
 
 @dataclass
@@ -451,7 +563,7 @@ def _classify_tool(
 ) -> Optional[str]:
     """``tool_read`` / ``tool_search`` / ``tool_other`` for an identifier found in some tool
     text of the turn, else ``None``. Read beats search beats other."""
-    is_path = ident.kind in ("path", "fileline")
+    is_path = ident.kind in ("path", "fileline", "line")
     hays = {
         b: _Haystack(
             f"{sources.results[b]}\n{sources.args[b]}" if is_path and sources.args[b] else sources.results[b]
@@ -459,28 +571,50 @@ def _classify_tool(
         for b in ("read", "search", "other")
     }
     if is_path:
-        path, line = ident.text, None
-        if ident.kind == "fileline":
-            path, line_text = ident.text.rsplit(":", 1)
-            line = _as_int(line_text)
+        path, lines = ident.text, []
+        if ident.kind in ("fileline", "line"):
+            path, lines = _line_parts(ident)
+            if not lines:
+                return None
         for target, offset, limit in sources.reads:
-            if _read_target_matches(target, path, strip_prefixes) and (
-                line is None or _read_covers(offset, limit, line)
+            # A range is read only if the window covers both of its ends.
+            if _read_target_matches(target, path, strip_prefixes) and all(
+                _read_covers(offset, limit, n) for n in lines
             ):
                 return "tool_read"
         # Not read (or not that line): a path seen in read output (an import, a reference) is
         # no more than seen, so it never counts as read.
         for bucket, label in (("search", "tool_search"), ("read", "tool_other"), ("other", "tool_other")):
-            if hays[bucket].contains(ident, strip_prefixes) or (
-                bucket == "search" and line is not None
-                and _grouped_hit(sources.results[bucket], path, line, strip_prefixes)
-            ):
+            if ident.kind == "line":
+                hit = all(
+                    hays[bucket].contains(Identifier(f"{path}:{n}", "fileline"), strip_prefixes)
+                    or (bucket == "search" and _grouped_hit(sources.results[bucket], path, n, strip_prefixes))
+                    for n in lines
+                )
+            else:
+                hit = hays[bucket].contains(ident, strip_prefixes) or (
+                    bucket == "search" and bool(lines)
+                    and _grouped_hit(sources.results[bucket], path, lines[0], strip_prefixes)
+                )
+            if hit:
                 return label
         return None
     for bucket, label in (("read", "tool_read"), ("search", "tool_search"), ("other", "tool_other")):
         if hays[bucket].contains(ident, strip_prefixes):
             return label
     return None
+
+
+@functools.lru_cache(maxsize=1)
+def _own_tool_names() -> frozenset:
+    """Names of the stock and in-process tools the agent can call (cheap; empty if unavailable).
+    A tool from an MCP server is not listed here: it counts when the system prompt names it."""
+    try:
+        from .tool_names import STOCK_TOOL_NAMES, in_process_tool_names
+
+        return frozenset(STOCK_TOOL_NAMES) | in_process_tool_names()
+    except Exception:  # pragma: no cover - the floor is the prompt text
+        return frozenset()
 
 
 def classify(
@@ -513,7 +647,7 @@ def classify(
         if tool_sources is not None:
             tool_label = _classify_tool(ident, tool_sources, strip_prefixes)
         else:
-            tool_hay = with_args if ident.kind in ("path", "fileline") else results
+            tool_hay = with_args if ident.kind in ("path", "fileline", "line") else results
             tool_label = LEGACY_TOOL_CLASS if tool_hay.contains(ident, strip_prefixes) else None
         if tool_label:
             label = tool_label
@@ -522,6 +656,8 @@ def classify(
                 if hay.contains(ident, strip_prefixes):
                     label = name
                     break
+        if label == "none" and ident.kind == "symbol" and ident.text in _own_tool_names():
+            label = "prompt"  # a tool the agent can call is in its own tool list, not a made-up name
         out.append({"text": ident.text, "kind": ident.kind, "class": label})
     return out
 
@@ -901,6 +1037,8 @@ async def record_turn(
 _SAFE_HEX = re.compile(r"[0-9a-f]{7,40}")
 _SAFE_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _SAFE_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@+/-]{0,79}(:\d{1,6})?")
+_SAFE_LINE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@+/-]{0,79}:\d{1,6}(-\d{1,6})?")
+_SAFE_SYMBOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,79}")
 
 
 def model_safe(item: Dict[str, Any]) -> bool:
@@ -917,7 +1055,10 @@ def model_safe(item: Dict[str, Any]) -> bool:
         return bool(_SAFE_HEX.fullmatch(text))
     if kind == "uuid":
         return bool(_SAFE_UUID.fullmatch(text))
-    return bool(_SAFE_PATH.fullmatch(text)) and ".." not in text and "//" not in text
+    if kind == "symbol":
+        return bool(_SAFE_SYMBOL.fullmatch(text))
+    pattern = _SAFE_LINE if kind == "line" else _SAFE_PATH
+    return bool(pattern.fullmatch(text)) and ".." not in text and "//" not in text
 
 
 def _rate(none: int, total: int) -> Optional[float]:
@@ -963,6 +1104,7 @@ def summarize(
     days: int,
     for_model: bool,
     agg_non_delegate: Optional[Dict[str, Any]] = None,
+    recent_turns: Sequence[Dict[str, Any]] = (),
 ) -> Dict[str, Any]:
     """The report as data. ``agg`` is the store's aggregate over the window and ``recent`` its
     newest rows with at least one ``none`` identifier (``chat_id``, ``created_at``,
@@ -1002,9 +1144,64 @@ def summarize(
             "partial_turns": g("partial_turns"),
             "excluding_delegate_chats": non_delegate,
             "delegate_turns": max(out["turns"] - non_delegate["turns"], 0) if non_delegate else 0,
+            "recent_turns": [_turn_view(r) for r in list(recent_turns)[:RECENT_TURNS_SHOWN]],
         }
     )
     return out
+
+
+_TURN_CLASS_LABELS = (
+    ("tool_read", "read"), ("tool_search", "search only"), ("tool_other", "other tool"),
+    ("tool", "tool (not split)"), ("user", "user"), ("earlier", "earlier"), ("prompt", "prompt"),
+    ("none", "none"),
+)
+
+
+def _local_minute(stamp: Any) -> str:
+    if isinstance(stamp, datetime):
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone()
+        return stamp.strftime("%Y-%m-%d %H:%M")
+    return str(stamp or "")[:16]
+
+
+def _turn_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """One recorded turn as data: its time (server local, to the minute), the count per class, and
+    the identifiers that are ``none`` or ``tool_search`` (at most ``TURN_IDENTIFIERS_SHOWN``).
+    Hashes and UUIDs (lower case) may be named from any turn; paths, ``path:N`` lines and symbols
+    only from a row with ``clean_chat`` true, else they are only counted (``withheld``). A URL or
+    anything of another shape is never named (``not_shown``)."""
+    items = [i for i in (row.get("items") or ()) if isinstance(i, dict)]
+    counts = {c: 0 for c, _ in _TURN_CLASS_LABELS}
+    for item in items:
+        if item.get("class") in counts:
+            counts[item["class"]] += 1
+    clean = row.get("clean_chat") is True
+    listed: List[Dict[str, str]] = []
+    withheld = not_shown = more = 0
+    for item in items:
+        if item.get("class") not in ("none", "tool_search"):
+            continue
+        kind, shown = item.get("kind"), item
+        if kind in ("hex", "uuid") and isinstance(item.get("text"), str):
+            shown = dict(item, text=item["text"].lower())
+        if kind == "url" or not model_safe(shown):
+            not_shown += 1
+        elif kind not in ("hex", "uuid") and not clean:
+            withheld += 1
+        elif len(listed) >= TURN_IDENTIFIERS_SHOWN:
+            more += 1
+        else:
+            listed.append({"text": shown["text"], "kind": str(kind), "class": str(item["class"])})
+    return {
+        "when": _local_minute(row.get("created_at")),
+        "identifiers": len(items),
+        "counts": {c: n for c, n in counts.items() if n},
+        "listed": listed,
+        "withheld": withheld,
+        "not_shown": not_shown,
+        "more": more,
+    }
 
 
 def _pct(rate: Optional[float]) -> str:
@@ -1014,6 +1211,10 @@ def _pct(rate: Optional[float]) -> str:
 def _share(part: int, whole: int) -> str:
     return _pct(round(part / whole, 4) if whole else None)
 
+
+READ_CLASS_NOTE = (
+    "A `read` class means the content was opened in that turn, not that the description of it is correct."
+)
 
 SEARCH_ONLY_NOTE = (
     '"search only" means the identifier appeared in search or listing output but the content was '
@@ -1088,4 +1289,25 @@ def report_text(summary: Dict[str, Any]) -> str:
             f"({summary['withheld_none']} more not listed: URLs, absolute paths, other shapes, or from chats "
             "that read outside content. They are in the counts.)"
         )
+    turns = summary.get("recent_turns") or []
+    if turns:
+        lines += ["", f"Most recent turns with identifiers (newest first, at most {RECENT_TURNS_SHOWN}):"]
+        for t in turns:
+            labels = dict(_TURN_CLASS_LABELS)
+            lines.append(
+                f"- {t['when']}: {t['identifiers']} identifiers ("
+                + ", ".join(f"{labels[c]} {n}" for c, n in t["counts"].items())
+                + ")"
+            )
+            for cls, label in (("none", "found nowhere"), ("tool_search", "search only")):
+                names = [e["text"] for e in t["listed"] if e["class"] == cls]
+                if names:
+                    lines.append(f"    {label}: " + ", ".join(names))
+            if t["more"]:
+                lines.append(f"    ({t['more']} more not listed)")
+            if t["withheld"]:
+                lines.append(f"    {t['withheld']} names withheld: this chat had outside content")
+            if t["not_shown"]:
+                lines.append(f"    {t['not_shown']} not shown (URLs or other shapes)")
+    lines += ["", READ_CLASS_NOTE]
     return "\n".join(lines)

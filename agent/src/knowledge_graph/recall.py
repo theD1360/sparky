@@ -1353,7 +1353,7 @@ async def grounding_report_memory(
 ) -> str:
     """Read-only: the runtime's per-turn grounding record for the asking user (see
     ``sparky.grounding``): counts and the share of identifiers found in no tool result,
-    plus up to 10 recent ungrounded identifiers.
+    plus up to 10 recent ungrounded identifiers and the 5 most recent turns one by one.
 
     Local on purpose (it is in ``CONVERSATION_SAFE_TOOLS``): the text is counts plus
     strings of strict shape written by code from the agent's OWN earlier replies, and
@@ -1382,9 +1382,13 @@ async def grounding_report_memory(
         agg = await st.grounding_aggregate(user_id, since)
         agg_non_delegate = await st.grounding_aggregate(user_id, since, exclude_delegate=True)
         recent = await st.grounding_recent_none(user_id, since)
+        recent_turns = await st.grounding_recent_turns(
+            user_id, since, limit=grounding.RECENT_TURNS_SHOWN
+        )
         return grounding.report_text(
             grounding.summarize(
-                agg, recent, days=window, for_model=True, agg_non_delegate=agg_non_delegate
+                agg, recent, days=window, for_model=True, agg_non_delegate=agg_non_delegate,
+                recent_turns=recent_turns,
             )
         )
     except Exception as e:
@@ -2044,13 +2048,14 @@ OUTSIDE_VIEW_DESCRIPTION = (
 
 GROUNDING_REPORT_DESCRIPTION = (
     "Read-only: the runtime's record of whether the checkable identifiers in your own final "
-    "replies (commit-like hashes, file paths with an optional line, UUIDs, URLs) were found in a "
+    "replies (commit-like hashes, file paths with an optional line, lines given in prose bound to a path, code names, UUIDs, URLs) were found in a "
     "tool result or tool call of that turn, in the user's message, earlier in the chat, or in "
     "your per-turn context, or nowhere ('none'); the tool-found ones are split into 'read' (a reading "
     "tool returned the content), 'search only' (seen in grep/glob/ls/search output, content not read "
     "in that turn) and 'other tool'. Counts for all chats and again without delegate chats, the share of 'none', the split for turns "
     "with and without tool calls, and up to 10 recent 'none' identifiers (hash, UUID and "
-    "repo-relative path shapes only; paths only from chats that never read outside content). Written by code from string matching, not by you; an "
+    "repo-relative path shapes only; paths, lines and code names only from chats that never read outside content), "
+    "then your 5 most recent turns one by one (time, counts per class, the 'none' and 'search only' ones). Written by code from string matching, not by you; an "
     "identifier can be correct and still ungrounded. Optional days (default 7). Local: it holds "
     "only counts and identifier strings from your own replies, so reading it does not stop "
     "you from reflecting in the same turn."
