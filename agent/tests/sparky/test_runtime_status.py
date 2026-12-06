@@ -530,3 +530,12 @@ async def test_turn_and_chat_refusals_name_the_condition():
     comp = _compiler([HumanMessage("x"), *_fetch_turn(), AIMessage("d")], store)
     with pytest.raises(CompileError, match="read content from outside"):
         await comp.check_self_removal("t1")
+
+
+async def test_citations_line_is_read_once_per_turn(counter):
+    store = GroundedStore([_row(none=3)])
+    status, _ = _status(kind=KIND_LIVE, store=store)
+    first = await status.render([HumanMessage("hi")])
+    second = await status.render([HumanMessage("hi")])
+    assert "Citations" in first and "Citations" in second
+    assert len(store.asked) == 1

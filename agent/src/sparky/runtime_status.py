@@ -139,6 +139,8 @@ class TurnStatus:
         self._daily_base: Optional[int] = None
         self._delegate: Optional[Dict[str, Any]] = None
         self._delegate_read = False
+        self._grounding: Optional[str] = None
+        self._grounding_read = False
 
     def _store(self) -> Any:
         return self._store_getter() if self._store_getter else None
@@ -178,8 +180,11 @@ class TurnStatus:
         (nothing to act on, an old row, no store, an error or a timeout)."""
         store, thread = self._store(), self.thread_id
         fetch = getattr(store, "grounding_last_counts", None)
+        if self._grounding_read:  # once per turn: stable across its model calls, one wait at most
+            return self._grounding
         if fetch is None or not thread or not self.user_id:
             return None
+        self._grounding_read = True
         try:
             counts = await asyncio.wait_for(fetch(self.user_id, thread), _DB_TIMEOUT)
             if not counts:
@@ -190,7 +195,8 @@ class TurnStatus:
             return None
         if search + none <= 0:
             return None
-        return GROUNDING_LINE_TEMPLATE.format(read=read, search=search, none=none)
+        self._grounding = GROUNDING_LINE_TEMPLATE.format(read=read, search=search, none=none)
+        return self._grounding
 
     async def _daily_left(self, counter: Optional[Dict[str, int]]) -> Optional[int]:
         from knowledge_graph.compiler import MAX_NEW_REFLECTIONS_PER_DAY

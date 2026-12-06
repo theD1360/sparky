@@ -675,6 +675,36 @@ def _own_tool_names() -> frozenset:
         return frozenset()
 
 
+def _line_path_label(
+    ident: Identifier, rest: Sequence[Tuple[str, "_Haystack"]], strip_prefixes: Sequence[str]
+) -> str:
+    """``user`` / ``earlier`` / ``prompt`` when the path part of a line item is named in that
+    text as a ``path`` item would be, else ``none``. A bare filename counts only when the text
+    names one distinct file of that name by a directory path (or none, only the bare name)."""
+    path, _ = _line_parts(ident)
+    if not path:
+        return "none"
+    pident = Identifier(path, "path")
+    for name, hay in rest:
+        if "/" not in path:
+            pattern = re.compile(
+                r"(?<![A-Za-z0-9_.@+~/-])(/?(?:[A-Za-z0-9_.@+~-]+/)+" + re.escape(path) + r")(?![A-Za-z0-9_])"
+            )
+            distinct: List[str] = []
+            for f in sorted(
+                dict.fromkeys(_norm_file(m.group(1), strip_prefixes) for m in pattern.finditer(hay.text)),
+                key=len,
+                reverse=True,
+            ):
+                if not any(_same_file(f, d) for d in distinct):
+                    distinct.append(f)
+            if len(distinct) > 1:
+                continue
+        if hay.contains(pident, strip_prefixes):
+            return name
+    return "none"
+
+
 def classify(
     identifiers: Sequence[Identifier],
     *,
@@ -714,6 +744,10 @@ def classify(
                 if hay.contains(ident, strip_prefixes):
                     label = name
                     break
+            if label == "none" and ident.kind in ("line", "fileline"):
+                # No tool grounded the line this turn: its file may still have been named by the
+                # user, earlier in the chat or in the prompt. Never a tool class.
+                label = _line_path_label(ident, rest, strip_prefixes)
         if label == "none" and ident.kind == "symbol" and ident.text in _own_tool_names():
             label = "prompt"  # a tool the agent can call is in its own tool list, not a made-up name
         out.append({"text": ident.text, "kind": ident.kind, "class": label})
