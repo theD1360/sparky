@@ -851,6 +851,29 @@ async def test_remember_defaults_to_the_user_and_needs_a_user_for_self():
 # -- reflect --------------------------------------------------------------------------------
 
 
+async def test_reflect_says_so_when_it_merged_into_an_already_recorded_view():
+    tools, _, comp, tok = tools_for("bob")
+    node_id = "0a1b2c3d-4e5f-6789-abcd-ef0123456789"
+
+    async def merged(user_id, kind, text, *, about=None, thread_id=None):
+        return {"id": node_id, "summary": text, "current": "I like plain words", "active": True,
+                "created": False, "unretired": False, "same_chat": False, "linked": []}
+
+    async def fresh(user_id, kind, text, *, about=None, thread_id=None):
+        return {"id": node_id, "summary": text, "active": True, "created": True, "linked": []}
+
+    try:
+        comp.reflect_self = merged
+        out = await tools["reflect"].ainvoke({"kind": "opinion", "text": "plain words beat jargon"})
+        comp.reflect_self = fresh
+        new = await tools["reflect"].ainvoke({"kind": "opinion", "text": "plain words beat jargon"})
+    finally:
+        reset(tok)
+    assert out.startswith("That matches a view I already recorded (0a1b2c3d); I merged into it")
+    assert "It reads: I like plain words" in out and "Recorded as" not in out
+    assert new.startswith("Recorded as my own opinion")
+
+
 async def test_reflect_records_a_view_through_the_compiler():
     tools, _, comp, tok = tools_for("bob")
     try:

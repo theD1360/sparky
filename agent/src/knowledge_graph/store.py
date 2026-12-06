@@ -4236,14 +4236,22 @@ class KGStore:
         if not user_id or not chat_id:
             raise ValueError("a grounding row needs a user and a chat")
         counts = record.get("counts") or {}
+        # A record without the three ``tool_*`` counts (the single legacy ``tool``) stores NULL
+        # for the split: "not recorded", never a 0 that claims nothing was read.
+        split = not counts.get("tool")
+        tool_read, tool_search, tool_other = (
+            (int(counts.get(k, 0)) for k in ("tool_read", "tool_search", "tool_other"))
+            if split else (None, None, None)
+        )
         row_id = uuid.uuid4()
         async with self.session(session) as s:
             await s.execute(
                 text(
                     "INSERT INTO turn_grounding (id, user_id, chat_id, turn_index, turn_kind, "
                     "local_turn, clean_chat, partial, tool_calls, identifiers, n_tool, n_user, n_earlier, "
-                    "n_prompt, n_none, items) VALUES (:id, :u, :c, :ti, :k, :lt, :cc, :pa, :tc, :n, "
-                    ":a, :b, :d, :e, :f, CAST(:items AS jsonb))"
+                    "n_prompt, n_none, n_tool_read, n_tool_search, n_tool_other, delegate_chat, items) "
+                    "VALUES (:id, :u, :c, :ti, :k, :lt, :cc, :pa, :tc, :n, "
+                    ":a, :b, :d, :e, :f, :tr, :ts, :to, :dc, CAST(:items AS jsonb))"
                 ),
                 {
                     "id": row_id, "u": user_id, "c": chat_id, "ti": int(turn_index),
@@ -4251,7 +4259,10 @@ class KGStore:
                     "cc": record.get("clean_chat") is True, "pa": record.get("partial") is True,
                     "tc": int(record.get("tool_calls") or 0),
                     "n": int(record.get("identifiers") or 0),
-                    "a": int(counts.get("tool", 0)), "b": int(counts.get("user", 0)),
+                    "a": int(counts.get("tool", 0)) + (tool_read + tool_search + tool_other if split else 0),
+                    "tr": tool_read, "ts": tool_search, "to": tool_other,
+                    "dc": record.get("delegate_chat") is True,
+                    "b": int(counts.get("user", 0)),
                     "d": int(counts.get("earlier", 0)), "e": int(counts.get("prompt", 0)),
                     "f": int(counts.get("none", 0)),
                     "items": json.dumps(list(record.get("items") or [])),
@@ -4268,13 +4279,16 @@ class KGStore:
         return str(row_id)
 
     async def grounding_aggregate(
-        self, user_id: str, since: Any, *, session: Any = None
+        self, user_id: str, since: Any, *, exclude_delegate: bool = False, session: Any = None
     ) -> Dict[str, int]:
         """Counts over ``user_id``'s rows created at or after ``since`` (nobody else's). Rows of a
         resumed approval turn (``partial``: only part of the turn was seen) are left out of every
-        count and reported as ``partial_turns``."""
+        count and reported as ``partial_turns``. ``exclude_delegate`` leaves out rows of delegate
+        chats. ``n_tool_read/search/other`` sum only rows that recorded the split; ``n_tool_unsplit``
+        is the ``n_tool`` of the older rows that did not."""
         if not user_id:
             return {}
+        delegate_sql = " AND NOT delegate_chat" if exclude_delegate else ""
         async with self.session(session) as s:
             partial = (
                 await s.execute(
@@ -4294,6 +4308,10 @@ class KGStore:
                         "COALESCE(sum(n_tool), 0) AS n_tool, COALESCE(sum(n_user), 0) AS n_user, "
                         "COALESCE(sum(n_earlier), 0) AS n_earlier, COALESCE(sum(n_prompt), 0) AS n_prompt, "
                         "COALESCE(sum(n_none), 0) AS n_none, "
+                        "COALESCE(sum(n_tool_read), 0) AS n_tool_read, "
+                        "COALESCE(sum(n_tool_search), 0) AS n_tool_search, "
+                        "COALESCE(sum(n_tool_other), 0) AS n_tool_other, "
+                        "COALESCE(sum(n_tool) FILTER (WHERE n_tool_read IS NULL), 0) AS n_tool_unsplit, "
                         "count(*) FILTER (WHERE tool_calls = 0) AS turns_no_tools, "
                         "COALESCE(sum(identifiers) FILTER (WHERE tool_calls = 0), 0) AS ids_no_tools, "
                         "COALESCE(sum(n_none) FILTER (WHERE tool_calls = 0), 0) AS none_no_tools, "
@@ -4301,6 +4319,7 @@ class KGStore:
                         "COALESCE(sum(identifiers) FILTER (WHERE tool_calls > 0), 0) AS ids_tools, "
                         "COALESCE(sum(n_none) FILTER (WHERE tool_calls > 0), 0) AS none_tools "
                         "FROM turn_grounding WHERE user_id = :u AND created_at >= :since AND NOT partial"
+                        + delegate_sql
                     ),
                     {"u": user_id, "since": since},
                 )

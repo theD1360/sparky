@@ -6,7 +6,7 @@ const EXPLANATION =
   'Written by the runtime from string matching. It shows whether the commit hashes, file paths, ids and URLs in Sparky’s replies were found in a tool result, your message, earlier in the chat or its context; not whether what it said about them was right.';
 
 const CLASS_LABELS = [
-  ['tool', 'tool result'],
+  ['tool', 'a tool result'],
   ['user', 'your message'],
   ['earlier', 'earlier in the chat'],
   ['prompt', 'its context'],
@@ -16,6 +16,28 @@ const CLASS_LABELS = [
 /** "12%" for a 0-1 rate, "n/a" when there was nothing to rate. */
 export function percent(rate) {
   return rate === null || rate === undefined ? 'n/a' : `${Math.round(rate * 100)}%`;
+}
+
+const SEARCH_ONLY_NOTE =
+  '"Search only" means the identifier appeared in search or listing output but the content was not read in that turn.';
+
+/** "read 3 (30%), search only 6 (60%), other tool 1 (10%)" of the tool-found identifiers; null when none. */
+export function toolSplitText(split) {
+  if (!split) return null;
+  const total = split.read + split.search + split.other;
+  const share = (n) => percent(total ? n / total : null);
+  const notRecorded = split.not_recorded
+    ? `; ${split.not_recorded} not recorded before this version (no split)`
+    : '';
+  if (!total) {
+    return split.not_recorded ? `not recorded before this version (${split.not_recorded} identifiers)` : null;
+  }
+  return `read ${split.read} (${share(split.read)}), search only ${split.search} (${share(split.search)}), other tool ${split.other} (${share(split.other)})${notRecorded}`;
+}
+
+function ToolSplitLine({ split }) {
+  const text = toolSplitText(split);
+  return text ? <Typography sx={{ fontSize: 13 }}>{`Found in tools: ${text}`}</Typography> : null;
 }
 
 function SplitLine({ label, split }) {
@@ -64,8 +86,21 @@ function GroundingSection() {
                   <li key={key}>{`${label}: ${data.classes[key]}`}</li>
                 ))}
               </Box>
+              <ToolSplitLine split={data.tool_split} />
+              <Typography sx={{ fontSize: 13, color: 'text.muted' }}>{SEARCH_ONLY_NOTE}</Typography>
               <SplitLine label="Turns without tool calls" split={data.without_tool_calls} />
               <SplitLine label="Turns with tool calls" split={data.with_tool_calls} />
+              {data.excluding_delegate_chats && (
+                <Box component="section" aria-label="Excluding delegate chats" sx={{ mt: 1 }}>
+                  <Typography component="h3" sx={{ fontSize: 13, fontWeight: 600 }}>
+                    {`Excluding delegate chats (${data.delegate_turns} ${data.delegate_turns === 1 ? 'turn' : 'turns'} left out)`}
+                  </Typography>
+                  <Typography sx={{ fontSize: 13 }}>
+                    {`${data.excluding_delegate_chats.turns} turns recorded, ${data.excluding_delegate_chats.identifiers} identifiers cited. Found nowhere: ${percent(data.excluding_delegate_chats.none_rate)}.`}
+                  </Typography>
+                  <ToolSplitLine split={data.excluding_delegate_chats.tool_split} />
+                </Box>
+              )}
               <Box component="section" aria-label="Recent ungrounded identifiers" sx={{ mt: 1.5 }}>
                 <Typography component="h3" sx={{ fontSize: 13, fontWeight: 600 }}>
                   Recent identifiers found nowhere

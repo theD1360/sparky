@@ -36,12 +36,12 @@ async def clean_table(db_manager):
     yield
 
 
-def rec(*items, tool_calls=0, local=True, partial=False):
+def rec(*items, tool_calls=0, local=True, partial=False, delegate=False):
     items = [{"text": t, "kind": k, "class": c} for t, k, c in items]
-    counts = {c: 0 for c in g.CLASSES}
+    counts = {c: 0 for c in g.CLASSES + ("tool",)}  # "tool": a row in the form of before the split
     for i in items:
         counts[i["class"]] += 1
-    return {"tool_calls": tool_calls, "local_turn": local, "clean_chat": local, "partial": partial, "identifiers": len(items), "counts": counts, "items": items}
+    return {"tool_calls": tool_calls, "local_turn": local, "clean_chat": local, "partial": partial, "delegate_chat": delegate, "identifiers": len(items), "counts": counts, "items": items}
 
 
 async def add(store, user="bob", chat="chat-1", record=None, kind="live", keep=2000, index=1):
@@ -113,6 +113,40 @@ async def test_the_tool_reads_only_the_callers_rows(store, users):
     assert "deadbe11" in theirs and "abc1234" not in theirs
     nobody = await run_tool(store, "adm")
     assert "0 turns recorded" in nobody and "n/a" in nobody
+
+
+def split_rec(*items, delegate=False, tool_calls=1):
+    r = rec(*items, tool_calls=tool_calls, delegate=delegate)
+    r["counts"] = {c: sum(1 for i in r["items"] if i["class"] == c) for c in g.CLASSES}
+    return r
+
+
+async def test_split_counts_delegate_chats_and_old_rows_in_the_report(store, db_manager, users):
+    await add(store, "bob", "c1", split_rec(("abc1234", "hex", "tool_read"), ("src/a.py", "path", "tool_search")))
+    await add(store, "bob", "c2", split_rec(("def5678", "hex", "tool_other"), ("beef0000", "hex", "none"), delegate=True))
+    await add(store, "bob", "c3", rec(("fed9876", "hex", "tool"), tool_calls=1))  # old form: split NULL
+    got = await rows(db_manager, "SELECT chat_id, n_tool, n_tool_read, n_tool_search, n_tool_other, delegate_chat "
+                                 "FROM turn_grounding ORDER BY created_at")
+    assert [tuple(r.values()) for r in got] == [
+        ("c1", 2, 1, 1, 0, False), ("c2", 1, 0, 0, 1, True), ("c3", 1, None, None, None, False),
+    ]
+    out = await run_tool(store, "bob")
+    assert "All chats:" in out and "Excluding delegate chats (1 turns in delegate chats left out; 2 turns" in out
+    assert "Of the 4 tool identifiers: read 1 (33%), search only 1 (33%), other tool 1 (33%); 1 not split" in out
+    assert "Of the 3 tool identifiers: read 1 (50%), search only 1 (50%), other tool 0 (0%); 1 not split" in out
+    assert "beef0000" in out and g.SEARCH_ONLY_NOTE in out
+
+
+async def test_the_api_has_the_split_and_the_delegate_totals(api, store):
+    await add(store, "bob", "c1", split_rec(("abc1234", "hex", "tool_read"), ("src/a.py", "path", "tool_search")))
+    await add(store, "bob", "c2", split_rec(("def5678", "hex", "tool_other"), delegate=True))
+    async with api.client() as c:
+        body = (await c.get("/api/self-model/grounding")).json()
+    assert body["classes"]["tool"] == 3
+    assert body["tool_split"] == {"read": 1, "search": 1, "other": 1, "not_recorded": 0}
+    assert body["delegate_turns"] == 1
+    assert body["excluding_delegate_chats"]["tool_split"] == {"read": 1, "search": 1, "other": 0, "not_recorded": 0}
+    assert body["excluding_delegate_chats"]["turns"] == 1
 
 
 async def test_the_tool_shows_counts_and_strict_shapes_never_a_sentence(store, users):
@@ -215,6 +249,7 @@ def test_only_the_store_the_module_the_retention_and_the_migration_name_the_tabl
         "sparky/grounding.py",  # a docstring
         "database/migrations/versions/020_turn_grounding.py",
         "database/migrations/versions/021_turn_grounding_clean_chat.py",
+        "database/migrations/versions/022_turn_grounding_read_vs_search.py",
     }
     assert "knowledge_graph/store.py" in hits
 
@@ -222,6 +257,41 @@ def test_only_the_store_the_module_the_retention_and_the_migration_name_the_tabl
 async def test_the_outside_view_reviewer_is_not_given_the_record():
     src = (Path(__file__).resolve().parents[2] / "src/knowledge_graph/outside_view.py").read_text()
     assert "grounding" not in src
+
+
+async def test_migration_022_adds_the_split_and_the_delegate_flag(migrated_db_url, db_manager):
+    from alembic import command
+
+    cfg = _alembic(migrated_db_url)
+    previous = os.environ.get("SPARKY_DB_URL")
+    os.environ["SPARKY_DB_URL"] = migrated_db_url
+    try:
+        command.downgrade(cfg, "021")
+
+        async def cols():
+            return {r["column_name"]: r for r in await rows(
+                db_manager, "SELECT column_name, is_nullable, column_default FROM information_schema.columns "
+                            "WHERE table_name = 'turn_grounding'")}
+
+        assert not {"n_tool_read", "n_tool_search", "n_tool_other", "delegate_chat"} & set(await cols())
+        async with db_manager.get_session() as s:  # an old row, from before the split
+            await s.execute(text(
+                "INSERT INTO turn_grounding (id, user_id, chat_id, n_tool) VALUES (gen_random_uuid(), 'u', 'c', 4)"))
+        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "head")  # idempotent
+        c = await cols()
+        assert c["n_tool_read"]["is_nullable"] == "YES" and c["delegate_chat"]["is_nullable"] == "NO"
+        old = await rows(db_manager, "SELECT n_tool, n_tool_read, n_tool_search, n_tool_other, delegate_chat "
+                                     "FROM turn_grounding WHERE user_id = 'u'")
+        assert old == [{"n_tool": 4, "n_tool_read": None, "n_tool_search": None, "n_tool_other": None,
+                        "delegate_chat": False}]
+        async with db_manager.get_session() as s:
+            await s.execute(text("DELETE FROM turn_grounding WHERE user_id = 'u'"))
+    finally:
+        if previous is None:
+            os.environ.pop("SPARKY_DB_URL", None)
+        else:
+            os.environ["SPARKY_DB_URL"] = previous
 
 
 async def test_migrations_020_and_021_up_and_down(migrated_db_url, db_manager):

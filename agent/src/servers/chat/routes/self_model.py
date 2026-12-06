@@ -124,8 +124,11 @@ async def get_grounding(
     uid = str(current_user.id)
     since = datetime.now(timezone.utc) - timedelta(days=days)
     agg = await store.grounding_aggregate(uid, since)
+    agg_non_delegate = await store.grounding_aggregate(uid, since, exclude_delegate=True)
     recent = await store.grounding_recent_none(uid, since)
-    out = grounding.summarize(agg, recent, days=days, for_model=False)
+    out = grounding.summarize(
+        agg, recent, days=days, for_model=False, agg_non_delegate=agg_non_delegate
+    )
     out["explanation"] = grounding.EXPLANATION
     return out
 

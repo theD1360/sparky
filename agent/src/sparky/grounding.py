@@ -6,7 +6,16 @@ checkable identifiers of a few strict shapes (commit-like hashes, file paths wit
 optional line, UUIDs, URLs) and says, for each one, where the model could have got it
 from this turn:
 
-``tool``     the identifier appears in a tool result or a tool call argument of this turn
+``tool_read``    the identifier appears in what a READING tool returned this turn (``read_file``,
+                 ``get_knowledge_node``); for a file path or ``path:line``, that file was the
+                 target of a ``read_file`` call (and the read covered the line, when the call
+                 gave an offset or limit)
+``tool_search`` it appears only in search or listing output (``grep``, ``glob``, ``ls``,
+                 ``search_knowledge``, ``list_self_model``) or the arguments of such a call:
+                 seen, but its content was not read in this turn
+``tool_other``  it appears only in the result of any other tool (MCP, web fetch, sub-agent,
+                 shell) or call arguments, so nothing is silently called "read"
+                 (read beats search beats other)
 ``user``     it appears in the user's message of this turn
 ``earlier``  it appears in an earlier message of the same chat (user, assistant or tool)
 ``prompt``   it appears in the per-turn context block given to the model (memory notes,
@@ -14,7 +23,7 @@ from this turn:
              NOT searched.
 ``none``     nowhere above: the "ungrounded" identifiers
 
-First match wins, in that order. An identifier can be correct and still ungrounded (the
+First match wins, in that order (the three ``tool_*`` classes sum to the old ``tool``). An identifier can be correct and still ungrounded (the
 model may know it from training); and a grounded one may be misused. The record does not
 judge the reasoning, only whether the cited facts were retrieved.
 
@@ -46,7 +55,18 @@ DEFAULT_DAYS = 7
 MAX_DAYS = 90
 RECENT_NONE_SHOWN = 10
 
-CLASSES = ("tool", "user", "earlier", "prompt", "none")
+TOOL_CLASSES = ("tool_read", "tool_search", "tool_other")
+CLASSES = TOOL_CLASSES + ("user", "earlier", "prompt", "none")
+# Rows written before the split carry the single class ``tool``; it stays valid for old rows.
+LEGACY_TOOL_CLASS = "tool"
+
+# Tool names by what they give the model. The orchestrator sees the stock Deep Agents tools and
+# Sparky's in-process memory tools under their bare names (``sparky.tool_names``: they are never
+# renamed; an MCP tool that collides is exposed as ``<server>_<tool>`` and so is "other").
+READ_TOOLS = frozenset({"read_file", "get_knowledge_node"})
+SEARCH_TOOLS = frozenset({"grep", "glob", "ls", "search_knowledge", "list_self_model"})
+READ_FILE_TOOL = "read_file"
+_PATH_ARG_KEYS = ("file_path", "path", "filename")
 KINDS = ("hex", "uuid", "path", "fileline", "url")
 
 # Kinds of identifier the model-facing tool may print, and only in these shapes (see
@@ -77,8 +97,8 @@ SHEET_BULLET = (
     "turn it matched the checkable identifiers in my final reply (commit-like hashes, file paths with an "
     "optional line, UUIDs, URLs; never dates, numbers or words) against the tool results and tool call "
     "arguments of that turn, the user's message, earlier messages of the chat and the per-turn context, and "
-    "classed each as `tool`, `user`, `earlier`, `prompt` or `none` (first match wins). The report gives "
-    "counts, the share of `none`, the same split for turns with and without tool calls (a turn resumed after "
+    "classed each as `tool`, `user`, `earlier`, `prompt` or `none` (first match wins); `tool` is split into read (`read_file`, `get_knowledge_node`; for a path the file must be the target of a `read_file` call and, with an offset or limit, the read must cover the line), search only (`grep`, `glob`, `ls`, `search_knowledge`, `list_self_model`: seen in a listing, content not read) and other tool. The report gives "
+    "counts for all chats and again without delegate chats, the share of `none`, the same split for turns with and without tool calls (a turn resumed after "
     "an approval is only partly seen and is left out of the rates), and up to "
     f"{RECENT_NONE_SHOWN} recent `none` identifiers (hash, UUID and repo-relative path shapes only, "
     "paths only from chats that were clean (nothing outside read) up to and including that turn; never a sentence). It is string matching: an identifier can "
@@ -339,6 +359,130 @@ class _Haystack:
         return _occurs(self.text, ident.text, ident.kind)
 
 
+@dataclass
+class ToolSources:
+    """What the tools of one turn returned and were asked, split by kind of tool.
+
+    ``results[bucket]`` / ``args[bucket]`` are texts (bucket: ``read``, ``search``, ``other``);
+    ``reads`` lists each ``read_file`` call as ``(target path, offset, limit)`` where offset and
+    limit are ``None`` when the call did not give them."""
+
+    results: Dict[str, str]
+    args: Dict[str, str]
+    reads: List[Tuple[str, Optional[int], Optional[int]]]
+
+
+def tool_bucket(name: Optional[str]) -> str:
+    """``read``, ``search`` or ``other`` (also for an unknown name: never silently "read")."""
+    if name in READ_TOOLS:
+        return "read"
+    if name in SEARCH_TOOLS:
+        return "search"
+    return "other"
+
+
+def _as_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_covers(offset: Optional[int], limit: Optional[int], line: int) -> bool:
+    """Did a read with this offset (0-based, number of lines skipped) and limit cover the
+    1-based ``line``? With neither given the read is taken to have covered the path as a whole."""
+    if offset is None and limit is None:
+        return True
+    start = offset or 0
+    if line <= start:
+        return False
+    return limit is None or line <= start + limit
+
+
+READ_DEFAULT_LIMIT = 1000  # Deep Agents ``read_file``: offset 0, limit 1000 lines when not given
+_READ_HEADER_RE = re.compile(r"^@@ lines (\d+)-(\d+)\b", re.M)
+
+
+def _read_window(
+    call_args: Dict[str, Any], result: str, target: str
+) -> Tuple[str, Optional[int], Optional[int]]:
+    """``(target, offset, limit)`` of the lines a ``read_file`` call really returned. The call's
+    own offset and limit (defaults 0 and 1000, as the tool has them) bound the read; the result's
+    ``@@ lines A-B`` header, when it has one, narrows it to the lines that came back (a result cut
+    for size, or a file shorter than the limit), never widens it."""
+    offset = max(_as_int(call_args.get("offset")) or 0, 0)
+    limit = _as_int(call_args.get("limit"))
+    limit = READ_DEFAULT_LIMIT if limit is None else limit
+    m = _READ_HEADER_RE.search(result or "")
+    if m:
+        first, last = int(m.group(1)), int(m.group(2))
+        end = min(offset + limit, last)
+        offset = max(offset, first - 1)
+        limit = max(end - offset, 0)
+    return (target, offset, limit)
+
+
+def _read_target_matches(target: str, path: str, strip_prefixes: Sequence[str]) -> bool:
+    return _Haystack(target).contains(Identifier(path, "path"), strip_prefixes)
+
+
+def _grouped_hit(text: str, path: str, line: int, strip_prefixes: Sequence[str]) -> bool:
+    """Search output grouped by file (``path:`` then indented ``  N: text`` lines) shows ``path:N``
+    without writing it in one piece."""
+    variants = [v for v in _path_variants(path, strip_prefixes) if v]
+    in_file = False
+    row = re.compile(rf"^\s+{line}[:-]")
+    for raw in (text or "").splitlines():
+        if raw and not raw[0].isspace():
+            head = raw.rstrip()
+            head = head[:-1] if head.endswith(":") else None
+            in_file = head is not None and any(
+                head.lstrip("/") == v.lstrip("/") or head.endswith("/" + v.lstrip("/")) for v in variants
+            )
+        elif in_file and row.match(raw):
+            return True
+    return False
+
+
+def _classify_tool(
+    ident: Identifier, sources: ToolSources, strip_prefixes: Sequence[str]
+) -> Optional[str]:
+    """``tool_read`` / ``tool_search`` / ``tool_other`` for an identifier found in some tool
+    text of the turn, else ``None``. Read beats search beats other."""
+    is_path = ident.kind in ("path", "fileline")
+    hays = {
+        b: _Haystack(
+            f"{sources.results[b]}\n{sources.args[b]}" if is_path and sources.args[b] else sources.results[b]
+        )
+        for b in ("read", "search", "other")
+    }
+    if is_path:
+        path, line = ident.text, None
+        if ident.kind == "fileline":
+            path, line_text = ident.text.rsplit(":", 1)
+            line = _as_int(line_text)
+        for target, offset, limit in sources.reads:
+            if _read_target_matches(target, path, strip_prefixes) and (
+                line is None or _read_covers(offset, limit, line)
+            ):
+                return "tool_read"
+        # Not read (or not that line): a path seen in read output (an import, a reference) is
+        # no more than seen, so it never counts as read.
+        for bucket, label in (("search", "tool_search"), ("read", "tool_other"), ("other", "tool_other")):
+            if hays[bucket].contains(ident, strip_prefixes) or (
+                bucket == "search" and line is not None
+                and _grouped_hit(sources.results[bucket], path, line, strip_prefixes)
+            ):
+                return label
+        return None
+    for bucket, label in (("read", "tool_read"), ("search", "tool_search"), ("other", "tool_other")):
+        if hays[bucket].contains(ident, strip_prefixes):
+            return label
+    return None
+
+
 def classify(
     identifiers: Sequence[Identifier],
     *,
@@ -348,10 +492,13 @@ def classify(
     earlier_text: str = "",
     prompt_text: Optional[str] = "",
     strip_prefixes: Sequence[str] = (),
+    tool_sources: Optional[ToolSources] = None,
 ) -> List[Dict[str, str]]:
     """``[{text, kind, class}]``, first matching class wins (tool, user, earlier, prompt,
     none). ``tool_text`` is the tool results; ``tool_args_text`` (call arguments) grounds
-    file paths only."""
+    file paths only. With ``tool_sources`` the tool class is split into ``tool_read``,
+    ``tool_search`` and ``tool_other`` (``tool_text`` and ``tool_args_text`` are then unused);
+    without it the single legacy class ``tool`` is used."""
     results = _Haystack(tool_text)
     with_args = _Haystack(f"{tool_text}\n{tool_args_text}" if tool_args_text else tool_text)
     rest = [
@@ -362,11 +509,19 @@ def classify(
     out: List[Dict[str, str]] = []
     for ident in identifiers:
         label = "none"
-        tool_hay = with_args if ident.kind in ("path", "fileline") else results
-        for name, hay in [("tool", tool_hay)] + rest:
-            if hay.contains(ident, strip_prefixes):
-                label = name
-                break
+        tool_label: Optional[str]
+        if tool_sources is not None:
+            tool_label = _classify_tool(ident, tool_sources, strip_prefixes)
+        else:
+            tool_hay = with_args if ident.kind in ("path", "fileline") else results
+            tool_label = LEGACY_TOOL_CLASS if tool_hay.contains(ident, strip_prefixes) else None
+        if tool_label:
+            label = tool_label
+        else:
+            for name, hay in rest:
+                if hay.contains(ident, strip_prefixes):
+                    label = name
+                    break
         out.append({"text": ident.text, "kind": ident.kind, "class": label})
     return out
 
@@ -468,6 +623,89 @@ def tool_text_of(turn_messages: Sequence[Any]) -> str:
     return "\n".join(p for p in (tool_results_of(turn_messages), tool_args_of(turn_messages)) if p)
 
 
+def _call_list(message: Any) -> List[Tuple[Optional[str], Optional[str], Any]]:
+    """``(id, name, args)`` of each tool call an AI message makes (``tool_calls``, provider
+    ``additional_kwargs`` and ``tool_use`` content blocks; the same call is returned once)."""
+    out: List[Tuple[Optional[str], Optional[str], Any]] = []
+    calls = _get(message, "tool_calls")
+    if isinstance(calls, (list, tuple)):
+        for call in calls:
+            g = (lambda k: call.get(k)) if isinstance(call, dict) else (lambda k: getattr(call, k, None))
+            out.append((g("id"), g("name"), g("args")))
+    extra = _get(message, "additional_kwargs")
+    if isinstance(extra, dict) and isinstance(extra.get("tool_calls"), (list, tuple)):
+        for call in extra["tool_calls"]:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if isinstance(fn, dict):
+                args: Any = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        pass
+                out.append((call.get("id"), fn.get("name"), args))
+    content = _get(message, "content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in ("tool_use", "function_call", "tool_call"):
+                out.append((part.get("id"), part.get("name"), part.get("input") or part.get("args")))
+    seen = set()
+    unique = []
+    for cid, name, args in out:
+        key = cid or (name, _dump(args))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append((cid, name, args))
+    return unique
+
+
+def tool_sources_of(turn_messages: Sequence[Any]) -> ToolSources:
+    """Tool results and call arguments of one turn, split into reading, searching and other
+    tools by the name of the tool (a result takes the name of its call when it carries none)."""
+    names: Dict[str, str] = {}
+    calls: List[Tuple[Optional[str], Optional[str], Any]] = []
+    for m in turn_messages or ():
+        if _is_tool_message(m):
+            continue
+        for call in _call_list(m):
+            calls.append(call)
+            if call[0] and isinstance(call[1], str):
+                names[str(call[0])] = call[1]
+    results: Dict[str, List[str]] = {"read": [], "search": [], "other": []}
+    args: Dict[str, List[str]] = {"read": [], "search": [], "other": []}
+    reads: List[Tuple[str, Optional[int], Optional[int]]] = []
+    answers: Dict[str, Tuple[bool, str]] = {}  # call id -> (succeeded, result text)
+    for m in turn_messages or ():
+        if not _is_tool_message(m):
+            continue
+        name = _get(m, "name")
+        call_id = str(_get(m, "tool_call_id") or "")
+        if not isinstance(name, str) or not name:
+            name = names.get(call_id)
+        text = _content_text(_get(m, "content"))
+        failed = _get(m, "status") == "error" or text.lstrip().startswith("Error")
+        if call_id:
+            answers[call_id] = (not failed, text)
+        if text:
+            # A failed result says nothing was read: it is "other" whatever tool it came from.
+            results["other" if failed else tool_bucket(name)].append(text)
+    for cid, name, call_args in calls:
+        if call_args:
+            args[tool_bucket(name)].append(_dump(call_args))
+        if name == READ_FILE_TOOL and isinstance(call_args, dict):
+            target = next((call_args[k] for k in _PATH_ARG_KEYS if isinstance(call_args.get(k), str)), None)
+            answer = answers.get(str(cid or ""))
+            # Only a read that returned counts (no result: rejected or interrupted; or it failed).
+            if target and answer and answer[0]:
+                reads.append(_read_window(call_args, answer[1], target))
+    return ToolSources(
+        results={k: "\n".join(v) for k, v in results.items()},
+        args={k: "\n".join(v) for k, v in args.items()},
+        reads=reads,
+    )
+
+
 def all_text_of(messages: Sequence[Any]) -> str:
     """Every message of ``messages`` (user, assistant, tool) with call arguments."""
     parts: List[str] = []
@@ -537,16 +775,19 @@ def build_record(
     strip_prefixes: Sequence[str] = (),
     clean_chat: bool = False,
     partial: bool = False,
+    delegate_chat: bool = False,
 ) -> Dict[str, Any]:
-    """The row's content: ``{tool_calls, local_turn, clean_chat, partial, identifiers, counts,
-    items}``. ``clean_chat``: nothing outside ran in the chat up to and including this turn
+    """The row's content: ``{tool_calls, local_turn, clean_chat, partial, delegate_chat,
+    identifiers, counts, items}`` (``counts`` has the three ``tool_*`` classes, never ``tool``). ``clean_chat``: nothing outside ran in the chat up to and including this turn
     (decided by the caller, fail-closed); ``partial``: the turn's tool messages are incomplete
     (a resumed approval)."""
     idents = extract_identifiers(_bounded(final_text, MAX_FINAL_CHARS))
+    sources = tool_sources_of(turn_messages)
+    sources.results = {k: _bounded(v, MAX_SOURCE_CHARS) for k, v in sources.results.items()}
+    sources.args = {k: _bounded(v, MAX_SOURCE_CHARS) for k, v in sources.args.items()}
     items = classify(
         idents,
-        tool_text=_bounded(tool_results_of(turn_messages), MAX_SOURCE_CHARS),
-        tool_args_text=_bounded(tool_args_of(turn_messages), MAX_SOURCE_CHARS),
+        tool_sources=sources,
         user_text=_bounded(user_text or "", MAX_SOURCE_CHARS),
         earlier_text=_bounded(all_text_of(earlier), MAX_SOURCE_CHARS) if idents else "",
         prompt_text=_bounded(prompt_text or "", MAX_SOURCE_CHARS),
@@ -560,6 +801,7 @@ def build_record(
         "local_turn": turn_is_local(turn_messages),
         "clean_chat": bool(clean_chat),
         "partial": bool(partial),
+        "delegate_chat": bool(delegate_chat),
         "identifiers": len(items),
         "counts": counts,
         "items": items,
@@ -620,6 +862,12 @@ async def record_turn(
             clean = bool(history) and await _chat_is_clean(
                 store, [thread_id, chat_id], list(earlier) + list(turn_messages or ()), turn_kind
             )
+        delegate = False
+        try:  # a delegate chat is flagged on the chat node, sticky; fails closed (not delegate)
+            check = getattr(store, "chat_delegate", None)
+            delegate = check is not None and (await check(str(chat_id))) is not None
+        except Exception:
+            delegate = False
         record = await asyncio.to_thread(
             build_record,
             final_text=final_text,
@@ -630,6 +878,7 @@ async def record_turn(
             strip_prefixes=strip_prefixes,
             clean_chat=clean,
             partial=partial,
+            delegate_chat=bool(delegate),
         )
         # A resumed turn's pre-resume messages are in ``earlier`` together with its user message.
         turn_index = (sum(1 for m in earlier if _is_human(m)) + (0 if partial else 1)) if idents else 0
@@ -679,22 +928,50 @@ def _split(turns: int, identifiers: int, none: int) -> Dict[str, Any]:
     return {"turns": turns, "identifiers": identifiers, "none": none, "none_rate": _rate(none, identifiers)}
 
 
+def _totals(agg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The counts of one aggregate (all chats, or without delegate chats) as data."""
+    agg = agg or {}
+    g = lambda k: int(agg.get(k) or 0)  # noqa: E731
+    classes = {
+        "tool": g("n_tool"), "user": g("n_user"), "earlier": g("n_earlier"),
+        "prompt": g("n_prompt"), "none": g("n_none"),
+    }
+    total = g("identifiers")
+    return {
+        "turns": g("turns"),
+        "turns_with_identifiers": g("turns_with_identifiers"),
+        "identifiers": total,
+        "classes": classes,
+        "none_rate": _rate(classes["none"], total),
+        # The ``tool`` count split by what the tool gave; rows from before the split are counted
+        # in ``classes.tool`` and ``not_recorded`` only.
+        "tool_split": {
+            "read": g("n_tool_read"),
+            "search": g("n_tool_search"),
+            "other": g("n_tool_other"),
+            "not_recorded": g("n_tool_unsplit"),
+        },
+        "without_tool_calls": _split(g("turns_no_tools"), g("ids_no_tools"), g("none_no_tools")),
+        "with_tool_calls": _split(g("turns_tools"), g("ids_tools"), g("none_tools")),
+    }
+
+
 def summarize(
     agg: Optional[Dict[str, Any]],
     recent: Sequence[Dict[str, Any]],
     *,
     days: int,
     for_model: bool,
+    agg_non_delegate: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The report as data. ``agg`` is the store's aggregate over the window and ``recent`` its
     newest rows with at least one ``none`` identifier (``chat_id``, ``created_at``,
-    ``clean_chat``, ``items``). ``for_model`` restricts the listed identifiers to
+    ``clean_chat``, ``items``). ``agg_non_delegate`` is the same aggregate without delegate
+    chats. ``for_model`` restricts the listed identifiers to
     ``model_safe`` shapes (paths only from rows whose ``clean_chat`` is true; a hash or
     UUID, which can spell no words, from any turn)."""
     agg = agg or {}
     g = lambda k: int(agg.get(k) or 0)  # noqa: E731
-    classes = {c: g(f"n_{c}") for c in CLASSES}
-    total = g("identifiers")
     labels: Dict[str, str] = {}
     listed: List[Dict[str, Any]] = []
     withheld = 0
@@ -715,42 +992,87 @@ def summarize(
             label = labels.setdefault(chat, f"chat {len(labels) + 1}")
             entry = {"text": str(item.get("text")), "kind": str(item.get("kind")), "date": date, "chat": label}
             listed.append(entry)
-    return {
-        "days": days,
-        "turns": g("turns"),
-        "turns_with_identifiers": g("turns_with_identifiers"),
-        "identifiers": total,
-        "classes": classes,
-        "none_rate": _rate(classes["none"], total),
-        "without_tool_calls": _split(g("turns_no_tools"), g("ids_no_tools"), g("none_no_tools")),
-        "with_tool_calls": _split(g("turns_tools"), g("ids_tools"), g("none_tools")),
-        "recent_none": listed,
-        "withheld_none": withheld if for_model else 0,
-        "partial_turns": g("partial_turns"),
-    }
+    out = _totals(agg)
+    non_delegate = _totals(agg_non_delegate) if agg_non_delegate is not None else None
+    out.update(
+        {
+            "days": days,
+            "recent_none": listed,
+            "withheld_none": withheld if for_model else 0,
+            "partial_turns": g("partial_turns"),
+            "excluding_delegate_chats": non_delegate,
+            "delegate_turns": max(out["turns"] - non_delegate["turns"], 0) if non_delegate else 0,
+        }
+    )
+    return out
 
 
 def _pct(rate: Optional[float]) -> str:
     return "n/a" if rate is None else f"{round(rate * 100)}%"
 
 
-def report_text(summary: Dict[str, Any]) -> str:
-    """The tool's output: the fixed header, counts, and the listed identifiers (each one a
-    strict-shape string written by code; never a sentence)."""
-    c = summary["classes"]
-    a, b = summary["without_tool_calls"], summary["with_tool_calls"]
+def _share(part: int, whole: int) -> str:
+    return _pct(round(part / whole, 4) if whole else None)
+
+
+SEARCH_ONLY_NOTE = (
+    '"search only" means the identifier appeared in search or listing output but the content was '
+    "not read in that turn."
+)
+
+
+def _totals_lines(t: Dict[str, Any]) -> List[str]:
+    c, a, b, ts = t["classes"], t["without_tool_calls"], t["with_tool_calls"], t["tool_split"]
+    split_total = ts["read"] + ts["search"] + ts["other"]
     lines = [
-        HEADER,
-        "",
-        f"Last {summary['days']} days: {summary['turns']} turns recorded, "
-        f"{summary['turns_with_identifiers']} with at least one identifier.",
-        f"Identifiers: {summary['identifiers']} (tool {c['tool']}, user {c['user']}, earlier {c['earlier']}, "
-        f"prompt {c['prompt']}, none {c['none']}); share with none: {_pct(summary['none_rate'])}.",
+        f"Identifiers: {t['identifiers']} (tool {c['tool']}, user {c['user']}, earlier {c['earlier']}, "
+        f"prompt {c['prompt']}, none {c['none']}); share with none: {_pct(t['none_rate'])}.",
+    ]
+    if c["tool"]:
+        if split_total:
+            lines.append(
+                f"Of the {c['tool']} tool identifiers: read {ts['read']} ({_share(ts['read'], split_total)}), "
+                f"search only {ts['search']} ({_share(ts['search'], split_total)}), "
+                f"other tool {ts['other']} ({_share(ts['other'], split_total)})"
+                + (
+                    f"; {ts['not_recorded']} not split (recorded before this version)."
+                    if ts["not_recorded"] else "."
+                )
+            )
+        else:
+            lines.append(
+                f"Of the {c['tool']} tool identifiers: not recorded before this version "
+                "(no read / search only / other split)."
+            )
+    lines += [
         f"Turns without tool calls: {a['turns']} turns, {a['identifiers']} identifiers, {a['none']} none "
         f"({_pct(a['none_rate'])}).",
         f"Turns with tool calls: {b['turns']} turns, {b['identifiers']} identifiers, {b['none']} none "
         f"({_pct(b['none_rate'])}).",
     ]
+    return lines
+
+
+def report_text(summary: Dict[str, Any]) -> str:
+    """The tool's output: the fixed header, counts, and the listed identifiers (each one a
+    strict-shape string written by code; never a sentence)."""
+    c = summary["classes"]
+    lines = [
+        HEADER,
+        "",
+        f"Last {summary['days']} days: {summary['turns']} turns recorded, "
+        f"{summary['turns_with_identifiers']} with at least one identifier.",
+        "All chats:",
+        *_totals_lines(summary),
+    ]
+    non = summary.get("excluding_delegate_chats")
+    if non is not None:
+        lines += [
+            f"Excluding delegate chats ({summary.get('delegate_turns', 0)} turns in delegate chats left out; "
+            f"{non['turns']} turns recorded, {non['turns_with_identifiers']} with at least one identifier):",
+            *_totals_lines(non),
+        ]
+    lines.append(SEARCH_ONLY_NOTE)
     if summary.get("partial_turns"):
         lines.append(
             f"{summary['partial_turns']} turns resumed after an approval are only partly seen and are not in these counts."
