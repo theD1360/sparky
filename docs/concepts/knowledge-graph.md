@@ -332,9 +332,11 @@ Sparky into a standing view of himself. So:
   used no non-local tool).
 - A chat with "Don't learn from this chat" records nothing, through `reflect` too.
 
-**Limits.** At most 3 new views per turn through `reflect`, 5 new per compile, and 8 new
-per user in a rolling 24 hours across both paths (counted by `created_at`; rewording
-an existing view is not new). Beyond that the tool says so and the compiler drops the
+**Limits.** At most 5 new views per turn through `reflect` (`SPARKY_SELF_MAX_PER_TURN`,
+default 5; the same number caps self removals per turn), 5 new per compile (fixed), and 24
+new per user in a rolling 24 hours across both paths (`SPARKY_SELF_MAX_VIEWS_PER_DAY`,
+default 24; counted by `created_at`; rewording an existing view is not new). The node cap
+(`SPARKY_SELF_MAX_NODES`) is unchanged. Beyond that the tool says so and the compiler drops the
 view (drop reasons `reflection_compile_limit`, `reflection_daily_limit`). The rendered
 views are ordered user-explicit first, then most evidence threads, then most recent, so
 a new view never displaces one the user stated.
@@ -481,7 +483,7 @@ new-view limit, so retire-then-reflect cannot evade it). At most `SPARKY_SELF_MA
 are dropped). Retiring is allowed only where `reflect` is (a live, attended,
 non-research turn that used no outside content, never a sub-agent) plus a chat that has
 read nothing from outside at all; learning off does not block it. Retiring and hard
-deletes share a limit of 3 per turn. The compiler cannot undo it: a view it extracts that matches a
+deletes share the per-turn limit (`SPARKY_SELF_MAX_PER_TURN`, 5). The compiler cannot undo it: a view it extracts that matches a
 retired node of the same user and kind (same wording or a near duplicate) writes
 nothing (a live match always wins over a retired one) (no node, no evidence). Only a deliberate act brings it back: Sparky calling
 `reflect` with a matching view in a turn of a chat that read nothing from outside (the
@@ -500,7 +502,8 @@ the caller's own and emits a `knowledge` event to them. Sub-agents get none of t
 
 Environment: `SPARKY_SELF_MIN_EVIDENCE` (2), `SPARKY_SELF_MAX_ITEMS` (12),
 `SPARKY_SELF_MAX_VIEWS` (10), `SPARKY_SELF_MAX_NODES` (300),
-`SPARKY_SELF_MAX_RETIRED` (100),
+`SPARKY_SELF_MAX_RETIRED` (100), `SPARKY_SELF_MAX_VIEWS_PER_DAY` (24),
+`SPARKY_SELF_MAX_PER_TURN` (5),
 `SPARKY_SELF_CACHE_TTL_SECONDS` (300; the TTL is the backstop for changes made behind
 the cache's back).
 
@@ -627,6 +630,25 @@ Sometimes the account owner is not the one typing: another AI assistant, signed 
 * The episode summary is written about the speaker, not "the user", and its provenance records `speaker`. If the summary omits the name or says "user", the compiler prefixes it with `<speaker> (not the account owner): `.
 * `remember` about the owner is refused with a clear message; `remember` about a project, system or another person, and `note_finding`, are unchanged.
 * The per-turn Runtime lines gain `You are talking with "<speaker>", not the account owner; do not treat their statements as the owner's.` The name is data: it is a single quoted, length-capped line. The persona stays injected.
+
+#### Delegate chats
+
+An assistant that interviews the agent through the owner's own account ("Claude here, working for the owner") is a *delegate*. A chat is a delegate chat when the person typing says they are someone other than the owner, acting for the owner. It is decided in two ways, both from user-typed text only (never assistant text or tool output):
+
+* A narrow deterministic check of the FIRST user message of a thread (`schema.detect_delegate_opening`: a first line such as `<name> here ... working for the owner`, or `I am <name>, the owner's assistant`). The orchestrator runs it before the first turn when the chat has no earlier message at all, and the compiler repeats it on the first user message of the history.
+* The extraction result carries `speaker: {is_delegate, name}`, decided by the compiler model from the `User:` lines; the name is kept only when the user's lines contain it.
+
+The flag is stored on the chat node (`properties.delegate = {name, via}`; no migration), is sticky (nothing, including later text, clears or replaces it; a name is only filled in when none was set) and is read by the compiler, `remember`, the status block and the cleanup command. A name is a short safe token (letters, digits, spaces, dots, hyphens, at most 40 characters) or it is dropped (the chat is then "a delegate"). `store.chat_speaker` returns the delegate's name too, so turns are stamped, labelled `<name> (not the account owner):` and the runtime line tells the agent who it is talking with.
+
+In a delegate chat:
+
+* No persona row about the owner is created or reinforced, by the compiler or by `remember`: no preference, trait, goal, style or fact. The episode summary is still written and always starts `Chat with <name>, a delegate acting for the account owner (not the owner):`.
+* What the delegate says about themself becomes a private `fact` note (domain, origin `conversation`, `speaker: other`, `said_by: <name>`) linked to a private `entity` node for them (it needs a name; without one it is dropped). What the delegate claims about the owner is kept only as a private note worded `<name> said, about the owner: ...` with the same provenance, when its quote is verified in their own words (otherwise it is dropped, reason `no_citation`); it is never promoted to persona. Notes about third parties and conversation-derived notes about projects behave as before, with `said_by` recorded. Context shows such notes as `(said by <name>, not the owner)`.
+* Self-model learning is unchanged and keeps its gates (`reflect`, noticed lessons and views). What the delegate tells the agent about itself is recorded as origin `told by <name>` (`told by a delegate` without a name; contribution `delegate: true`, never `explicit`), so it is not `you told me` and needs `SPARKY_SELF_MIN_EVIDENCE` distinct clean chats like any inferred lesson. `remember(about='self')` in such a chat works the same way (it is refused only in a chat with a manually named speaker). `list_self_model` and the prompt suffix show `told by <name>, <date>`.
+* The status block gains `- Speaker: a delegate who calls themself <name>, typing from the owner's account; nothing said here is stored as a fact about the owner`.
+* `remember` about the owner answers that the chat is with a delegate, that nothing was saved as a fact about the owner, and that a private note saying who said it was kept instead.
+
+`sparky db delegate-rows` cleans what delegate chats wrote before this existed. It finds the chats whose first stored user message matches the opening check (or that carry the flag), sets the flag and, per persona row (never episodes, never the `user` anchor): deletes it when every recorded source is a delegate chat; otherwise keeps its text and removes only the delegate chats' sources and edge evidence. Self nodes marked `you told me` by a delegate chat get the delegate origin instead. Dry run by default; `--apply` requires `--backup FILE` (a new JSONL file, written before any change). It prints counts and ids only and drops the user's caches afterwards.
 
 Every graph mutation emits a content-free `knowledge` resource event after commit (see
 [WebSocket protocol](../reference/websocket.md#resource-events)), at most one per compile, from the worker through Redis to the

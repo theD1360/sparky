@@ -423,7 +423,12 @@ async def test_only_the_newest_retired_views_are_kept(store, users, db_manager, 
     assert left == {ids[1], ids[2]}  # the oldest retired one was dropped
 
 
-async def test_retiring_is_limited_per_turn_like_reflections(store, users, db_manager, live_chat):
+async def test_retiring_is_limited_per_turn_like_reflections(
+    store, users, db_manager, live_chat, monkeypatch
+):
+    from knowledge_graph import recall as kr
+
+    monkeypatch.setattr(kr, "MAX_REFLECTIONS_PER_TURN", 3)
     comp = comp_for(store)
     ids = []
     for i in range(4):
@@ -609,9 +614,12 @@ async def test_hard_delete_is_gated_like_reflect_but_not_by_learning_or_thread_h
     assert await rows(db_manager, "SELECT 1 FROM kg_nodes WHERE id = :i", i=lesson) == []
 
 
-async def test_hard_deletes_and_retires_share_a_limit_of_three_per_turn(
-    store, users, db_manager, live_chat
+async def test_hard_deletes_and_retires_share_a_per_turn_limit(
+    store, users, db_manager, live_chat, monkeypatch
 ):
+    from knowledge_graph import recall as kr
+
+    monkeypatch.setattr(kr, "MAX_REFLECTIONS_PER_TURN", 3)
     comp = comp_for(store)
     lessons = [await _lesson(comp, f"Always greet me with number{chr(97 + i)} words") for i in range(4)]
     CURRENT_REFLECTIONS.set({"new": 0})

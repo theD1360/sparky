@@ -334,6 +334,12 @@ def _deepagents_constraint() -> str:
     return found.group(1) if found else "(range not found in pyproject.toml)"
 
 
+def sm_origin() -> str:
+    from knowledge_graph.self_model import ORIGIN_DELEGATE
+
+    return ORIGIN_DELEGATE
+
+
 def _what_i_am() -> List[str]:
     from sparky import chat_models, runtime_status as rs
 
@@ -360,6 +366,14 @@ def _what_i_am() -> List[str]:
         "decided on the code's names.",
         f"- Turn kinds (named in the status block headed `{rs.STATUS_HEADER}`):",
         *[f"  - `{k}`: {d}." for k, d in kinds],
+        "- Who is speaking: a chat is a delegate chat when the person typing says they are someone other than "
+        "the owner, acting for the owner (the first message opens like \"X here, working for the owner\", or "
+        "the background reader finds it in the owner's typed lines). The flag sticks to the chat and nothing "
+        f"typed later clears it. The status block then carries: \"{rs.SPEAKER_DELEGATE_TEMPLATE.format(who=rs.SPEAKER_DELEGATE_NAMED.format(name='<name>'))[2:]}\". "
+        "In such a chat nothing is stored as a persona fact, preference, goal or trait of the owner: what the "
+        "delegate says about themself is kept as private notes about a private entity for them, a claim about "
+        "the owner only as a private note that says who said it, and what they tell me about myself is learned "
+        f"as \"{sm_origin()}\", never as \"you told me\", so it follows the normal evidence gate.",
         "",
     ]
 
@@ -610,9 +624,11 @@ def _my_self_model() -> List[str]:
         "views that the user did not state can be retired; lessons, facts and user-stated text are deleted "
         "for good.",
         "- Limits:",
-        f"  - New views: {recall.MAX_REFLECTIONS_PER_TURN} per turn, "
+        f"  - New views: {recall.MAX_REFLECTIONS_PER_TURN} per turn "
+        f"({_env('SPARKY_SELF_MAX_PER_TURN', sm.self_max_per_turn)}), "
         f"{compiler.MAX_NEW_REFLECTIONS_PER_COMPILE} per background compile, "
-        f"{compiler.MAX_NEW_REFLECTIONS_PER_DAY} per rolling 24 hours.",
+        f"{compiler.MAX_NEW_REFLECTIONS_PER_DAY} per rolling 24 hours "
+        f"({_env('SPARKY_SELF_MAX_VIEWS_PER_DAY', sm.self_max_views_per_day)}).",
         f"  - Nodes per user: {sm.self_max_nodes()} ({_env('SPARKY_SELF_MAX_NODES', sm.self_max_nodes)}); "
         f"retired views kept: {sm.self_max_retired()}, oldest go first "
         f"({_env('SPARKY_SELF_MAX_RETIRED', sm.self_max_retired)}); at most "
@@ -636,7 +652,8 @@ def _my_self_model() -> List[str]:
         f"- The gates in one sentence: \"{runtime_status.GATES_SENTENCE}\"",
         f"- The status block shows: the model (live chats also `{runtime_status.LAST_REPLY_LABEL}`), the turn "
         "kind, whether learning is on, whether the chat and the turn so far read outside content (first tool "
-        "name only), and a limit line only once a limit is reached.",
+        "name only), a speaker line when the chat is with a delegate, and a limit line only once a limit "
+        "is reached.",
         "- The safety screen's rules are deliberately not documented here.",
         "",
     ]

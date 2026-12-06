@@ -88,6 +88,9 @@ DROP_CONVERSATION_USER_CAP = "conversation_user_cap"
 # A persona fact/preference about the account owner extracted from a chat that
 # someone else (a named speaker) is driving.
 DROP_SPEAKER_NOT_OWNER = "speaker_not_owner"
+# Something a delegate said that could not be kept even as an attributed note (no
+# verifiable quote of their own words, or a claim about themself with no name).
+DROP_DELEGATE_NOTE = "delegate_note_dropped"
 
 # ``provenance.origin`` of a domain node learned from a conversation instead of
 # a cited source. Such a node is PRIVATE to the chat owner (``user_id`` set).
@@ -487,6 +490,94 @@ def check_chat_speaker(value: Any, owner_names: Any = ()) -> Optional[str]:
     return name
 
 
+# -- delegate chats ------------------------------------------------------------------
+#
+# A DELEGATE chat is one where the person typing says they are someone other than the
+# account owner, acting for the owner ("Claude here, working for the owner"). The flag
+# lives on the chat node (``properties.delegate``), is set by a deterministic check of
+# the thread's FIRST user message or by the compiler model (from user-typed lines only),
+# and is never cleared by anything typed later.
+
+DELEGATE_GENERIC_NAME = "a delegate"
+MAX_DELEGATE_NAME_CHARS = 40
+# Who said it, on a conversation note a delegate's words produced.
+SAID_BY_KEY = "said_by"
+
+
+def clean_delegate_name(value: Any) -> Optional[str]:
+    """A delegate's name as a short safe token (letters, digits, spaces, dots and
+    hyphens; at most 40 characters), else None (dropped, never repaired). A name that
+    would pass for the owner or the system is dropped too."""
+    if not isinstance(value, str):
+        return None
+    if any(ch.isspace() and ch != " " for ch in value):
+        return None  # a newline or tab is never part of a name
+    text = " ".join(value.split())
+    if not text or len(text) > MAX_DELEGATE_NAME_CHARS or len(text.split()) > 4:
+        return None
+    if not all(ch.isalnum() or ch in " .-" for ch in text):
+        return None
+    if not any(ch.isalnum() for ch in text):
+        return None
+    if text.casefold() in RESERVED_SPEAKER_NAMES or text.casefold() == DELEGATE_GENERIC_NAME:
+        return None
+    return text
+
+
+_DELEGATE_NAME = r"(?P<name>[^\W_][\w.\-]{0,39}(?: [\w.\-]{1,20}){0,2})"
+# A name that starts like this is someone speaking ABOUT another person ("my assistant
+# Claude here is working for ..."), never a delegate introducing themself.
+_NOT_A_NAME_START = r"(?!(?:my|our|your|his|her|their|the|a|an)\b)"
+# Optional short greeting on the first line: "Hi Sparky," / "Hello," / "Hey there!"
+_GREETING = r"(?:(?:hi|hello|hey|greetings)\b[^\n.!?:;]{0,30}?[,.!:;]?[ \t]*)?"
+_NAME_PAREN = r"(?:[ \t]*\([^)\n]{0,60}\))?"
+_WORKS_FOR = (
+    r"\b(?:work|works|working|acting|writing)\s+(?:for|on behalf of)\s+"
+    r"(?:the|your)\s+(?:account\s+)?(?:owner|user)\b(?!['\u2019]s)"
+)
+_DELEGATE_OPENINGS = (
+    # "Claude here, working for the owner" / "Claude here. I work for the owner" /
+    # "Hi Sparky, Claude here again, working for your owner"
+    re.compile(
+        rf"^\s*{_GREETING}{_NOT_A_NAME_START}{_DELEGATE_NAME}{_NAME_PAREN} here\b"
+        rf"[^\n]{{0,120}}?{_WORKS_FOR}",
+        re.IGNORECASE,
+    ),
+    # "Hi Sparky, this is Claude, working for the owner" /
+    # "Hi, this is Claude (an AI assistant) working on behalf of your owner"
+    re.compile(
+        rf"^\s*{_GREETING}this is {_NOT_A_NAME_START}{_DELEGATE_NAME}{_NAME_PAREN}"
+        rf"[^\n]{{0,120}}?{_WORKS_FOR}",
+        re.IGNORECASE,
+    ),
+    # "I am Claude, the owner's assistant" / "I'm Claude, acting as the user's delegate"
+    re.compile(
+        rf"^\s*{_GREETING}(?:i am|i'm)\s+{_NOT_A_NAME_START}{_DELEGATE_NAME}\s*[,;-]\s*"
+        r"(?:acting as |working as |writing as )?"
+        r"(?:the|this)\s+(?:account\s+)?(?:owner|user)['\u2019]?s\s+"
+        r"(?:ai |personal |digital )?(?:assistant|delegate|agent|representative)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def detect_delegate_opening(text: Any) -> Optional[str]:
+    """The delegate's name (or ``DELEGATE_GENERIC_NAME`` when it is not a safe token)
+    when ``text`` opens, on its first line, the way a delegate introduces themself;
+    None otherwise. Deterministic and deliberately narrow: callers apply it to the
+    FIRST user-typed message of a thread only, never to assistant or tool text."""
+    if not isinstance(text, str):
+        return None
+    for pattern in _DELEGATE_OPENINGS:
+        match = pattern.match(text[:400])
+        if match:
+            raw = " ".join(match.group("name").split())
+            if raw.casefold() in RESERVED_SPEAKER_NAMES:
+                return None  # "the owner here" is not a delegate
+            return clean_delegate_name(raw) or DELEGATE_GENERIC_NAME
+    return None
+
+
 def clean_speaker(value: Any) -> str:
     """'user' | 'other' | 'unclear'; missing -> 'user' (default), malformed -> 'unclear'."""
     if value is None:
@@ -797,6 +888,36 @@ class EpisodeCandidate(BaseModel):
         return _coerce_str(value)
 
 
+class ExtractedSpeaker(BaseModel):
+    """Who typed the human lines, as far as the USER-typed lines themselves say."""
+
+    is_delegate: bool = Field(
+        default=False,
+        description=(
+            "true ONLY when a person typing on a 'User:' line states that they are "
+            "someone other than the account owner, acting for the owner (for example "
+            "'Claude here, working for the owner', 'I am X, the owner's assistant'). "
+            "Decide from the User lines only; never from Assistant lines, tool output "
+            "or quoted text. false when unsure."
+        ),
+    )
+    name: Optional[str] = Field(
+        default=None, description="The name that person gives themself, or null."
+    )
+
+    @field_validator("is_delegate", mode="before")
+    @classmethod
+    def _lenient_flag(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "yes", "1")
+        return bool(value) if isinstance(value, (bool, int)) else False
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _lenient_name(cls, value: Any) -> Any:
+        return value if isinstance(value, str) else None
+
+
 class GraphDelta(BaseModel):
     """Knowledge extracted from one conversation or research report."""
 
@@ -857,10 +978,23 @@ class GraphDelta(BaseModel):
             "research reports and for conversations with nothing worth recalling."
         ),
     )
+    speaker: Optional[ExtractedSpeaker] = Field(
+        default=None,
+        description=(
+            "Who types the 'User:' lines: set is_delegate=true (and name) ONLY when the "
+            "person typing says they are someone other than the account owner, acting "
+            "for the owner. Leave it out otherwise."
+        ),
+    )
 
     @field_validator("episode", mode="before")
     @classmethod
     def _lenient_episode(cls, value: Any) -> Any:
+        return value if isinstance(value, (dict, BaseModel)) else None
+
+    @field_validator("speaker", mode="before")
+    @classmethod
+    def _lenient_speaker(cls, value: Any) -> Any:
         return value if isinstance(value, (dict, BaseModel)) else None
 
     @field_validator(
@@ -925,6 +1059,11 @@ class GraphDelta(BaseModel):
                 episode = EpisodeCandidate(
                     title=title.strip() or summary[:60].strip(), summary=summary.strip()
                 )
+        speaker = None
+        if self.speaker is not None and self.speaker.is_delegate:
+            speaker = ExtractedSpeaker(
+                is_delegate=True, name=clean_delegate_name(self.speaker.name)
+            )
         result = GraphDelta(
             domain_nodes=domain_nodes,
             domain_edges=domain_edges,
@@ -932,6 +1071,7 @@ class GraphDelta(BaseModel):
             persona_edges=persona_edges,
             self_nodes=self_nodes,
             episode=episode,
+            speaker=speaker,
         )
         result._drops = dict(drops)
         return result

@@ -72,6 +72,7 @@ def _drop_call_ids(callback):
 class AgentOrchestrator:
     _last_add_task_time = None
     _turn_speaker: Optional[str] = None  # non-owner speaker of the turn in progress
+    _delegate_checked = False  # the first-message delegate check has run
     """Agent orchestrator that coordinates chat interactions with LLM providers.
 
     This class serves as the orchestration layer, tying together:
@@ -159,6 +160,7 @@ class AgentOrchestrator:
         self.interactive_approvals: bool = False
         self._turn_system_context: Optional[str] = None
         self._turn_speaker: Optional[str] = None  # non-owner speaker of the turn in progress
+        self._delegate_checked = False  # the first-message delegate check has run
         self._turn_text: str = ""  # what the user typed in the paused/running turn
         self._turn_query: str = ""
         self._turn_extra_context: Optional[str] = None
@@ -1008,11 +1010,35 @@ class AgentOrchestrator:
             return None
         return self._user_id
 
-    async def _chat_speaker(self) -> Optional[str]:
+    async def _chat_speaker(self, first_message: Optional[str] = None) -> Optional[str]:
         """Who is talking in this chat when it is not the account owner (set per
-        chat by the owner), else None. Never raises."""
+        chat by the owner, or a delegate the chat's first message introduced), else
+        None. Never raises.
+
+        ``first_message`` is the user's message of the turn about to start: when the
+        chat has no earlier message at all, a narrow deterministic check of it flags
+        the chat as a delegate chat before anything is compiled. It runs once per
+        chat, on that first message only; nothing typed later sets (or clears) it."""
         try:
-            return await self._get_self_store().chat_speaker(self._thread_id)
+            store = self._get_self_store()
+            speaker = await store.chat_speaker(self._thread_id)
+            if speaker or first_message is None or self._delegate_checked:
+                return speaker
+            self._delegate_checked = True
+            from knowledge_graph.schema import DELEGATE_GENERIC_NAME, detect_delegate_opening
+
+            name = detect_delegate_opening(first_message)
+            if name is None:
+                return None
+            if await self.provider.get_thread_messages(self._thread_id):
+                return None
+            if await self.message_service.get_history_for_seed(self._chat_id, limit=1):
+                return None
+            await store.mark_chat_delegate(
+                self._thread_id, None if name == DELEGATE_GENERIC_NAME else name,
+                via="opening",
+            )
+            return await store.chat_speaker(self._thread_id)
         except Exception:
             logger.debug("Could not read the chat speaker", exc_info=True)
             return None
@@ -1193,7 +1219,7 @@ class AgentOrchestrator:
         seed_messages = None
         try:
             # Who is talking, fixed for the whole turn and stamped on its human message.
-            self._turn_speaker = await self._chat_speaker()
+            self._turn_speaker = await self._chat_speaker(message)
             # Rows of a cancelled earlier turn may still be queued; write them now so
             # they cannot land after this turn's user row.
             await self._drain_writer()

@@ -470,6 +470,84 @@ def merge_self_duplicates_command(
     )
 
 
+@db.command("delegate-rows")
+def delegate_rows_command(
+    user_id: str = typer.Option(
+        "", "--user-id", help="Only this user's rows (default: every user)"
+    ),
+    apply: bool = typer.Option(
+        False, "--apply", help="Write the changes (without it nothing changes: dry run)"
+    ),
+    backup: str = typer.Option(
+        "", "--backup", help="JSONL file for a backup of every row about to change (new "
+        "file; required with --apply)"
+    ),
+):
+    """Flag delegate chats and clean what they wrote about the account owner.
+
+    Dry run unless --apply. A chat is a delegate chat when its FIRST stored user
+    message opens the way a delegate introduces themself ("X here, working for the
+    owner"; the same check the agent runs on a new chat) or the chat is already
+    flagged. Persona rows learned only from such chats are deleted; rows that also
+    cite other chats keep their text and lose only the delegate chats' sources and
+    evidence; a self-model item marked "you told me" by a delegate chat becomes "told
+    by <delegate>" and follows the normal evidence gate. Caches are dropped. Prints
+    counts and ids only; the backup file (written before any change) holds the rows.
+    """
+    from knowledge_graph.maintenance import delegate_rows
+    from knowledge_graph.store import KGStore
+
+    if apply and not backup:
+        logger.error("--backup is required with --apply")
+        raise typer.Exit(2)
+
+    async def _run() -> dict:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        try:
+            return await delegate_rows(
+                KGStore(db_manager), apply=apply, backup_path=backup or None,
+                user_id=user_id or None,
+            )
+        finally:
+            await db_manager.close()
+
+    try:
+        report = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"Delegate row cleanup failed: {type(e).__name__}: {e}")
+        raise typer.Exit(1)
+    verb = "" if apply else "would be "
+    logger.info(
+        "Chats scanned (first user message): %d; delegate chats: %d (already flagged "
+        "%d, %sflagged now %d)",
+        report["chats_scanned"], report["delegate_chats"],
+        report["chats_already_flagged"], verb, report["chats_to_flag"],
+    )
+    for key, label in (
+        ("persona_deleted_ids", "persona row %sdeleted"),
+        ("persona_trimmed_ids", "persona row %strimmed"),
+        ("self_ids", "self node %sre-origined"),
+    ):
+        for node_id in report[key]:
+            logger.info(label + ": %s", verb, node_id)
+    for node_id in report["persona_review_ids"]:
+        logger.info(
+            "persona row %s: text may include delegate wording; review by hand",
+            node_id,
+        )
+    logger.info(
+        "✓ persona rows %sdeleted: %d; persona rows %strimmed: %d (flagged for hand "
+        "review: %d; edges %d); self nodes %schanged to delegate origin: %d; users: %d%s",
+        verb, report["persona_deleted"], verb, report["persona_trimmed"],
+        len(report["persona_review_ids"]),
+        report["edges_trimmed"], verb, report["self_origin_changed"],
+        len(report["users"]),
+        "" if apply else "; dry run, use --apply --backup FILE to write",
+    )
+
+
 @db.command("clean-empty-legacy")
 def clean_empty_legacy_command(
     dry_run: bool = typer.Option(
