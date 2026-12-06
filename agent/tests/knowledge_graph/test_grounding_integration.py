@@ -370,3 +370,22 @@ async def test_last_counts_are_this_chat_and_this_users_newest_finished_row(stor
 async def test_last_counts_are_none_for_a_row_without_the_split(store):
     await add(store, "bob", "c1", rec(("abc1234", "hex", "tool"), ("src/a.py", "path", "none")))  # legacy form
     assert await store.grounding_last_counts("bob", "c1") is None
+
+
+async def test_the_report_splits_by_kind_with_numbers_only_and_counts_old_rows(store, db_manager):
+    await add(store, record=rec(
+        ("src/secret_name.py", "path", "tool_read"), ("src/secret_name.py:9", "line", "none"),
+        ("abc1234", "hex", "tool_search"), tool_calls=1,
+    ))
+    await add(store, record=rec(("src/other_name.py", "path", "tool_search"), tool_calls=1), index=2)
+    old = rec()
+    old["identifiers"] = 2  # an older row: identifiers counted, no per-item list
+    await add(store, record=old, index=3)
+    out = await run_tool(store, "bob")
+    assert "By kind (all chats; counts of identifiers):" in out
+    assert "  path: read 1, search only 1, other tool 0, user/earlier/prompt 0, found nowhere 0" in out
+    assert "  line: read 0, search only 0, other tool 0, user/earlier/prompt 0, found nowhere 1" in out
+    assert "  hex: read 0, search only 1, other tool 0, user/earlier/prompt 0, found nowhere 0" in out
+    assert "1 turn(s) without per-kind data" in out
+    by_kind = out.split("By kind", 1)[1].split("\n\n", 1)[0]
+    assert "secret_name" not in by_kind and "abc1234" not in by_kind
