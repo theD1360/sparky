@@ -1478,6 +1478,10 @@ async def test_purge_user_deletes_self_nodes_even_when_the_persona_delete_fails(
             calls.append(uid)
             return 3
 
+        async def delete_grounding_for_user(self, uid):
+            calls.append(("grounding", uid))
+            return 0
+
     mgr = MagicMock(engine=object())
     with patch.object(retention, "_postgres_configured", return_value=True), patch(
         "database.database.get_database_manager", return_value=mgr
@@ -1487,4 +1491,4 @@ async def test_purge_user_deletes_self_nodes_even_when_the_persona_delete_fails(
         "events.resource_events.emit_resource_event", new=AsyncMock()
     ):
         result = await retention.purge_user("bob", [])
-    assert calls == ["bob"] and result["self_nodes_deleted"] == 3 and result["errors"] == 1
+    assert calls == ["bob", ("grounding", "bob")] and result["self_nodes_deleted"] == 3 and result["errors"] == 1

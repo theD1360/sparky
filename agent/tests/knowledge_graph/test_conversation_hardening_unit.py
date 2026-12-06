@@ -56,6 +56,7 @@ def test_safe_set_is_exactly_the_local_read_and_knowledge_tools():
         "search_knowledge", "get_knowledge_node", "remember", "forget_memory",
         "reflect", "link_views",
         "list_self_model",  # read-only; shows only already-active, screened text
+        "grounding_report",  # read-only: counts and strict-shape identifiers written by code
         "write_todos",  # the stock planning tool: the model's own list, no outside content
     }
 

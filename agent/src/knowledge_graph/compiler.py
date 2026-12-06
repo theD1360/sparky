@@ -603,6 +603,10 @@ CONVERSATION_SAFE_TOOLS = frozenset(
         # the read-time screen, so it is in the prompt anyway); text of pending or
         # hidden nodes is withheld, so it cannot confirm anything outside content planted.
         "list_self_model",
+        # Read-only: counts and strict-shape identifier strings (hash, UUID, repo-relative
+        # path) that code wrote from the agent's own earlier replies; no free text, no
+        # URL, and paths only from chats that were clean through their turn.
+        "grounding_report",
         # Stock planning tool: the model's own to-do list, no outside content.
         "write_todos",
     }

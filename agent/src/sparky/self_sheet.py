@@ -606,7 +606,7 @@ def _my_memory() -> List[str]:
 def _my_self_model() -> List[str]:
     from knowledge_graph import compiler, recall
     from knowledge_graph import self_model as sm
-    from sparky import runtime_status
+    from sparky import grounding, runtime_status
 
     kinds = ("opinion", "interest", "trait", "value")
     return [
@@ -668,6 +668,7 @@ def _my_self_model() -> List[str]:
         "apart from my self-model and never count as evidence or change a view. Reading it is not local "
         "(it is model text derived from transcripts): in that turn I cannot `reflect`, `link_views` or retire, "
         "and a view recorded later in that chat stays pending. Not offered to sub-agents or unattended runs.",
+        f"- {grounding.SHEET_BULLET}",
         f"- `forget_memory` with `about='self'` acts on exactly one item (a handle of at least 8 hex characters, "
         f"or a description; several matches change nothing). Retiring a view needs a clean chat; any removal needs "
         f"a local turn and counts toward the {recall.MAX_REFLECTIONS_PER_TURN}-per-turn limit; learning off does "

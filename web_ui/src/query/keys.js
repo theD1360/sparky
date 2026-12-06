@@ -35,6 +35,8 @@ export const qk = {
   brainNode: (userId, id, includeEpisodes = false) => ['brain', userId, 'node', id, Boolean(includeEpisodes)],
   /** The blind outside view of the assistant's habits (separate from the map). */
   outsideView: (userId) => ['outside-view', userId],
+  /** The runtime's per-turn grounding record of the assistant's replies. */
+  grounding: (userId, days) => ['grounding', userId, days],
   admin: {
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],

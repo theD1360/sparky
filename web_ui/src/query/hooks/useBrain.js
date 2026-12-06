@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchBrainGraph, fetchBrainNode, deleteBrainNode, fetchOutsideView, queueOutsideView } from '../../services/api';
+import { fetchBrainGraph, fetchBrainNode, deleteBrainNode, fetchOutsideView, queueOutsideView, fetchGrounding } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
 import { brainGraphParams } from '../../utils/brain';
@@ -67,4 +67,15 @@ export function useOutsideView(enabled = true) {
 /** mutateAsync() queues a new run (the result arrives minutes later, when the page is opened again). */
 export function useRunOutsideView() {
   return useMutation({ mutationFn: queueOutsideView });
+}
+
+/** The grounding record of the signed-in user; `enabled` false keeps it idle (nothing is fetched). */
+export function useGrounding(enabled = true, days = 7) {
+  const { userId, enabledBase } = useUserId();
+  return useQuery({
+    queryKey: qk.grounding(userId, days),
+    enabled: enabledBase && enabled,
+    queryFn: () => fetchGrounding(days),
+    staleTime: 60000,
+  });
 }

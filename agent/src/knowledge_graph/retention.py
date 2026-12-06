@@ -125,6 +125,7 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
     result["third_party_notes_deleted"] = 0
     result["conversation_notes_deleted"] = 0
     result["findings_deleted"] = 0
+    result["grounding_deleted"] = 0
     if _postgres_configured():
         try:
             from database.database import get_database_manager
@@ -172,6 +173,21 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
             logger.warning(
                 "Could not delete episode of chat %s", chat_id, exc_info=True
             )
+            result["errors"] += 1
+    if _postgres_configured():
+        try:
+            # The runtime's per-turn grounding rows of this chat go with it.
+            from database.database import get_database_manager
+            from knowledge_graph.store import KGStore
+
+            db_manager = get_database_manager()
+            if db_manager.engine is None:
+                await db_manager.connect()
+            result["grounding_deleted"] = await KGStore(db_manager).delete_grounding_for_chat(
+                chat_id
+            )
+        except Exception:
+            logger.warning("Could not delete grounding rows of chat %s", chat_id, exc_info=True)
             result["errors"] += 1
     try:
         from commands import idle_compile
@@ -254,6 +270,17 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
             result["self_nodes_deleted"] = await KGStore(db_manager).delete_self(user_id)
         except Exception:
             logger.warning("Could not delete self-model of %s", user_id, exc_info=True)
+            result["errors"] += 1
+        try:
+            from database.database import get_database_manager
+            from knowledge_graph.store import KGStore
+
+            db_manager = get_database_manager()
+            if db_manager.engine is None:
+                await db_manager.connect()
+            await KGStore(db_manager).delete_grounding_for_user(user_id)
+        except Exception:
+            logger.warning("Could not delete grounding rows of %s", user_id, exc_info=True)
             result["errors"] += 1
 
     try:

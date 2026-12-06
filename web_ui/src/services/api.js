@@ -564,3 +564,12 @@ export const assignAdminRole = async (userId, role) =>
 
 export const removeAdminRole = async (userId, role) =>
   apiRequest(`/api/admin/users/${enc(userId)}/roles/${enc(role)}`, { method: 'DELETE', fallback: 'Failed to remove role' });
+
+/**
+ * Grounding record (written by the runtime from string matching): GET ?days= -> { days, turns,
+ * turns_with_identifiers, identifiers, classes: { tool, user, earlier, prompt, none }, none_rate,
+ * without_tool_calls / with_tool_calls: { turns, identifiers, none, none_rate },
+ * recent_none: [{ text, kind, date, chat }], explanation }.
+ */
+export const fetchGrounding = async (days = 7) =>
+  apiRequest(`/api/self-model/grounding?days=${encodeURIComponent(days)}`, { fallback: 'Failed to load the grounding record' });

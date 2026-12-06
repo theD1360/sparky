@@ -119,7 +119,7 @@ KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 # In-process only (no MCP prefix variants): matched by exact name.
 MEMORY_CONTROL_TOOL_NAMES = (
     "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views",
-    "outside_view",
+    "outside_view", "grounding_report",
 )
 
 
@@ -1311,6 +1311,50 @@ async def outside_view_memory(
         return "Error: could not read the outside view right now."
 
 
+async def grounding_report_memory(
+    days: Any = None,
+    *,
+    user_id: Optional[str] = None,
+    store: Any = None,
+) -> str:
+    """Read-only: the runtime's per-turn grounding record for the asking user (see
+    ``sparky.grounding``): counts and the share of identifiers found in no tool result,
+    plus up to 10 recent ungrounded identifiers.
+
+    Local on purpose (it is in ``CONVERSATION_SAFE_TOOLS``): the text is counts plus
+    strings of strict shape written by code from the agent's OWN earlier replies, and
+    only hash, UUID and repo-relative path shapes with a conservative character set are
+    printed (no URL, no space, no absolute path), and paths only from chats that were
+    clean (nothing outside read) up to and including their turn. So no outside page can plant words in it, and reading it does not
+    change what the chat has read. Only the caller's own rows; no user argument."""
+    from datetime import datetime, timedelta, timezone
+
+    from sparky import grounding
+
+    if not user_id:
+        return (
+            "Error: this is an unattended run with no user, so I have no grounding record "
+            "to read here. Ask me in a live chat."
+        )
+    if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
+        return (
+            f"Error: I cannot read the grounding record here: {_run_refusal_reason()}. "
+            "Ask me in a live chat."
+        )
+    window = grounding.clamp_days(days if days not in (None, "") else grounding.DEFAULT_DAYS)
+    try:
+        st = store or _default_store()
+        since = datetime.now(timezone.utc) - timedelta(days=window)
+        agg = await st.grounding_aggregate(user_id, since)
+        recent = await st.grounding_recent_none(user_id, since)
+        return grounding.report_text(
+            grounding.summarize(agg, recent, days=window, for_model=True)
+        )
+    except Exception as e:
+        logger.warning("grounding_report failed: %s: %s", type(e).__name__, e, exc_info=True)
+        return "Error: could not read the grounding record right now."
+
+
 async def list_self_model_view(
     kind: Optional[str] = None,
     *,
@@ -1962,6 +2006,18 @@ OUTSIDE_VIEW_DESCRIPTION = (
     "pending."
 )
 
+GROUNDING_REPORT_DESCRIPTION = (
+    "Read-only: the runtime's record of whether the checkable identifiers in your own final "
+    "replies (commit-like hashes, file paths with an optional line, UUIDs, URLs) were found in a "
+    "tool result or tool call of that turn, in the user's message, earlier in the chat, or in "
+    "your per-turn context, or nowhere ('none'). Counts, the share of 'none', the split for turns "
+    "with and without tool calls, and up to 10 recent 'none' identifiers (hash, UUID and "
+    "repo-relative path shapes only; paths only from chats that never read outside content). Written by code from string matching, not by you; an "
+    "identifier can be correct and still ungrounded. Optional days (default 7). Local: it holds "
+    "only counts and identifier strings from your own replies, so reading it does not stop "
+    "you from reflecting in the same turn."
+)
+
 NOTE_FINDING_DESCRIPTION = (
     "Keep a root cause or diagnosis you established WITH TOOLS (reading files, running "
     "commands, git history) when you will probably need it again in a later chat, e.g. "
@@ -2072,6 +2128,11 @@ def build_memory_tools(
             user_id=CURRENT_USER_ID.get(), store=store, embedder=embedder
         )
 
+    async def grounding_report(days: int = 7) -> str:
+        return await grounding_report_memory(
+            days, user_id=CURRENT_USER_ID.get(), store=store
+        )
+
     async def forget_memory(query_or_id: str, about: str = "user", reason: str = "") -> str:
         return await forget_memory_items(
             query_or_id,
@@ -2140,6 +2201,13 @@ def build_memory_tools(
                 coroutine=outside_view,
                 name="outside_view",
                 description=OUTSIDE_VIEW_DESCRIPTION,
+            )
+        )
+        tools.append(
+            StructuredTool.from_function(
+                coroutine=grounding_report,
+                name="grounding_report",
+                description=GROUNDING_REPORT_DESCRIPTION,
             )
         )
     if findings:

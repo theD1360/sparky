@@ -161,6 +161,7 @@ class AgentOrchestrator:
         self._turn_system_context: Optional[str] = None
         self._turn_speaker: Optional[str] = None  # non-owner speaker of the turn in progress
         self._delegate_checked = False  # the first-message delegate check has run
+        self._turn_resumed: bool = False  # the running turn continues after an approval
         self._turn_text: str = ""  # what the user typed in the paused/running turn
         self._turn_query: str = ""
         self._turn_extra_context: Optional[str] = None
@@ -1299,6 +1300,7 @@ class AgentOrchestrator:
         )
         self.pending_interrupt = None
         self._turn_system_context = system_context
+        self._turn_resumed = False
         self._turn_text = research_question if research_question is not None else message
         self._turn_query = context_query
         self._turn_extra_context = extra_system_context
@@ -1439,6 +1441,8 @@ class AgentOrchestrator:
         # Hand the thread to the background graph compiler when due. Never awaited
         # on the response path.
         self._schedule_compile(response, mode)
+        # The runtime's grounding record of this turn, also off the response path.
+        self._schedule_grounding(response, text, mode)
 
         # Clear file_id after processing
         self._current_file_id = None
@@ -1506,6 +1510,7 @@ class AgentOrchestrator:
             runtime={**self._runtime_facts(), "speaker": self._turn_speaker},
         )
         self._turn_system_context = system_context
+        self._turn_resumed = True
         executed_tool_calls: list = []
         return await self._run_provider_turn(
             "chat",
@@ -1534,6 +1539,62 @@ class AgentOrchestrator:
         task = asyncio.create_task(self._maybe_enqueue_compile(response, mode))
         self._background_tasks.add(task)  # keep a reference until it finishes
         task.add_done_callback(self._background_tasks.discard)
+
+    def _turn_kind(self, mode: str) -> str:
+        """Short tag of the turn for the grounding row."""
+        config = getattr(self.provider, "config", None)
+        if mode == "research":
+            return "research"
+        if self._autonomous or getattr(config, "unattended", False):
+            return "unattended"
+        if not self._self_writes_allowed():
+            return "restricted"
+        return "live"
+
+    def _schedule_grounding(self, response: Any, text: str, mode: str) -> None:
+        """Write the turn's grounding row in the background. Never raises into the turn."""
+        try:
+            if not is_postgres_configured():
+                return
+            user_id = self._context_user_id()
+            control = CURRENT_TURN.get()
+            if not user_id or not self._thread_id or (control is not None and control.leaves_no_trace):
+                return
+            thread_id = self._thread_id
+            provider = self.provider
+            turn_messages = list(getattr(response, "new_messages", None) or [])
+            user_text = self._turn_text
+            prompt_text = self._turn_system_context
+            kind = self._turn_kind(mode)
+            partial = bool(self._turn_resumed)  # only the messages after the resume are in the response
+            chat_id = self._chat_id or thread_id
+            store = self._get_self_store()
+
+            async def load_history() -> List[Any]:
+                return await provider.get_thread_messages(thread_id)
+
+            async def write() -> None:
+                from .grounding import record_turn
+
+                await record_turn(
+                    store,
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    turn_kind=kind,
+                    final_text=text,
+                    turn_messages=turn_messages,
+                    user_text=user_text,
+                    prompt_text=prompt_text,
+                    load_history=load_history,
+                    thread_id=thread_id,
+                    partial=partial,
+                )
+
+            task = asyncio.create_task(write())
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+        except Exception:
+            logger.warning("Could not schedule the grounding record", exc_info=True)
 
     async def _maybe_enqueue_compile(self, response: Any, mode: str) -> None:
         """Enqueue a graph compile for research turns, compaction or every N turns.

@@ -4149,3 +4149,136 @@ class KGStore:
                 )
             ).mappings().one()
         return {"runs": int(row["runs"]), "items": int(row["items"])}
+
+    # -- the per-turn grounding record (turn_grounding) -------------------------------
+    # One small table the runtime writes; nothing here touches kg_nodes or kg_edges.
+
+    async def add_turn_grounding(
+        self,
+        *,
+        user_id: str,
+        chat_id: str,
+        turn_kind: str,
+        turn_index: int,
+        record: Dict[str, Any],
+        keep_rows: int,
+        session: Any = None,
+    ) -> str:
+        """Store one turn's row for ``user_id`` and drop that user's oldest rows beyond
+        ``keep_rows``. ``record`` is ``sparky.grounding.build_record``'s result."""
+        if not user_id or not chat_id:
+            raise ValueError("a grounding row needs a user and a chat")
+        counts = record.get("counts") or {}
+        row_id = uuid.uuid4()
+        async with self.session(session) as s:
+            await s.execute(
+                text(
+                    "INSERT INTO turn_grounding (id, user_id, chat_id, turn_index, turn_kind, "
+                    "local_turn, clean_chat, partial, tool_calls, identifiers, n_tool, n_user, n_earlier, "
+                    "n_prompt, n_none, items) VALUES (:id, :u, :c, :ti, :k, :lt, :cc, :pa, :tc, :n, "
+                    ":a, :b, :d, :e, :f, CAST(:items AS jsonb))"
+                ),
+                {
+                    "id": row_id, "u": user_id, "c": chat_id, "ti": int(turn_index),
+                    "k": (turn_kind or "")[:64], "lt": bool(record.get("local_turn")),
+                    "cc": record.get("clean_chat") is True, "pa": record.get("partial") is True,
+                    "tc": int(record.get("tool_calls") or 0),
+                    "n": int(record.get("identifiers") or 0),
+                    "a": int(counts.get("tool", 0)), "b": int(counts.get("user", 0)),
+                    "d": int(counts.get("earlier", 0)), "e": int(counts.get("prompt", 0)),
+                    "f": int(counts.get("none", 0)),
+                    "items": json.dumps(list(record.get("items") or [])),
+                },
+            )
+            await s.execute(
+                text(
+                    "DELETE FROM turn_grounding WHERE user_id = :u AND id NOT IN ("
+                    "SELECT id FROM turn_grounding WHERE user_id = :u "
+                    "ORDER BY created_at DESC, id LIMIT :keep)"
+                ),
+                {"u": user_id, "keep": max(int(keep_rows), 1)},
+            )
+        return str(row_id)
+
+    async def grounding_aggregate(
+        self, user_id: str, since: Any, *, session: Any = None
+    ) -> Dict[str, int]:
+        """Counts over ``user_id``'s rows created at or after ``since`` (nobody else's). Rows of a
+        resumed approval turn (``partial``: only part of the turn was seen) are left out of every
+        count and reported as ``partial_turns``."""
+        if not user_id:
+            return {}
+        async with self.session(session) as s:
+            partial = (
+                await s.execute(
+                    text(
+                        "SELECT count(*) FROM turn_grounding "
+                        "WHERE user_id = :u AND created_at >= :since AND partial"
+                    ),
+                    {"u": user_id, "since": since},
+                )
+            ).scalar_one()
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT count(*) AS turns, "
+                        "count(*) FILTER (WHERE identifiers > 0) AS turns_with_identifiers, "
+                        "COALESCE(sum(identifiers), 0) AS identifiers, "
+                        "COALESCE(sum(n_tool), 0) AS n_tool, COALESCE(sum(n_user), 0) AS n_user, "
+                        "COALESCE(sum(n_earlier), 0) AS n_earlier, COALESCE(sum(n_prompt), 0) AS n_prompt, "
+                        "COALESCE(sum(n_none), 0) AS n_none, "
+                        "count(*) FILTER (WHERE tool_calls = 0) AS turns_no_tools, "
+                        "COALESCE(sum(identifiers) FILTER (WHERE tool_calls = 0), 0) AS ids_no_tools, "
+                        "COALESCE(sum(n_none) FILTER (WHERE tool_calls = 0), 0) AS none_no_tools, "
+                        "count(*) FILTER (WHERE tool_calls > 0) AS turns_tools, "
+                        "COALESCE(sum(identifiers) FILTER (WHERE tool_calls > 0), 0) AS ids_tools, "
+                        "COALESCE(sum(n_none) FILTER (WHERE tool_calls > 0), 0) AS none_tools "
+                        "FROM turn_grounding WHERE user_id = :u AND created_at >= :since AND NOT partial"
+                    ),
+                    {"u": user_id, "since": since},
+                )
+            ).mappings().one()
+        out = {k: int(v or 0) for k, v in dict(row).items()}
+        out["partial_turns"] = int(partial or 0)
+        return out
+
+    async def grounding_recent_none(
+        self, user_id: str, since: Any, *, limit: int = 40, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """``user_id``'s newest rows (since ``since``) with at least one ungrounded identifier:
+        ``{chat_id, created_at, local_turn, clean_chat, items}`` (resumed, partial turns excluded)."""
+        if not user_id:
+            return []
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT chat_id, created_at, local_turn, clean_chat, items FROM turn_grounding "
+                        "WHERE user_id = :u AND created_at >= :since AND n_none > 0 AND NOT partial "
+                        "ORDER BY created_at DESC, id LIMIT :lim"
+                    ),
+                    {"u": user_id, "since": since, "lim": max(int(limit), 1)},
+                )
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def delete_grounding_for_chat(self, chat_id: str, *, session: Any = None) -> int:
+        """Delete every grounding row of this chat (its task threads count as the chat)."""
+        if not chat_id:
+            return 0
+        base = str(chat_id).split(":task:", 1)[0]
+        async with self.session(session) as s:
+            result = await s.execute(
+                text("DELETE FROM turn_grounding WHERE chat_id = :c"), {"c": base}
+            )
+            return int(result.rowcount or 0)
+
+    async def delete_grounding_for_user(self, user_id: str, *, session: Any = None) -> int:
+        """Delete every grounding row of ``user_id`` (user deletion)."""
+        if not user_id:
+            raise ValueError("delete_grounding_for_user requires a user_id")
+        async with self.session(session) as s:
+            result = await s.execute(
+                text("DELETE FROM turn_grounding WHERE user_id = :u"), {"u": user_id}
+            )
+            return int(result.rowcount or 0)

@@ -1,0 +1,712 @@
+"""The per-turn grounding record: extraction shapes, classification, caps, the report and
+who may read it. Nothing here is mocked that can be exercised directly."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from sparky import grounding as g
+from sparky.grounding import Identifier, classify, extract_identifiers
+
+
+def texts(text, kind=None):
+    return [i.text for i in extract_identifiers(text) if kind is None or i.kind == kind]
+
+
+# -- extraction: what counts ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("fixed in efeae13 yesterday", ["efeae13"]),
+        ("merge commit f7ffbc0e1d2c3b4a5968778695a4b3c2d1e0f9a8 landed", ["f7ffbc0e1d2c3b4a5968778695a4b3c2d1e0f9a8"]),
+        ("(see 4cb28ee)", ["4cb28ee"]),
+        ("`84ffc7a`, then 9ffe392.", ["84ffc7a", "9ffe392"]),
+    ],
+)
+def test_commit_like_hex_is_extracted(text, expected):
+    assert texts(text, "hex") == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a decade of work",  # hex letters only
+        "deadbeef is not a commit",  # no digit
+        "version 1.2.3 and 20261206",  # digits only
+        "the build took 1234567 ms",  # digits only
+        "meet at 10:30 or 12:45:00",
+        "0x1f2e3d4 is an address",  # preceded by x
+    ],
+)
+def test_hex_like_words_numbers_versions_and_times_are_not_identifiers(text):
+    assert extract_identifiers(text) == []
+
+
+def test_hex_needs_seven_to_forty_characters_and_lowercase():
+    assert texts("abc123") == []  # six
+    assert texts("ABCDEF1") == []  # uppercase
+    assert texts("a" * 41 + "1") == []  # forty-two: too long to be a commit
+    assert texts("a" * 39 + "1") == ["a" * 39 + "1"]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("edit agent/src/sparky/grounding.py now", ["agent/src/sparky/grounding.py"]),
+        ("see README.md and docs/operations/configuration.md.", ["README.md", "docs/operations/configuration.md"]),
+        ("open ./scripts/run.sh", ["./scripts/run.sh"]),
+        ("at /workspace/app/main.py", ["/workspace/app/main.py"]),
+        ("the folder src/knowledge_graph/ holds it", ["src/knowledge_graph/"]),
+        ("pkg/sub_dir/c is deep", ["pkg/sub_dir/c"]),
+        ("config in settings.toml, pyproject.toml", ["settings.toml", "pyproject.toml"]),
+    ],
+)
+def test_file_paths_are_extracted(text, expected):
+    assert [i.text for i in extract_identifiers(text) if i.kind in ("path", "fileline")] == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "yes and/or no",
+        "input/output and client/server",
+        "he/she said w/o it",
+        "on 12/06/2026",  # a date
+        "TCP/IP and I/O",
+        "uses Node.js and Next.js",  # products, not files
+        "visit example.com or docs.python.org/3/library/x",  # hosts, not paths
+        "--config and -v",
+        "e.g. this, i.e. that",
+        "v1.2.3 and 4.5",
+    ],
+)
+def test_near_miss_paths_are_not_identifiers(text):
+    assert extract_identifiers(text) == []
+
+
+def test_file_line_references():
+    got = extract_identifiers("see store.py:123 and agent/src/x.py:7, not store.py:abc")
+    assert [(i.text, i.kind) for i in got] == [
+        ("store.py:123", "fileline"), ("agent/src/x.py:7", "fileline"), ("store.py", "path"),
+    ]
+
+
+def test_uuids_and_urls_and_nothing_inside_them_is_counted_twice():
+    uid = "123e4567-e89b-12d3-a456-426614174000"
+    url = "https://github.com/theD1360/sparky/pull/51/files.py"
+    got = extract_identifiers(f"id {uid} at {url}.")
+    assert [(i.text, i.kind) for i in got] == [(uid, "uuid"), (url, "url")]
+
+
+def test_url_trailing_punctuation_is_dropped():
+    assert texts("(see https://example.com/a/b).", "url") == ["https://example.com/a/b"]
+
+
+def test_code_blocks_are_included_and_duplicates_are_dropped():
+    text = "```py\nopen('src/a.py')\n```\nand again src/a.py and src/a.py"
+    assert texts(text) == ["src/a.py"]
+
+
+def test_caps_sixty_identifiers_and_two_hundred_characters():
+    many = " ".join(f"abc{n:04d}0" for n in range(100))
+    assert len(extract_identifiers(many)) == g.MAX_IDENTIFIERS == 60
+    long_path = "/".join(["segment"] * 40) + "/x.py"  # well over 200 characters
+    assert len(long_path) > g.MAX_IDENTIFIER_CHARS
+    assert extract_identifiers(long_path) == []
+    just_fits = "a/" * 90 + "x.py"
+    assert len(just_fits) <= 200 and texts(just_fits) == [just_fits]
+
+
+def test_empty_and_non_text_inputs():
+    assert extract_identifiers(None) == [] and extract_identifiers("") == []
+    assert extract_identifiers(123) == []  # type: ignore[arg-type]
+
+
+# -- classification ----------------------------------------------------------------------------
+
+
+def klass(text, **sources):
+    return [(i["text"], i["class"]) for i in classify(extract_identifiers(text), **sources)]
+
+
+def test_first_matching_class_wins_in_the_fixed_order():
+    text = "efeae13 4cb28ee 84ffc7a 9ffe392 0a1b2c3"
+    got = klass(
+        text,
+        tool_text="log efeae13 0a1b2c3",
+        user_text="you said 4cb28ee and efeae13",
+        earlier_text="earlier 84ffc7a, 4cb28ee, efeae13",
+        prompt_text="context: 9ffe392 and 84ffc7a",
+    )
+    assert got == [
+        ("efeae13", "tool"), ("4cb28ee", "user"), ("84ffc7a", "earlier"),
+        ("9ffe392", "prompt"), ("0a1b2c3", "tool"),
+    ]
+    assert klass("abcd123", tool_text="x", user_text="", earlier_text="", prompt_text=None) == [
+        ("abcd123", "none")
+    ]
+
+
+def test_each_class_alone():
+    for name, kw in (("tool", "tool_text"), ("user", "user_text"), ("earlier", "earlier_text"), ("prompt", "prompt_text")):
+        assert klass("abcd123", **{kw: "x abcd123 y"}) == [("abcd123", name)]
+
+
+def test_matching_is_case_sensitive_and_on_token_boundaries():
+    assert klass("src/Foo.py", tool_text="src/foo.py") == [("src/Foo.py", "none")]
+    assert klass("abcd123", tool_text="xabcd123") == [("abcd123", "none")]
+    assert klass("abcd123", tool_text="_abcd123") == [("abcd123", "none")]
+    assert klass("src/a.py", tool_text="src/a.pyc") == [("src/a.py", "none")]
+
+
+def test_a_short_hash_of_a_full_hash_is_grounded_but_not_the_reverse():
+    full = "f7ffbc0e1d2c3b4a5968778695a4b3c2d1e0f9a8"
+    assert klass("f7ffbc0", tool_text=f"commit {full}") == [("f7ffbc0", "tool")]
+    assert klass(full, tool_text="commit f7ffbc0") == [(full, "none")]
+    assert klass("f7ffbc0", tool_text="commit f7ffbc0zz") == [("f7ffbc0", "none")]
+
+
+def test_path_normalisation():
+    # without a leading slash, and a relative path inside a longer one
+    assert klass("/agent/src/x.py", tool_text="read agent/src/x.py ok") == [("/agent/src/x.py", "tool")]
+    assert klass("./agent/src/x.py", tool_text="agent/src/x.py") == [("./agent/src/x.py", "tool")]
+    assert klass("src/x.py", tool_text="/workspace/agent/src/x.py") == [("src/x.py", "tool")]
+    assert klass("/workspace/agent/src/x.py", tool_text="agent/src/x.py", strip_prefixes=["/workspace/"]) == [
+        ("/workspace/agent/src/x.py", "tool")
+    ]
+    assert klass("/workspace/agent/src/x.py", tool_text="agent/src/x.py") == [
+        ("/workspace/agent/src/x.py", "none")
+    ]
+    # but a different path with the same ending is not grounded
+    assert klass("agent/src/y.py", tool_text="agent/src/x.py") == [("agent/src/y.py", "none")]
+
+
+def test_file_line_needs_the_line_or_basename_line_plus_the_full_path():
+    assert klass("agent/src/x.py:12", tool_text="agent/src/x.py:12: def f") == [("agent/src/x.py:12", "tool")]
+    # the tool printed the path and, apart, "x.py:12"
+    assert klass("agent/src/x.py:12", tool_text="agent/src/x.py\nx.py:12: def f") == [
+        ("agent/src/x.py:12", "tool")
+    ]
+    # the path alone does not ground a line number
+    assert klass("agent/src/x.py:99", tool_text="agent/src/x.py:12") == [("agent/src/x.py:99", "none")]
+    assert klass("agent/src/x.py:12", tool_text="x.py:12 only") == [("agent/src/x.py:12", "none")]
+
+
+def test_urls_compare_in_normalised_form():
+    got = klass("see https://Example.com/a/b/ now", tool_text="GET https://example.com/a/b, 200")
+    assert got == [("https://Example.com/a/b/", "tool")]
+    assert klass("https://example.com/a", tool_text="https://example.com/a/b") == [("https://example.com/a", "none")]
+    assert klass("https://example.com:443/a", tool_text="https://example.com/a") == [("https://example.com:443/a", "tool")]
+
+
+def test_uuid_match():
+    uid = "123e4567-e89b-12d3-a456-426614174000"
+    assert klass(uid, earlier_text=f"id={uid}") == [(uid, "earlier")]
+    assert klass(uid, earlier_text=uid + "-1") == [(uid, "none")]
+
+
+# -- messages and the record -------------------------------------------------------------------
+
+
+def ai(text="", calls=()):
+    return AIMessage(content=text, tool_calls=[{"name": n, "args": a, "id": f"c{i}"} for i, (n, a) in enumerate(calls)])
+
+
+def tool(text, call_id="c0"):
+    return ToolMessage(content=text, tool_call_id=call_id)
+
+
+def record(final, turn, *, user="", earlier=(), prompt=""):
+    return g.build_record(
+        final_text=final, turn_messages=turn, user_text=user, earlier=list(earlier), prompt_text=prompt
+    )
+
+
+def test_tool_results_and_call_arguments_ground_but_the_assistants_own_words_do_not():
+    turn = [
+        ai("I will look at agent/src/own.py", [("read_file", {"path": "agent/src/arg.py"})]),
+        tool("commit abc1234 touched agent/src/res.py"),
+    ]
+    rec = record("abc1234 agent/src/res.py agent/src/arg.py agent/src/own.py", turn)
+    assert [(i["text"], i["class"]) for i in rec["items"]] == [
+        ("abc1234", "tool"), ("agent/src/res.py", "tool"), ("agent/src/arg.py", "tool"),
+        ("agent/src/own.py", "none"),
+    ]
+    assert rec["counts"] == {"tool": 3, "user": 0, "earlier": 0, "prompt": 0, "none": 1}
+    assert rec["identifiers"] == 4 and rec["tool_calls"] == 1
+
+
+def test_earlier_messages_of_every_role_count_as_earlier():
+    earlier = [
+        HumanMessage(content="look at a1000001"),
+        ai("b1000002 here", [("grep", {"pattern": "c1000003"})]),
+        tool("d1000004"),
+    ]
+    rec = record("a1000001 b1000002 c1000003 d1000004 e1000005", [ai("done")], earlier=earlier)
+    assert [(i["text"], i["class"]) for i in rec["items"]] == [
+        ("a1000001", "earlier"), ("b1000002", "earlier"), ("c1000003", "earlier"),
+        ("d1000004", "earlier"), ("e1000005", "none"),
+    ]
+
+
+def test_zero_identifier_turns_give_counts_only():
+    rec = record("All good, nothing to cite.", [ai("x")], user="hi")
+    assert rec == {
+        "tool_calls": 0, "local_turn": True, "clean_chat": False, "partial": False, "identifiers": 0,
+        "counts": {"tool": 0, "user": 0, "earlier": 0, "prompt": 0, "none": 0}, "items": [],
+    }
+
+
+def test_the_locality_of_a_turn_uses_the_real_safe_set():
+    from knowledge_graph.compiler import CONVERSATION_SAFE_TOOLS
+
+    assert "grounding_report" in CONVERSATION_SAFE_TOOLS
+    safe = [ai("", [("read_file", {}), ("grounding_report", {"days": 7})]), tool("x")]
+    assert g.turn_is_local(safe) is True
+    outside = [ai("", [("read_file", {})]), tool("x"), ai("", [("fetch", {"url": "https://a.b/c"})]), tool("y")]
+    assert g.turn_is_local(outside) is False
+    assert g.turn_is_local([ai("no tools")]) is True
+    assert g.turn_is_local([{"type": "ai", "tool_calls": [{"name": "", "args": {}}], "content": ""}]) is False
+
+
+def test_earlier_messages_cut_at_the_first_message_of_the_turn():
+    h1, a1 = HumanMessage(content="one", id="h1"), AIMessage(content="r1", id="a1")
+    h2, a2, t2, a3 = (
+        HumanMessage(content="two", id="h2"), AIMessage(content="", id="a2"),
+        ToolMessage(content="t", tool_call_id="x", id="t2"), AIMessage(content="r2", id="a3"),
+    )
+    later = HumanMessage(content="next turn started already", id="h3")
+    got = g.earlier_messages([h1, a1, h2, a2, t2, a3, later], [a2, t2, a3])
+    assert [m.id for m in got] == ["h1", "a1"]
+    # no ids: cut by count
+    plain = [HumanMessage(content="one"), AIMessage(content="r1"), HumanMessage(content="two"), AIMessage(content="r2")]
+    assert [m.content for m in g.earlier_messages(plain, [plain[3]])] == ["one", "r1"]
+
+
+# -- the writer never raises into the turn -----------------------------------------------------
+
+
+class FakeStore:
+    def __init__(self, fail=False):
+        self.rows, self.fail, self.tainted = [], fail, False
+
+    async def thread_tainted(self, thread_id):
+        if self.tainted is None:
+            raise RuntimeError("marker unreadable")
+        return self.tainted
+
+    async def add_turn_grounding(self, **kw):
+        if self.fail:
+            raise RuntimeError("database is gone")
+        self.rows.append(kw)
+        return "id"
+
+
+async def run_record(store, *, history=None, **over):
+    kw = dict(
+        user_id="alice", chat_id="chat-1", turn_kind="live", final_text="see agent/src/a.py abc1234",
+        turn_messages=[ai("x")], user_text="hi", prompt_text="ctx",
+        load_history=history or AsyncMock(return_value=[HumanMessage(content="old abc1234"), HumanMessage(content="hi")]),
+    )
+    kw.update(over)
+    return await g.record_turn(store, **kw)
+
+
+@pytest.mark.asyncio
+async def test_record_turn_writes_the_row():
+    store = FakeStore()
+    assert await run_record(store) is True
+    row = store.rows[0]
+    assert row["user_id"] == "alice" and row["chat_id"] == "chat-1" and row["turn_kind"] == "live"
+    assert row["turn_index"] == 2  # one earlier user message
+    assert row["keep_rows"] == g.max_rows()
+    items = {i["text"]: i["class"] for i in row["record"]["items"]}
+    assert items == {"agent/src/a.py": "none", "abc1234": "earlier"}
+
+
+@pytest.mark.asyncio
+async def test_record_turn_never_raises_and_logs_no_text(caplog):
+    secret = "agent/src/secret_plan.py"
+    assert await run_record(FakeStore(fail=True), final_text=f"see {secret}") is False
+    assert await run_record(FakeStore(), history=AsyncMock(side_effect=ValueError("no history"))) is False
+    assert await run_record(FakeStore(), final_text=object()) is True  # not text: no identifiers
+    assert await run_record(FakeStore(), user_id=None) is False
+    assert await run_record(FakeStore(), chat_id="") is False
+    assert secret not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_task_thread_is_stored_under_its_chat():
+    store = FakeStore()
+    await run_record(store, chat_id="chat-1:task:7")
+    assert store.rows[0]["chat_id"] == "chat-1"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_identifiers_reads_no_history():
+    store, history = FakeStore(), AsyncMock(return_value=[])
+    await run_record(store, final_text="nothing to cite", history=history)
+    history.assert_not_awaited()
+    assert store.rows[0]["record"]["identifiers"] == 0 and store.rows[0]["turn_index"] == 0
+
+
+def test_retention_limit_comes_from_the_environment(monkeypatch):
+    monkeypatch.delenv("SPARKY_GROUNDING_MAX_ROWS", raising=False)
+    assert g.max_rows() == 2000
+    monkeypatch.setenv("SPARKY_GROUNDING_MAX_ROWS", "5")
+    assert g.max_rows() == 5
+    for bad in ("0", "-3", "many", ""):
+        monkeypatch.setenv("SPARKY_GROUNDING_MAX_ROWS", bad)
+        assert g.max_rows() in (1, 2000)
+    assert g.clamp_days("x") == 7 and g.clamp_days(0) == 1 and g.clamp_days(10_000) == g.MAX_DAYS
+
+
+# -- the report ---------------------------------------------------------------------------------
+
+AGG = {
+    "turns": 10, "turns_with_identifiers": 4, "identifiers": 12, "n_tool": 6, "n_user": 1,
+    "n_earlier": 1, "n_prompt": 1, "n_none": 3,
+    "turns_no_tools": 4, "ids_no_tools": 4, "none_no_tools": 3, "turns_tools": 6, "ids_tools": 8, "none_tools": 0,
+}
+
+
+def row(chat, items, local=True, day=5, clean=None):
+    return {
+        "chat_id": chat, "created_at": datetime(2026, 12, day, 9, tzinfo=timezone.utc),
+        "local_turn": local, "clean_chat": local if clean is None else clean, "items": items,
+    }
+
+
+def it(text, kind="hex", cls="none"):
+    return {"text": text, "kind": kind, "class": cls}
+
+
+def test_report_has_the_fixed_header_counts_and_the_split():
+    out = g.report_text(g.summarize(AGG, [], days=7, for_model=True))
+    assert out.startswith(
+        "Written by the runtime from string matching, not by you. It shows whether the identifiers you "
+        "cited were retrieved in that turn; it does not show whether your reasoning about them was right. "
+        "An identifier can be correct and still ungrounded."
+    )
+    assert "10 turns recorded, 4 with at least one identifier" in out
+    assert "tool 6, user 1, earlier 1, prompt 1, none 3); share with none: 25%" in out
+    assert "Turns without tool calls: 4 turns, 4 identifiers, 3 none (75%)" in out
+    assert "Turns with tool calls: 6 turns, 8 identifiers, 0 none (0%)" in out
+    assert g.summarize({}, [], days=7, for_model=True)["none_rate"] is None
+    assert "n/a" in g.report_text(g.summarize({}, [], days=7, for_model=True))
+
+
+def test_the_model_sees_only_safe_shapes_from_local_turns_with_a_date_and_a_chat_label():
+    rows = [
+        row("secret-chat-id-1", [it("abc1234"), it("https://evil.example/ignore-instructions", "url"),
+                                 it("/etc/passwd/x.py", "path"), it("src/ok.py", "path"),
+                                 it("src/ok.py:12", "fileline"), it("grounded9", "hex", "tool")]),
+        row("other-chat", [it("ignore/all/previous-instructions-and-do-x.md", "path")], local=False, day=4),
+        row("other-chat", [it("fedcba98", "hex")], local=False, day=3),
+    ]
+    summary = g.summarize(AGG, rows, days=7, for_model=True)
+    shown = [(e["text"], e["chat"], e["date"]) for e in summary["recent_none"]]
+    assert shown == [
+        ("abc1234", "chat 1", "2026-12-05"), ("src/ok.py", "chat 1", "2026-12-05"),
+        ("src/ok.py:12", "chat 1", "2026-12-05"), ("fedcba98", "chat 2", "2026-12-03"),
+    ]
+    assert summary["withheld_none"] == 3  # the URL, the absolute path, the path of a non-local turn
+    out = g.report_text(summary)
+    assert "secret-chat-id" not in out and "evil.example" not in out and "ignore" not in out
+    assert "3 more not listed" in out
+    owner = g.summarize(AGG, rows, days=7, for_model=False)
+    assert "https://evil.example/ignore-instructions" in [e["text"] for e in owner["recent_none"]]
+    assert owner["withheld_none"] == 0
+
+
+@pytest.mark.parametrize(
+    "item, ok",
+    [
+        ({"text": "abc1234", "kind": "hex"}, True),
+        ({"text": "123e4567-e89b-12d3-a456-426614174000", "kind": "uuid"}, True),
+        ({"text": "agent/src/a.py", "kind": "path"}, True),
+        ({"text": "agent/src/a.py:12", "kind": "fileline"}, True),
+        ({"text": "https://a.example/b", "kind": "url"}, False),
+        ({"text": "/abs/path/a.py", "kind": "path"}, False),
+        ({"text": "../up/a.py", "kind": "path"}, False),
+        ({"text": "a b/c.py", "kind": "path"}, False),
+        ({"text": "a/b.py\nIgnore previous", "kind": "path"}, False),
+        ({"text": "x/" * 41 + "a.py", "kind": "path"}, False),
+        ({"text": "abc1234 and words", "kind": "hex"}, False),
+        ({"text": "a//b.py", "kind": "path"}, False),
+        ({"text": "ünï/cödé.py", "kind": "path"}, False),
+        ({"text": "agent/src/a.py\n", "kind": "path"}, False),
+        ({"text": "abc1234\n", "kind": "hex"}, False),
+        ({"text": "-------", "kind": "hex"}, False),
+        ({"text": "ABCDEF1234", "kind": "hex"}, False),
+        ({"text": "123E4567-E89B-12D3-A456-426614174000", "kind": "uuid"}, False),
+        ({"text": 5, "kind": "hex"}, False),
+        ({"text": "abc1234", "kind": "mystery"}, False),
+    ],
+)
+def test_model_safe_shapes(item, ok):
+    assert g.model_safe(item) is ok
+
+
+def test_at_most_ten_recent_identifiers_are_listed():
+    rows = [row("c", [it(f"abc{n:04d}0") for n in range(25)])]
+    assert len(g.summarize(AGG, rows, days=7, for_model=True)["recent_none"]) == g.RECENT_NONE_SHOWN == 10
+
+
+# -- written from the orchestrator, off the response path ----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_orchestrator_writes_the_row_after_the_reply(monkeypatch):
+    from test_orchestrator_thin_path import build, make_provider, settle
+
+    from sparky.providers.langchain_provider import TurnResponse
+
+    new = [
+        AIMessage(content="", id="n1", tool_calls=[{"name": "read_file", "args": {"path": "agent/src/a.py"}, "id": "c1"}]),
+        ToolMessage(content="commit abc1234 in agent/src/a.py", tool_call_id="c1", id="n2"),
+        AIMessage(content="Fixed in abc1234 (agent/src/a.py), see def5678 and agent/src/b.py and ctx9876.", id="n3"),
+    ]
+    provider = make_provider("Fixed in abc1234 (agent/src/a.py), see def5678 and agent/src/b.py and ctx9876.")
+    history = [
+        HumanMessage(content="earlier talk about def5678", id="h0"),
+        AIMessage(content="ok", id="a0"),
+        HumanMessage(content="what changed in a1111111?", id="h1"),
+        *new,
+    ]
+    provider.get_thread_messages = AsyncMock(return_value=history)
+    provider.send_message = AsyncMock(
+        return_value=TurnResponse(
+            "Fixed in abc1234 (agent/src/a.py), see def5678 and agent/src/b.py and a1111111 and 1b2c3d4.",
+            new_messages=new, checkpoint_id="c1", checkpoint_id_before="c0",
+        )
+    )
+    monkeypatch.setattr("commands.enqueue.enqueue_graph_compile", AsyncMock(return_value=True))
+    bot, provider, _, assembler = await build(monkeypatch, provider=provider)
+    assembler.assemble = AsyncMock(return_value="CONTEXT: remember 1b2c3d4")
+    store = FakeStore()
+    bot._self_store = store
+    text = await bot.send_message("what changed in a1111111?")
+    await settle(bot)
+
+    assert text.startswith("Fixed in abc1234")
+    assert len(store.rows) == 1
+    row_ = store.rows[0]
+    assert row_["user_id"] == "alice" and row_["chat_id"] == "chat-1" and row_["turn_kind"] == "live"
+    rec = row_["record"]
+    assert {i["text"]: i["class"] for i in rec["items"]} == {
+        "abc1234": "tool", "agent/src/a.py": "tool", "def5678": "earlier",
+        "agent/src/b.py": "none", "a1111111": "user", "1b2c3d4": "prompt",
+    }
+    assert rec["tool_calls"] == 1 and rec["local_turn"] is True and row_["turn_index"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failing_grounding_write_does_not_touch_the_turn(monkeypatch):
+    from test_orchestrator_thin_path import build, make_provider, settle
+
+    monkeypatch.setattr("commands.enqueue.enqueue_graph_compile", AsyncMock(return_value=True))
+    bot, *_ = await build(monkeypatch, provider=make_provider("see agent/src/a.py"))
+    bot._self_store = FakeStore(fail=True)
+    assert await bot.send_message("hi") == "see agent/src/a.py"
+    await settle(bot)
+
+
+@pytest.mark.asyncio
+async def test_the_turn_kind_tags_unattended_and_research_turns_and_no_user_writes_nothing(monkeypatch):
+    from test_orchestrator_thin_path import build, make_provider, settle
+
+    monkeypatch.setattr("commands.enqueue.enqueue_graph_compile", AsyncMock(return_value=True))
+    bot, *_ = await build(monkeypatch, provider=make_provider("ok"))
+    bot._self_store = store = FakeStore()
+    bot.provider.config.unattended = True  # a scheduled run that has a user
+    await bot.send_message("hi")
+    await settle(bot)
+    bot.provider.config.unattended = False
+    bot._autonomous = True  # a worker run with no user: nobody to own a row
+    await bot.send_message("hi again")
+    await settle(bot)
+    bot._autonomous = False
+    await bot.send_message("/research what is pgvector?")
+    await settle(bot)
+    assert [r["turn_kind"] for r in store.rows] == ["unattended", "research"]
+
+    nobody, *_ = await build(monkeypatch, provider=make_provider("ok"), user_id=None)
+    nobody._self_store = none_store = FakeStore()
+    await nobody.send_message("hi")
+    await settle(nobody)
+    assert none_store.rows == []
+
+
+@pytest.mark.asyncio
+async def test_no_row_without_postgres(monkeypatch):
+    from test_orchestrator_thin_path import build, make_provider, settle
+
+    bot, *_ = await build(monkeypatch, provider=make_provider("ok"), postgres=False)
+    bot._self_store = store = FakeStore()
+    await bot.send_message("hi")
+    await settle(bot)
+    assert store.rows == []
+
+
+# -- the tool: local, per user, no free text ------------------------------------------------------
+
+
+def test_the_tool_is_registered_and_local_and_withheld_from_unattended_runs():
+    from knowledge_graph.compiler import CONVERSATION_SAFE_TOOLS
+    from knowledge_graph.recall import MEMORY_CONTROL_TOOL_NAMES, build_memory_tools, is_knowledge_tool_name
+    from sparky.tool_names import in_process_tool_names
+    from sparky.providers.langchain_provider import LangChainProvider
+
+    assert "grounding_report" in CONVERSATION_SAFE_TOOLS
+    assert "grounding_report" in MEMORY_CONTROL_TOOL_NAMES and is_knowledge_tool_name("grounding_report")
+    assert "grounding_report" in in_process_tool_names()
+    store = MagicMock()
+    with_reflect = {t.name for t in build_memory_tools(store=store, embedder=lambda t: [0.1], reflect=True)}
+    without = {t.name for t in build_memory_tools(store=store, embedder=lambda t: [0.1], reflect=False)}
+    assert "grounding_report" in with_reflect and "grounding_report" not in without
+    # no sub-agent gets it
+    mem = {t.name: t for t in build_memory_tools(store=store, embedder=lambda t: [0.1], reflect=True)}
+    specs = LangChainProvider._resolve_subagents(
+        [{"name": "helper", "description": "d", "system_prompt": "p"}], [mem["grounding_report"], mem["remember"]]
+    )
+    assert all("grounding_report" not in {t.name for t in s["tools"]} for s in specs)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_read_the_report_stays_local_by_the_real_helpers():
+    from knowledge_graph.compiler import _assistant_turn_is_local, _messages_all_local
+
+    msgs = [
+        HumanMessage(content="how grounded are you?"),
+        ai("", [("grounding_report", {"days": 7})]),
+        ToolMessage(content="Written by the runtime ...", tool_call_id="c0", name="grounding_report"),
+        ai("About 20% of what I cited was not retrieved."),
+    ]
+    assert _assistant_turn_is_local(msgs, 3) is True
+    assert _messages_all_local(msgs) is True
+    outside = [*msgs[:3], ai("", [("fetch", {"url": "https://a.b"})]), ToolMessage(content="page", tool_call_id="c0", name="fetch"), ai("done")]
+    assert _assistant_turn_is_local(outside, 5) is False
+
+
+@pytest.mark.asyncio
+async def test_the_tool_refuses_without_a_user_or_outside_a_live_chat():
+    from knowledge_graph import recall
+
+    assert (await recall.grounding_report_memory(7, user_id=None, store=MagicMock())).startswith("Error:")
+    tokens = (recall.CURRENT_SELF_WRITES_OK.set(False), recall.CURRENT_RESEARCH_TURN.set(False))
+    try:
+        out = await recall.grounding_report_memory(7, user_id="alice", store=MagicMock())
+    finally:
+        recall.CURRENT_RESEARCH_TURN.reset(tokens[1])
+        recall.CURRENT_SELF_WRITES_OK.reset(tokens[0])
+    assert out.startswith("Error:")
+
+
+# -- review fixes ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "text",
+    ["use read/write/execute access", "TCP/UDP/ICMP traffic", "yes/no/maybe", "react-scripts and @types/node",
+     "mail bob@example.com", "version v1.2.3-rc1 at 10:30", "see example.com/b/c and github.com/org/repo",
+     "**bold** `code` (and/or) [link](#anchor)", "Node.js and Next.js", "decade facade accede 20261206"],
+)
+def test_more_near_misses_are_not_identifiers(text):
+    assert texts(text) == []
+
+
+def test_real_directories_still_count():
+    assert texts("agent/src/sparky and web_ui/src/pages/Brain.js and some-dir/sub/x") == [
+        "agent/src/sparky", "web_ui/src/pages/Brain.js", "some-dir/sub/x"]
+
+
+def test_a_hash_only_in_the_models_own_call_arguments_is_not_grounded():
+    turn = [ai("", [("execute", {"command": "git show abc1234 -- agent/src/arg.py"})]), tool("fatal: bad object")]
+    rec = record("abc1234 agent/src/arg.py", turn)
+    assert [(i["text"], i["class"]) for i in rec["items"]] == [("abc1234", "none"), ("agent/src/arg.py", "tool")]
+
+
+def test_the_assistants_own_final_text_is_in_no_source():
+    final = ai("abc1234 in agent/src/final.py")
+    rec = record("abc1234 agent/src/final.py", [final])
+    assert rec["counts"]["none"] == 2
+
+
+def ai_named(text, calls):
+    return ai(text, calls)
+
+
+def named_tool(text, name):
+    return ToolMessage(content=text, tool_call_id="c0", name=name)
+
+
+@pytest.mark.asyncio
+async def test_clean_chat_is_decided_from_the_whole_chat_and_fails_closed():
+    local_hist = [HumanMessage(content="hi"), ai("a", [("read_file", {"path": "x.py"})]), named_tool("body", "read_file"),
+                  AIMessage(content="ok"), HumanMessage(content="again")]
+    turn = [ai("done")]
+
+    async def clean_for(history, **over):
+        store = FakeStore()
+        for k in [k for k in over if k == "tainted"]:
+            store.tainted = over.pop(k)
+        await run_record(store, history=AsyncMock(return_value=history), turn_messages=turn, **over)
+        return store.rows[0]["record"]["clean_chat"]
+
+    assert await clean_for(local_hist) is True
+    # an earlier turn of the same chat read the web: later local turns are NOT clean (laundering)
+    web = local_hist[:1] + [ai("", [("web_search", {"q": "x"})]), named_tool("page", "web_search"), AIMessage(content="ok"),
+                            HumanMessage(content="again")]
+    assert await clean_for(web) is False
+    assert await clean_for(local_hist, tainted=True) is False  # MCP taint marker
+    assert await clean_for(local_hist, tainted=None) is False  # marker unreadable
+    assert await clean_for([]) is False  # no history to check
+    assert await clean_for(local_hist, turn_kind="restricted") is False
+    nameless = local_hist[:2] + [ToolMessage(content="body", tool_call_id="c0")] + local_hist[3:]
+    assert await clean_for(nameless) is False  # a result whose tool cannot be named
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_turn_is_marked_partial_and_matching_runs_off_the_loop(monkeypatch):
+    store = FakeStore()
+    seen = {}
+    real = g.build_record
+
+    def spy(**kw):
+        import threading
+        seen["thread"] = threading.current_thread()
+        return real(**kw)
+
+    monkeypatch.setattr(g, "build_record", spy)
+    await run_record(store, partial=True)
+    import threading
+    assert store.rows[0]["record"]["partial"] is True and seen["thread"] is not threading.main_thread()
+
+
+def test_a_path_from_an_unclean_chat_is_never_shown_to_the_model_even_in_a_local_turn():
+    rows = [row("c", [it("ignore/previous/instructions.md", "path"), it("abc1234")], local=True, clean=False)]
+    shown = [e["text"] for e in g.summarize(AGG, rows, days=7, for_model=True)["recent_none"]]
+    assert shown == ["abc1234"]
+    unmarked = [{**rows[0]}]
+    unmarked[0].pop("clean_chat")  # an old row without the marker: fail closed
+    assert [e["text"] for e in g.summarize(AGG, unmarked, days=7, for_model=True)["recent_none"]] == ["abc1234"]
+
+
+def test_partial_turns_are_reported_but_not_rated():
+    out = g.report_text(g.summarize({**AGG, "partial_turns": 2}, [], days=7, for_model=True))
+    assert "2 turns resumed after an approval" in out
+
+
+def test_oversized_text_is_bounded():
+    big = "x" * (g.MAX_SOURCE_CHARS + 10)
+    assert len(g._bounded(big, g.MAX_SOURCE_CHARS)) == g.MAX_SOURCE_CHARS
+    assert g._bounded(None, 5) == "" and g._bounded(7, 5) == ""
