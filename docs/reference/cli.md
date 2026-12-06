@@ -6,7 +6,7 @@ The command is installed with the backend (`poetry install` in `agent/`). In Doc
 
 Run `sparky --help` or `sparky <group> --help` to see the options your version offers. The `sparky` command loads your `.env` file and logs to `sparky.log` like the server.
 
-Groups: `chat`, `client`, `agent`, `db`, `user`. Single commands: `generate`, `list-models`, `test`, `version`, `mcp`. The package also installs `sparky-postinstall`, which runs the database migrations.
+Groups: `chat`, `client`, `agent`, `db`, `user`, `docs`. Single commands: `generate`, `list-models`, `test`, `version`, `mcp`. The package also installs `sparky-postinstall`, which runs the database migrations.
 
 ## `sparky chat`
 
@@ -130,6 +130,14 @@ Manage accounts directly in the database.
 | `user info USERNAME_OR_EMAIL` | none | Show one user. |
 | `user set-password USERNAME_OR_EMAIL` | `--password/-p TEXT` (at least 8 characters; prompts if omitted) | Reset a password without the old one. |
 | `user assign-role USERNAME_OR_EMAIL ROLE` | none | Give a role such as `admin` or `user`. |
+
+## `sparky docs`
+
+Generated documentation. Needs no database or network.
+
+| Command | Options | Purpose |
+|---------|---------|---------|
+| `docs self-sheet` | `--write`, `--check` | The ["How Sparky works"](how-sparky-works.md) sheet, built from the live code. With no option it prints the sheet. `--write` regenerates `docs/reference/how-sparky-works.md`; `--check` exits 1 with the command to run when the committed file no longer matches the code (a unit test runs the same check in CI). Run `cd agent && sparky docs self-sheet --write` after you change a limit, a tool or its description, and commit the result. |
 
 ## Single commands
 

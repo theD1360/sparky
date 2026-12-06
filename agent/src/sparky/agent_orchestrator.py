@@ -1017,7 +1017,7 @@ class AgentOrchestrator:
             logger.debug("Could not read the chat speaker", exc_info=True)
             return None
 
-    def _runtime_facts(self) -> Dict[str, Any]:
+    def _runtime_facts(self, mode: str = "chat") -> Dict[str, Any]:
         """Facts the code knows for certain about this turn (the "Runtime" lines of
         the context block): the model id serving it, the backend mode, whether shell
         commands need approval. Never raises; unknown values are left out."""
@@ -1038,6 +1038,9 @@ class AgentOrchestrator:
                 "model": model if isinstance(model, str) else None,
                 "backend": backend,
                 "shell_approval": build_interrupt_on(backend, unattended) is not None,
+                # A chat someone is in, not a scheduled, autonomous or research run: only
+                # these are pointed at the generated "How I work" sheet.
+                "live_chat": not (unattended or self._autonomous or mode == "research"),
             }
         except Exception:
             logger.debug("Could not determine runtime facts", exc_info=True)
@@ -1250,7 +1253,7 @@ class AgentOrchestrator:
                 context_query,
                 extra_system_context=extra_system_context,
                 thread_id=self._thread_id,
-                runtime={**self._runtime_facts(), "speaker": self._turn_speaker},
+                runtime={**self._runtime_facts(mode), "speaker": self._turn_speaker},
             )
         except (Exception, asyncio.CancelledError) as exc:
             # Cancelled or failed before the graph saw the message: the thread must still

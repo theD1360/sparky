@@ -147,15 +147,15 @@ async def test_allowance_zero_is_said(counter):
     status, _ = _status(store=FakeStore(recent=MAX_NEW_REFLECTIONS_PER_DAY))
     counter["retired"] = MAX_REFLECTIONS_PER_TURN
     out = await status.render([HumanMessage("hi")])
-    assert "ecording new views of your own: today's limit is reached" in out
+    assert "ecording new views of your own: the 24-hour limit is reached" in out
     assert "self removals: this turn's limit is reached" in out
 
 
 async def test_views_recorded_this_turn_use_the_cached_daily_count(counter):
     status, store = _status(store=FakeStore(recent=MAX_NEW_REFLECTIONS_PER_DAY - 1))
-    assert "today's limit is reached" not in await status.render([HumanMessage("a")])
+    assert "the 24-hour limit is reached" not in await status.render([HumanMessage("a")])
     counter["new"] = 1
-    assert "today's limit is reached" in await status.render([HumanMessage("a")])
+    assert "the 24-hour limit is reached" in await status.render([HumanMessage("a")])
     assert store.count_calls == 1
 
 
@@ -266,7 +266,7 @@ async def test_the_daily_count_is_the_one_reflect_enforces(counter):
     assert MAX_NEW_REFLECTIONS_PER_DAY == kc.MAX_NEW_REFLECTIONS_PER_DAY
     assert hasattr(KGStore, "count_recent_reflections")
     status, _ = _status(store=FakeStore(recent=MAX_NEW_REFLECTIONS_PER_DAY))
-    assert "today's limit is reached" in await status.render([HumanMessage("hi")])
+    assert "the 24-hour limit is reached" in await status.render([HumanMessage("hi")])
 
 
 def test_the_gate_sentence_matches_the_code():

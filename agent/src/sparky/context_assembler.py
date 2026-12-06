@@ -242,6 +242,10 @@ def runtime_lines(runtime: Optional[Dict[str, Any]] = None) -> str:
         from .workspace_paths import ROOT_NOTE
 
         lines.append(f"- {ROOT_NOTE}")
+        if runtime.get("live_chat"):
+            from .self_sheet import SHEET_RUNTIME_LINE
+
+            lines.append(f"- {SHEET_RUNTIME_LINE}")
     from knowledge_graph.schema import clean_chat_speaker
 
     speaker = clean_text(clean_chat_speaker(runtime.get("speaker")), 60)

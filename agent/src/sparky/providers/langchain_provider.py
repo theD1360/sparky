@@ -126,6 +126,15 @@ def default_researcher_subagent() -> Dict[str, Any]:
     }
 
 
+def planning_middleware() -> List[Any]:
+    """The middleware that gives the main agent its planning tool (``write_todos``).
+
+    One definition: the agent is built from it and the generated "How I work" sheet
+    reads the tool list from it. Sub-agents are not given it.
+    """
+    return [TodoListMiddleware()]
+
+
 class TurnContextMiddleware(AgentMiddleware):
     """Prepend the current turn's system context to the model request.
 
@@ -442,7 +451,7 @@ class LangChainProvider(LLMProvider):
 
             # Deep Agents 0.7 no longer includes the planning tool by default; the
             # stock LangChain middleware adds `write_todos` (todos: [{content, status}]).
-            middleware.append(TodoListMiddleware())
+            middleware.extend(planning_middleware())
 
             if ToolRetryMiddleware is not None:
                 middleware.append(
