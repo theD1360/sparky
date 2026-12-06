@@ -23,7 +23,7 @@ Node types and relations come from one code registry,
 it. This table is generated from it (a test keeps them in sync). "Extractor may
 emit" is `no` for what only the compiler or gap discovery writes: `episode`, the
 `user` anchor, `proposal` and `BRIDGES_GAP`; the cleaner drops those from
-extractor output. The `self` namespace has one relation, `ABOUT`, written by the compiler and the `reflect` tool only.
+extractor output. The `self` namespace has the registry relation `ABOUT`, written by the compiler and the `reflect` tool only, and four links between views (`SUPPORTS`, `IN_TENSION_WITH`, `REFINES`, `EXAMPLE_OF`, see [Links between views](#links-between-views)) that only the agent writes; they are kept out of the registry because `SUPPORTS` is also a domain relation the extractor may emit.
 
 <!-- kg-registry:begin (generated from knowledge_graph/kg_types.py) -->
 | Namespace | Node type | Extractor may emit | Merge target | Anchor relation | Meaning |
@@ -285,8 +285,9 @@ thread was free of outside content (see below).
   user's words, it is stored as a `lesson` (feedback, explicit only for that quote),
   never as a view and never as explicit. Never: facts about the user, task content,
   one-off task instructions or anything about permissions.
-- `reflect(kind, text, about=None)` records one view deliberately (`kind` is
-  `opinion`, `interest`, `trait` or `value`; `text` at most 300 characters).
+- `reflect(kind, text, about=None, relates_to=None, relation=None)` records one view deliberately (`kind` is
+  `opinion`, `interest`, `trait` or `value`; `text` at most 300 characters). `relates_to` (a handle) with `relation` links the new view to an active one in the same call, only when the new view is active at once (a pending view gets no link, and the reply says so).
+- `link_views(a, b, relation, note=None, remove=False)` links two active views; see [Links between views](#links-between-views).
 - `list_self_model(kind=None)` is read-only: one line per self node of the CURRENT
   user (never another's, at most 60, active first). Every line starts with a short
   handle (the first 8 hex characters of the node id, longer if two collide) that
@@ -441,6 +442,25 @@ no such entity there is no link, and shared or other users' entities are never
 targets. The edge is `ABOUT` on the `self` namespace. Between a user's self nodes the
 Brain draws the same computed `similar` links as for the other namespaces (cosine
 >= `SPARKY_BRAIN_SIM_THRESHOLD`), so they form one connected cluster.
+
+#### Links between views
+
+His views can be linked to each other, so the self-model is a graph and not only a list. A link is a row in `kg_edges` (namespace `self`, no extra table, no migration) between two self nodes of the same user, with one of four fixed relations:
+
+| Relation | Meaning (`a` is the source) |
+|---|---|
+| `SUPPORTS` | `a` supports `b` |
+| `IN_TENSION_WITH` | `a` and `b` pull against each other. Symmetric: one row, the two ids in canonical order |
+| `REFINES` | `a` is the more specific or newer statement of `b` |
+| `EXAMPLE_OF` | `a` is an example of `b` |
+
+The provenance of a link is `{by: "reflect" | "link_views", at, thread_id, note}`; `note` is an optional short reason in his words (at most 200 characters, same safety screen as view text). Linking the same pair and relation again updates the note and date.
+
+**Who writes links.** Only the agent, in a clean chat: through `link_views(a, b, relation, note=None, remove=False)` or `reflect(..., relates_to, relation)`. The background compiler never creates self links and there is no background inference of them. `a` and `b` are handles as `list_self_model` prints them (a full id, or at least 8 hex characters; another user's node never resolves; an ambiguous handle changes nothing). `link_views` refuses unless: there is a user; the run is a live chat typed by a user (delegate chats included, as for `reflect`; not research, MCP, unattended, a sub-agent or a flagged chat); the per-turn link limit is not reached (`SPARKY_SELF_MAX_LINKS_PER_TURN`, default 12, counted apart from new views and removals); the chat can be identified, is not MCP-sourced, has learning on, and has read nothing from outside, in this turn or earlier; the relation is one of the four; the note passes the deny rules of the screen (a note that fails is dropped and the link is written without it); both views are **active** and pass the read-time screen (no links to pending, hidden or retired views, whose text is withheld from him); and the user holds fewer than `SPARKY_SELF_MAX_LINKS` links (default 200; relinking an existing pair is free). `link_views` is in `CONVERSATION_SAFE_TOOLS` and, like `reflect`, is withheld from sub-agents and unattended runs and is not an MCP tool. `remove=true` (or `relation='none'`) removes the links between two views, or only the one `relation` names, with the removal gates of `forget_memory` (only the current turn must be local; counted with removals).
+
+**Lifecycle.** A link to a view that is retired, hidden by the safety screen or pending does not show and does not count; it shows again when the view is active again. Deleting a view deletes its links (foreign key cascade). When duplicate views are merged, the loser's links move to the survivor; self-loops and duplicates are dropped and a symmetric link is put back in canonical order.
+
+**Reading.** `list_self_model` prints, under each active view that has links, one line per link whose other end is active, for example `  ↔ in tension with 3fa9c1d2 "I resolve to hedge less and commit to an answer"` (the other view's first 60 characters; `→ supports`, `→ refines`, `→ is an example of` and the reverse `←` forms for directed links), and a final `Links: N`. The per-turn "Your own views" block adds, after the views, at most 4 lines `Tension: "<A short>" vs "<B short>"` for `IN_TENSION_WITH` pairs whose two views are both shown; other relations are not put in the prompt. `GET /api/self-model` returns `links: [{a, b, relation, note, at}]` for links whose two ends are returned with text. The Brain map draws these links as ordinary `self` edges between active views, and the node detail panel names the relation.
 
 **Runtime lines.** The same block starts with a "Runtime" group (model id serving
 the turn, backend mode, whether shell commands need approval, today's date). These

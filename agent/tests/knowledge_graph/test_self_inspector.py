@@ -141,7 +141,7 @@ async def test_listing_shows_text_only_for_active_nodes(store, users, live_chat)
         assert heading in out
     assert out.index("Active lessons") < out.index("Active views") < out.index("Pending:") \
         < out.index("Hidden:") < out.index("Retired:")
-    assert "shown in your prompt)" in out and out.rstrip().endswith("(none)")
+    assert "shown in your prompt)" in out and out.rstrip().splitlines()[-2].endswith("(none)")
     assert "PENDING-LESSON" not in out
     hidden = line_with(out, "hidden by the safety screen")
     assert "hidden" in hidden and WITHHELD in hidden and "HIDDEN-LESSON" not in out
@@ -188,7 +188,7 @@ async def test_listing_orders_active_first_then_pending_caps_lines_and_filters_k
         await insert(store, "bob", "lesson", f"Bulk lesson {i}", unit(100 + i), prov(f"b{i}"))
     big = await listing(store)
     assert len([ln for ln in big.splitlines() if ln.startswith("- ")]) == sm_lines()
-    assert big.splitlines()[-1].endswith("more not listed")
+    assert big.splitlines()[-2].endswith("more not listed")
 
 
 def sm_lines():

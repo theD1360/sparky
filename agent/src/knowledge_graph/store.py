@@ -36,7 +36,12 @@ from knowledge_graph.schema import (
     subject_key_of,
 )
 from knowledge_graph.self_model import (
+    MAX_LINK_NOTE_CHARS,
+    is_safe_note_text,
     REASON_CAP,
+    SELF_LINK_RELATIONS,
+    SYMMETRIC_LINK_RELATIONS,
+    canonical_link_ends,
     REASON_SCREEN,
     REFLECTION_TYPES,
     SELF_NODE_TYPES,
@@ -3512,6 +3517,7 @@ class KGStore:
                 if url not in (prov.get("source_urls") or []):
                     prov["source_urls"] = list(prov.get("source_urls") or []) + [url]
             await self._repoint_edges(s, keep["id"], dup["id"])
+            await self._normalize_self_links(s, keep["id"])
             await s.execute(
                 text(
                     "UPDATE kg_nodes SET label = :label, summary = :summary, "
@@ -3713,6 +3719,192 @@ class KGStore:
             return await self.upsert_edge(
                 note_id, entity_id, "self", ABOUT_RELATION, provenance, session=s
             )
+
+    async def link_self_views(
+        self,
+        user_id: str,
+        a_id: uuid.UUID,
+        b_id: uuid.UUID,
+        relation: str,
+        provenance: Dict[str, Any],
+        *,
+        max_links: int,
+        session: Any = None,
+    ) -> Dict[str, Any]:
+        """Write one typed link between two of ``user_id``'s own self nodes (the
+        caller holds ``lock_scope("self", user_id)`` and has checked that both are
+        active). A symmetric relation is stored once, ids in canonical order. Linking
+        the same pair and relation again replaces the provenance (note, date) instead
+        of adding a row. Returns ``{"status": "created" | "updated" | "missing" |
+        "same" | "full"}``."""
+        if relation not in SELF_LINK_RELATIONS:
+            raise ValueError(f"unknown self link relation: {relation}")
+        if a_id == b_id:
+            return {"status": "same"}
+        src, dst = canonical_link_ends(a_id, b_id, relation)
+        async with self.session(session) as s:
+            own = (
+                await s.execute(
+                    text(
+                        "SELECT count(*) FROM kg_nodes WHERE id = ANY(:ids) "
+                        "AND namespace = CAST('self' AS kg_namespace) AND user_id = :u"
+                    ),
+                    {"ids": [src, dst], "u": user_id},
+                )
+            ).scalar()
+            if own != 2:
+                return {"status": "missing"}
+            existing = (
+                await s.execute(
+                    text(
+                        "SELECT id FROM kg_edges WHERE source_id = :s AND target_id = :t "
+                        "AND relation = :r"
+                    ),
+                    {"s": src, "t": dst, "r": relation},
+                )
+            ).first()
+            if existing is None:
+                total = (
+                    await s.execute(
+                        text(
+                            "SELECT count(*) FROM kg_edges e "
+                            "JOIN kg_nodes a ON a.id = e.source_id "
+                            "WHERE e.namespace = CAST('self' AS kg_namespace) "
+                            "AND e.relation = ANY(:rels) AND a.user_id = :u"
+                        ),
+                        {"rels": list(SELF_LINK_RELATIONS), "u": user_id},
+                    )
+                ).scalar()
+                if int(total or 0) >= max_links:
+                    return {"status": "full"}
+                await s.execute(
+                    text(
+                        "INSERT INTO kg_edges (source_id, target_id, namespace, relation, "
+                        "provenance) VALUES (:s, :t, CAST('self' AS kg_namespace), :r, "
+                        "CAST(:prov AS jsonb))"
+                    ),
+                    {"s": src, "t": dst, "r": relation, "prov": json.dumps(provenance)},
+                )
+                return {"status": "created"}
+            await s.execute(
+                text(
+                    "UPDATE kg_edges SET provenance = CAST(:prov AS jsonb), "
+                    "last_reinforced_at = now() WHERE id = :id"
+                ),
+                {"prov": json.dumps(provenance), "id": existing[0]},
+            )
+            return {"status": "updated"}
+
+    async def unlink_self_views(
+        self,
+        user_id: str,
+        a_id: uuid.UUID,
+        b_id: uuid.UUID,
+        *,
+        relation: Optional[str] = None,
+        session: Any = None,
+    ) -> int:
+        """Delete the links between two of ``user_id``'s own self nodes (either
+        direction): all of them, or only those of ``relation``. Returns how many
+        were removed."""
+        rels = [relation] if relation in SELF_LINK_RELATIONS else list(SELF_LINK_RELATIONS)
+        async with self.session(session) as s:
+            res = await s.execute(
+                text(
+                    "DELETE FROM kg_edges e USING kg_nodes a, kg_nodes b "
+                    "WHERE a.id = e.source_id AND b.id = e.target_id "
+                    "AND e.namespace = CAST('self' AS kg_namespace) "
+                    "AND e.relation = ANY(:rels) AND a.user_id = :u AND b.user_id = :u "
+                    "AND ((e.source_id = :a AND e.target_id = :b) "
+                    "  OR (e.source_id = :b AND e.target_id = :a))"
+                ),
+                {"rels": rels, "u": user_id, "a": a_id, "b": b_id},
+            )
+            return int(res.rowcount or 0)
+
+    async def self_links(
+        self, user_id: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Every link between two of ``user_id``'s own self nodes (any status; use
+        ``self_model.live_links`` to keep those between active views). The note is
+        screened again here: one that fails the screen is returned empty."""
+        if not user_id:
+            return []
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT e.id, e.source_id, e.target_id, e.relation, e.provenance, "
+                        "e.last_reinforced_at FROM kg_edges e "
+                        "JOIN kg_nodes a ON a.id = e.source_id "
+                        "JOIN kg_nodes b ON b.id = e.target_id "
+                        "WHERE e.namespace = CAST('self' AS kg_namespace) "
+                        "AND e.relation = ANY(:rels) AND a.user_id = :u AND b.user_id = :u "
+                        "AND a.namespace = CAST('self' AS kg_namespace) "
+                        "AND b.namespace = CAST('self' AS kg_namespace) "
+                        "ORDER BY e.created_at, e.id"
+                    ),
+                    {"rels": list(SELF_LINK_RELATIONS), "u": user_id},
+                )
+            ).mappings().all()
+        out = []
+        for r in rows:
+            prov = r["provenance"] or {}
+            note = " ".join(str(prov.get("note") or "").split())
+            if note and not is_safe_note_text(note):
+                note = ""
+            at = prov.get("at")
+            out.append(
+                {
+                    "id": r["id"], "source_id": r["source_id"], "target_id": r["target_id"],
+                    "relation": r["relation"], "note": note[:MAX_LINK_NOTE_CHARS] or None,
+                    "by": prov.get("by"),
+                    "at": at or (
+                        r["last_reinforced_at"].isoformat()
+                        if hasattr(r["last_reinforced_at"], "isoformat") else None
+                    ),
+                }
+            )
+        return out
+
+    @staticmethod
+    async def _normalize_self_links(session: Any, node_id: uuid.UUID) -> None:
+        """After edges were re-pointed onto ``node_id``: put the ends of every
+        symmetric self link of it back in canonical order, dropping a row whose
+        mirror already exists."""
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT id, source_id, target_id, relation FROM kg_edges "
+                    "WHERE namespace = CAST('self' AS kg_namespace) "
+                    "AND relation = ANY(:rels) AND (source_id = :n OR target_id = :n)"
+                ),
+                {"rels": list(SYMMETRIC_LINK_RELATIONS), "n": node_id},
+            )
+        ).mappings().all()
+        for e in rows:
+            if str(e["source_id"]) <= str(e["target_id"]):
+                continue
+            mirror = (
+                await session.execute(
+                    text(
+                        "SELECT id FROM kg_edges WHERE source_id = :s AND target_id = :t "
+                        "AND relation = :r"
+                    ),
+                    {"s": e["target_id"], "t": e["source_id"], "r": e["relation"]},
+                )
+            ).first()
+            if mirror is not None:
+                await session.execute(
+                    text("DELETE FROM kg_edges WHERE id = :id"), {"id": e["id"]}
+                )
+            else:
+                await session.execute(
+                    text(
+                        "UPDATE kg_edges SET source_id = :s, target_id = :t WHERE id = :id"
+                    ),
+                    {"s": e["target_id"], "t": e["source_id"], "id": e["id"]},
+                )
 
     async def find_self(
         self,

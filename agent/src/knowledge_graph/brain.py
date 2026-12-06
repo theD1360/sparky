@@ -70,7 +70,7 @@ from knowledge_graph.schema import (
     ORIGIN_TOOL_FINDING,
     PERSONA_NODE_TYPES,
 )
-from knowledge_graph.self_model import SELF_NAMESPACE
+from knowledge_graph.self_model import SELF_LINK_RELATIONS, SELF_NAMESPACE
 from knowledge_graph.store import EDGE_WEIGHT_MAX, persona_min_evidence
 
 try:  # numpy is a transitive dependency of the stack; keep a fallback anyway
@@ -392,6 +392,13 @@ async def load_visible(
             a, b = str(r["source_id"]), str(r["target_id"])
             if a == b or a not in nodes or b not in nodes:
                 continue
+            if (
+                r["relation"] in SELF_LINK_RELATIONS
+                and nodes[a]["namespace"] == SELF_NAMESPACE
+                and nodes[b]["namespace"] == SELF_NAMESPACE
+                and not (nodes[a]["active"] and nodes[b]["active"])
+            ):
+                continue  # a link to a pending, hidden or retired view is not shown
             edges.append(
                 {
                     "id": str(r["id"]),
@@ -923,6 +930,13 @@ async def get_node_detail(
     linked = set()
     for r in edge_rows:
         other = str(r["oid"])
+        if (
+            r["relation"] in SELF_LINK_RELATIONS
+            and r["ons"] == SELF_NAMESPACE
+            and me in selfs
+            and not (selfs[me].get("active") and selfs.get(other, {}).get("active"))
+        ):
+            continue  # a link to a pending, hidden or retired view is not shown
         linked.add(other)
         node["degree"] += 1
         if node["namespace"] != SELF_NAMESPACE:

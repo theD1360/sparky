@@ -640,6 +640,16 @@ def _my_self_model() -> List[str]:
         f"one of {_code(kinds)}; the text fits and passes the safety screen; the chat can be identified; the "
         "thread is not MCP-sourced; learning is on; the turn used only local tools; the daily limit and the "
         "node cap are not reached.",
+        f"- Links between views: relations {_code(sm.SELF_LINK_RELATIONS)} ({_code(sm.SYMMETRIC_LINK_RELATIONS)} "
+        f"is symmetric: one row, ids in canonical order), written only by me, with `link_views` or `reflect` "
+        f"(`relates_to`), in a clean chat; the background compile never creates them. Both views must be "
+        f"active when I link; a link to a view that is not active (pending, hidden, retired) is not shown and "
+        f"does not count, and shows again when the view is. Up to {sm.self_max_links()} per user "
+        f"({_env('SPARKY_SELF_MAX_LINKS', sm.self_max_links)}); a note up to {sm.MAX_LINK_NOTE_CHARS} "
+        f"characters that passes the safety screen; a turn writes at most {sm.self_max_links_per_turn()} links "
+        f"({_env('SPARKY_SELF_MAX_LINKS_PER_TURN', sm.self_max_links_per_turn)}), counted apart from new views and removals; `link_views` with `remove` (or relation `{sm.LINK_REMOVE}`) removes the links "
+        f"between two views, or only the one `relation` names (a local turn, counted with removals); each shown link carries its note. `list_self_model` shows each active view's "
+        f"links, and my context carries up to {sm.MAX_PROMPT_TENSIONS} tension lines.",
         f"- `list_self_model` is read-only: up to {recall.LIST_SELF_MAX_LINES} lines of "
         f"{recall.LIST_SELF_TEXT_CHARS} characters, optional kind filter "
         f"({_code(sorted(recall._LIST_SELF_KINDS))}). Each line has a handle, status and origin. Text of "

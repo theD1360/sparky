@@ -2,7 +2,8 @@
 
 ``GET /api/self-model``: the calling user's own self nodes only, split into the
 ACTIVE ones (already part of their chats' prompts), the PENDING ones and the RETIRED
-ones (views Sparky retired; ``retired_at`` / ``retired_reason`` added): id,
+ones (views Sparky retired; ``retired_at`` / ``retired_reason`` added), plus ``links``
+(typed links between two active views: ``a``, ``b``, ``relation``, ``note``, ``at``): id,
 label, type, summary, date/verified flag, update time, evidence COUNT. Nobody
 gets provenance, thread ids, quotes, or another user's nodes.
 ``DELETE /api/self-model/{id}``: delete one of the caller's OWN nodes (anyone
@@ -23,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from middleware.auth_middleware import get_current_active_user
 
 from knowledge_graph.brain import invalidate_brain_cache
-from knowledge_graph.self_model import self_cache_key
+from knowledge_graph.self_model import live_links, self_cache_key
 from knowledge_graph.store import KGStore
 
 logger = logging.getLogger(__name__)
@@ -62,11 +63,27 @@ def _public(row: Dict[str, Any]) -> Dict[str, Any]:
 async def get_self_model(
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, List[Dict[str, Any]]]:
-    rows = await _store().list_self(str(current_user.id))
+    store = _store()
+    uid = str(current_user.id)
+    rows = await store.list_self(uid)
+    # Links between the assistant's own views: only those whose two ends are both
+    # returned with their text (active); a link to a pending or retired view is not shown.
+    ids = {str(r["id"]) for r in rows if r["active"]}
+    links = [
+        {
+            "a": str(l["source_id"]),
+            "b": str(l["target_id"]),
+            "relation": l["relation"],
+            "note": l.get("note"),
+            "at": l.get("at"),
+        }
+        for l in live_links(await store.self_links(uid), ids)
+    ]
     return {
         "active": [_public(r) for r in rows if r["active"]],
         "pending": [_public(r) for r in rows if not r["active"] and not r.get("retired")],
         "retired": [_public(r) for r in rows if r.get("retired")],
+        "links": links,
     }
 
 

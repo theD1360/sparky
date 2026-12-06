@@ -4,6 +4,7 @@ re-creating a retired view. Real Postgres + pgvector."""
 
 from __future__ import annotations
 
+import re
 import os
 import uuid
 
@@ -375,7 +376,8 @@ async def test_pending_rows_say_what_would_confirm_them_and_rows_show_handles_an
     assert lesson.endswith("confirms when: seen in 1 more chat")
     row = line_with(out, str(many)[:8])
     assert "seen 2026-11-05, 2026-11-04, 2026-11-03 +2 older; 1 earlier chat(s), date not recorded" in row
-    assert "d1" not in row and "d5" not in row  # no chat ids
+    # no chat ids (the row's own random hex handle may contain "d1", so match whole tokens)
+    assert not re.search(r"\bd[15]\b", row)
     # active rows have no confirm line
     assert "confirms when" not in row
 

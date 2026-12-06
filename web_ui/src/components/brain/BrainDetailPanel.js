@@ -15,6 +15,15 @@ import {
   typeLabel,
 } from '../../utils/brain';
 
+// Links between Sparky's own views (the "About Sparky" group), in plain words.
+const RELATION_LABELS = {
+  SUPPORTS: 'Supports',
+  IN_TENSION_WITH: 'In tension with',
+  REFINES: 'Refines',
+  EXAMPLE_OF: 'Example of',
+};
+export const relationLabel = (relation) => RELATION_LABELS[relation] || relation || 'Related';
+
 const formatDate = (iso) => {
   const d = iso ? new Date(iso) : null;
   return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : null;
@@ -177,8 +186,8 @@ function BrainDetailPanel({ id, includeEpisodes = false, minRelevance = 0, palet
                         <Box sx={{ minWidth: 0 }}>
                           <Typography sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>{nb.label}</Typography>
                           <Typography sx={{ fontSize: 11, color: 'text.muted' }}>
-                            {nb.kind === 'similar' ? 'Similar' : nb.relation || 'Related'}
-                            {nb.direction === 'out' ? ' (to it)' : nb.direction === 'in' ? ' (from it)' : ''}
+                            {nb.kind === 'similar' ? 'Similar' : relationLabel(nb.relation)}
+                            {nb.relation === 'IN_TENSION_WITH' ? '' : nb.direction === 'out' ? ' (to it)' : nb.direction === 'in' ? ' (from it)' : ''}
                             {typeof nb.relevance === 'number' && (
                               <Box component="span" title={`Connection strength ${nb.relevance.toFixed(2)}`}>
                                 {` · ${relevanceLabel(nb.relevance)}`}
