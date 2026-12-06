@@ -326,9 +326,15 @@ def _limits(**kw: bool) -> str:
 # -- sections --------------------------------------------------------------------------------
 
 
-def _what_i_am() -> List[str]:
-    from importlib.metadata import version
+def _deepagents_constraint() -> str:
+    """The version range from agent/pyproject.toml: the same on every machine, unlike the
+    installed patch version (CI resolves the newest release in range)."""
+    text = (_REPO_ROOT / "agent" / "pyproject.toml").read_text(encoding="utf-8")
+    found = re.search(r'"deepagents\s*\(([^)]*)\)"', text)
+    return found.group(1) if found else "(range not found in pyproject.toml)"
 
+
+def _what_i_am() -> List[str]:
     from sparky import chat_models, runtime_status as rs
 
     kinds = [
@@ -341,8 +347,8 @@ def _what_i_am() -> List[str]:
     return [
         "## What I am",
         "",
-        f"- Agent framework: Deep Agents {version('deepagents')} (installed package metadata), "
-        "on LangChain and LangGraph.",
+        f"- Agent framework: Deep Agents {_deepagents_constraint()} (the range pyproject.toml "
+        "allows; the installed patch version is not shown here), on LangChain and LangGraph.",
         f"- Model: set by config, not fixed. {_env('AGENT_MODEL', chat_models.default_agent_model)} "
         f"names it as `provider:model`; code default `{chat_models.DEFAULT_AGENT_MODEL}`. "
         f"{_env('SPARKY_MODEL_PROVIDER', chat_models.split_model_name)} gives a bare name its provider. "
