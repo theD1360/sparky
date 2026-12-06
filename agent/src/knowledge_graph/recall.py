@@ -20,6 +20,7 @@ import os
 import re
 import uuid
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from langchain_core.tools import BaseTool, StructuredTool
@@ -42,6 +43,7 @@ from knowledge_graph.self_model import (
     MAX_RETIRE_REASON_CHARS,
     REFLECTION_TYPES,
     SELF_LINK_RELATIONS,
+    chat_tag,
     live_links,
     parse_link_relation,
     self_max_links,
@@ -1447,6 +1449,7 @@ async def list_self_model_view(
     if wanted:
         rows = [r for r in rows if r.get("node_type") == wanted]
     need = self_min_evidence()
+    current_tag = chat_tag(CURRENT_THREAD_ID.get())
     lines = [
         f"My self-model with this user: {counts[STATUS_ACTIVE]} active, "
         f"{counts[STATUS_PENDING]} pending, {counts[STATUS_HIDDEN]} hidden "
@@ -1455,7 +1458,8 @@ async def list_self_model_view(
         f"{self_max_items()} lessons/facts. "
         "Text of pending nodes and of nodes the safety screen hides is withheld until "
         "confirmed; a retired view shows text only if it was active. Each line starts "
-        "with a handle: pass it to forget_memory (about='self') to act on that one item."
+        "with a handle: pass it to forget_memory (about='self') to act on that one item. "
+        "'from chat' shows a short tag of each source chat; equal tags mean the same chat."
     ]
     lines[0] += (
         f" Your prompt shows up to {self_max_views()} views per turn, chosen for the "
@@ -1488,6 +1492,8 @@ async def list_self_model_view(
             if r["status"] == STATUS_PENDING
             else f"{seen} chat(s)",
             _dates_part(r.get("sightings")),
+            _first_recorded_part(r.get("created_at")),
+            _chats_part(r.get("chats"), current_tag),
             f"as of {str(r.get('as_of') or 'undated')[:10]}",
         ]
         # Text only for what is active (or was, when retired) or merely over the cap
@@ -1577,8 +1583,29 @@ def self_handles(ids: Any) -> Dict[Any, str]:
     return out
 
 
+def _first_recorded_part(created_at: Any) -> str:
+    """"first recorded 2026-12-06 09:03 UTC" (minute precision, UTC), or "" if unknown."""
+    if not isinstance(created_at, datetime):
+        return ""
+    if created_at.tzinfo is not None:
+        created_at = created_at.astimezone(timezone.utc)
+    return "first recorded " + created_at.strftime("%Y-%m-%d %H:%M") + " UTC"
+
+
+def _chats_part(chats: Optional[Dict[str, Any]], current_tag: str = "") -> str:
+    """"from chats 1a2b3c4d (this chat), 9f8e7d6c +2 more": short tags, never a full chat id."""
+    chats = chats or {}
+    tags = [t for t in chats.get("tags") or [] if t]
+    if not tags:
+        return ""
+    more = int(chats.get("more") or 0)
+    shown = ", ".join(t + (" (this chat)" if current_tag and t == current_tag else "") for t in tags)
+    return f"from chat{'s' if len(tags) > 1 else ''} {shown}" + (f" +{more} more" if more else "")
+
+
 def _dates_part(sightings: Optional[Dict[str, Any]]) -> str:
-    """"seen 2026-12-06, 2026-12-05; 2 earlier chat(s), date not recorded" (no chat ids)."""
+    """"seen 2026-12-06, 2026-12-05; 2 earlier chat(s), date not recorded" (no chat ids;
+    short chat tags are in ``_chats_part``)."""
     sightings = sightings or {}
     dates = sightings.get("dates") or []
     older, undated = int(sightings.get("earlier") or 0), int(sightings.get("undated") or 0)

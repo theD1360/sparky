@@ -54,6 +54,7 @@ from knowledge_graph.self_model import (
     is_retired,
     is_safe_self_text,
     retired_info,
+    sighting_chats,
     sighting_dates,
     merge_self_provenance,
     delegate_told_by,
@@ -3341,6 +3342,7 @@ class KGStore:
             row["origin"] = origin_label(prov)
             row["told_by"] = delegate_told_by(prov)
             row["sightings"] = sighting_dates(prov)
+            row["chats"] = sighting_chats(prov)
             row["retired"] = retired_info(prov)
             if row["retired"]:
                 # Never active again until restated; ``was_active`` (the gate as it
