@@ -25,7 +25,7 @@ except ImportError:
         SummarizationMiddleware = None
         ToolRetryMiddleware = None
 
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import (
     AIMessage,
@@ -429,6 +429,10 @@ class LangChainProvider(LLMProvider):
             # Per-run tool/model call limits: end the run with a final message
             # instead of raising (see sparky.agent_runtime).
             middleware.extend(build_call_limits(unattended=self.config.unattended))
+
+            # Deep Agents 0.7 no longer includes the planning tool by default; the
+            # stock LangChain middleware adds `write_todos` (todos: [{content, status}]).
+            middleware.append(TodoListMiddleware())
 
             if ToolRetryMiddleware is not None:
                 middleware.append(
@@ -944,6 +948,9 @@ class LangChainProvider(LLMProvider):
             raise
         finally:
             _TURN_SYSTEM_CONTEXT.reset(token)
+            for cb in callbacks:
+                if hasattr(cb, "reset"):
+                    cb.reset()
         checkpoint_id = await self.get_checkpoint_id(thread_id)
 
         interrupts = list(result.get("__interrupt__") or ())

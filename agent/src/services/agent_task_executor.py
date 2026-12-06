@@ -11,6 +11,7 @@ from events import BotEvents, TaskEvents
 from events.resource_events import emit_resource_event
 from services import TaskService, create_services
 from sparky import AgentOrchestrator
+from sparky.call_context import known_ids
 from sparky.chat_models import default_agent_model
 from sparky.langchain_toolchain import LangChainToolchain
 from sparky.middleware import (
@@ -346,14 +347,16 @@ You are running a scheduled task that the user set up earlier. Nobody is watchin
     def _subscribe_bot_events(
         self, bot: AgentOrchestrator, event_sink: Any, chat_id: str
     ) -> None:
-        async def on_tool_use(tool_name: str, tool_args: dict):
-            await event_sink.forward_tool_use(tool_name, tool_args)
+        async def on_tool_use(tool_name: str, tool_args: dict, **ids):
+            await event_sink.forward_tool_use(tool_name, tool_args, **known_ids(ids))
 
-        async def on_tool_result(tool_name: str, result: str, status: str = None):
-            await event_sink.forward_tool_result(tool_name, result, status)
+        async def on_tool_result(
+            tool_name: str, result: str, status: str = None, **ids
+        ):
+            await event_sink.forward_tool_result(tool_name, result, status, **known_ids(ids))
 
-        async def on_thought(thought: str):
-            await event_sink.forward_thought(thought)
+        async def on_thought(thought: str, **ids):
+            await event_sink.forward_thought(thought, **known_ids(ids))
 
         async def on_message_sent(message: str):
             await event_sink.forward_message(message)

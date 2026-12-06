@@ -40,6 +40,9 @@ class ErrorPayload(BaseModel):
 class ToolUsePayload(BaseModel):
     name: str
     args: dict
+    call_id: Optional[str] = Field(None, description="Id of the tool call")
+    parent_call_id: Optional[str] = Field(None, description="Id of the enclosing `task` call when the call was made inside a sub-agent")
+    agent: Optional[str] = Field(None, description="Name of the sub-agent that made the call, if any")
     task_id: Optional[str] = Field(None, description="Optional task ID if tool use is from task execution")
 
 
@@ -49,11 +52,16 @@ class ToolResultPayload(BaseModel):
     status: Optional[str] = Field(None, description="Tool execution status: 'success' or 'error'")
     result_content: Optional[Any] = Field(None, description="Structured result content (dict/list)")
     messages: Optional[list] = Field(None, description="Additional messages from tool execution")
+    call_id: Optional[str] = Field(None, description="Id of the tool call this result answers")
+    parent_call_id: Optional[str] = Field(None, description="Id of the enclosing `task` call when the call was made inside a sub-agent")
+    agent: Optional[str] = Field(None, description="Name of the sub-agent that made the call, if any")
     task_id: Optional[str] = Field(None, description="Optional task ID if tool result is from task execution")
 
 
 class ThoughtPayload(BaseModel):
     text: str = Field(min_length=1, description="AI thinking/reasoning text")
+    parent_call_id: Optional[str] = Field(None, description="Id of the enclosing `task` call when the thought is a sub-agent's")
+    agent: Optional[str] = Field(None, description="Name of the sub-agent, if any")
     task_id: Optional[str] = Field(None, description="Optional task ID if thought is from task execution")
 
 
@@ -310,6 +318,9 @@ class WSMessage(BaseModel):
             data = {"name": self.data.name, "args": self.data.args}
             if self.data.task_id:
                 data["task_id"] = self.data.task_id
+            for key in ("call_id", "parent_call_id", "agent"):
+                if getattr(self.data, key, None):
+                    data[key] = getattr(self.data, key)
         elif isinstance(self.data, ToolResultPayload):
             data = {"name": self.data.name, "result": self.data.result}
             if self.data.status:
@@ -320,10 +331,16 @@ class WSMessage(BaseModel):
                 data["messages"] = self.data.messages
             if self.data.task_id:
                 data["task_id"] = self.data.task_id
+            for key in ("call_id", "parent_call_id", "agent"):
+                if getattr(self.data, key, None):
+                    data[key] = getattr(self.data, key)
         elif isinstance(self.data, ThoughtPayload):
             data = {"text": self.data.text}
             if self.data.task_id:
                 data["task_id"] = self.data.task_id
+            for key in ("call_id", "parent_call_id", "agent"):
+                if getattr(self.data, key, None):
+                    data[key] = getattr(self.data, key)
         elif isinstance(self.data, ConnectPayload):
             data = {}
         elif isinstance(self.data, ToolLoadingProgressPayload):

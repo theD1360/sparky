@@ -33,6 +33,10 @@ class ChatMessage(BaseModel):
     tool_args: dict | None = None
     attachments: List[FileAttachment] | None = None
     source: dict | None = None
+    call_id: str | None = None
+    parent_call_id: str | None = None
+    agent: str | None = None
+    status: str | None = None
 
 
 class ChatMessagesResponse(BaseModel):
@@ -95,6 +99,10 @@ async def get_chat_messages(
                     else None
                 ),
                 source=m.get("source"),
+                call_id=m.get("call_id"),
+                parent_call_id=m.get("parent_call_id"),
+                agent=m.get("agent"),
+                status=m.get("status"),
             )
             for m in visible
         ]

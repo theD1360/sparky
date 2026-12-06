@@ -4,8 +4,10 @@ import logging
 from typing import Any, Dict, Iterable, List, Optional
 
 from events import BotEvents
+from ..call_context import CallIdentity, identity_from_metadata
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.outputs import LLMResult
+from langgraph.types import Command
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,24 @@ def _normalize_llm_content(content: Any) -> str:
     return str(content)
 
 
+def _tool_output_text(output: Any) -> str:
+    """The text a tool result carries, as the model sees it.
+
+    A tool that returns a langgraph ``Command`` (``task``, ``write_todos``) puts
+    its result in ``update["messages"]``: the last ToolMessage is the text, not
+    the ``Command`` repr.
+    """
+    update = getattr(output, "update", None) if isinstance(output, Command) else None
+    if isinstance(update, dict) and update.get("messages"):
+        output = update["messages"][-1]
+    content = getattr(output, "content", output)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return _normalize_llm_content(content)
+    return str(content)
+
+
 class LangChainEventCallbackHandler(AsyncCallbackHandler):
     """Callback handler that dispatches events for tool calls and thoughts."""
 
@@ -60,7 +80,29 @@ class LangChainEventCallbackHandler(AsyncCallbackHandler):
         self.events = events
         self.executed_tool_calls = executed_tool_calls
         self._wrapped_tool_names = frozenset(wrapped_tool_names or ())
-        self._builtin_runs: Dict[Any, str] = {}
+        self._builtin_runs: Dict[Any, tuple] = {}
+        # Identity (parent task call, agent name) of each running model call.
+        self._llm_identities: Dict[Any, CallIdentity] = {}
+
+    async def on_chat_model_start(
+        self,
+        serialized: Dict[str, Any],
+        messages: List[List[Any]],
+        *,
+        run_id: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """Remember which sub-agent a model call belongs to (the prompt is ignored)."""
+        self._llm_identities[run_id] = identity_from_metadata(metadata)
+
+    def reset(self) -> None:
+        """Forget every run still tracked (the turn ended, possibly cancelled)."""
+        self._builtin_runs.clear()
+        self._llm_identities.clear()
+
+    async def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
+        self._llm_identities.pop(kwargs.get("run_id"), None)
 
     async def on_llm_start(
         self, serialized: Dict[str, Any], prompts: List[str], **kwargs: Any
@@ -77,6 +119,8 @@ class LangChainEventCallbackHandler(AsyncCallbackHandler):
 
     async def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
         """Called when the LLM finishes running."""
+        identity = self._llm_identities.pop(kwargs.get("run_id"), None)
+        extra = identity.event_kwargs(with_call_id=False) if identity else {}
         # Only emit thoughts when the model produced reasoning ahead of tool calls.
         if not response.generations:
             return
@@ -91,7 +135,9 @@ class LangChainEventCallbackHandler(AsyncCallbackHandler):
                 content = getattr(message, "content", None)
                 text = _normalize_llm_content(content)
                 if text and text.strip():
-                    await self.events.async_dispatch(BotEvents.THOUGHT, text.strip())
+                    await self.events.async_dispatch(
+                        BotEvents.THOUGHT, text.strip(), **extra
+                    )
 
     async def on_tool_start(
         self, serialized: Dict[str, Any], input_str: str, **kwargs: Any
@@ -119,18 +165,28 @@ class LangChainEventCallbackHandler(AsyncCallbackHandler):
         self.executed_tool_calls.append({"name": tool_name, "arguments": tool_args})
 
         if tool_name and tool_name not in self._wrapped_tool_names:
-            self._builtin_runs[kwargs.get("run_id")] = tool_name
-            await self.events.async_dispatch(BotEvents.TOOL_USE, tool_name, tool_args)
+            run_id = kwargs.get("run_id")
+            # No tool_call_id: no call_id either (the UI then pairs by tool name);
+            # run_id stays the internal key only.
+            identity = identity_from_metadata(
+                kwargs.get("metadata"), kwargs.get("tool_call_id")
+            )
+            self._builtin_runs[run_id] = (tool_name, identity)
+            await self.events.async_dispatch(
+                BotEvents.TOOL_USE, tool_name, tool_args, **identity.event_kwargs()
+            )
 
     async def _finish_builtin(self, run_id: Any, output: Any, status: str) -> None:
-        tool_name = self._builtin_runs.pop(run_id, None)
-        if tool_name is None:
+        entry = self._builtin_runs.pop(run_id, None)
+        if entry is None:
             return
-        content = getattr(output, "content", output)
-        text = content if isinstance(content, str) else str(content)
+        tool_name, identity = entry
+        text = _tool_output_text(output)
         if len(text) > MAX_BUILTIN_RESULT_CHARS:
             text = text[:MAX_BUILTIN_RESULT_CHARS] + "\n...[truncated]"
-        await self.events.async_dispatch(BotEvents.TOOL_RESULT, tool_name, text, status)
+        await self.events.async_dispatch(
+            BotEvents.TOOL_RESULT, tool_name, text, status, **identity.event_kwargs()
+        )
 
     async def on_tool_end(self, output: Any, **kwargs: Any) -> None:
         """Called when a tool finishes (built-in tools only; see on_tool_start)."""

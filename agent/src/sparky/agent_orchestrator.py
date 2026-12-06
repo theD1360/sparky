@@ -25,6 +25,7 @@ from services import (
 from utils.async_util import run_async
 from utils.events import Events
 
+from .call_context import current_tool_call
 from .checkpointing import ensure_checkpointer_ready, is_postgres_configured
 from .context_assembler import ContextAssembler
 from .langchain_toolchain import LangChainToolchain
@@ -51,6 +52,20 @@ WRITER_DRAIN_TIMEOUT_SECONDS = 5.0
 SEED_HISTORY_LIMIT = 50
 # User ids that do not identify a person: no persona is read or learned for them.
 SYNTHETIC_USER_IDS = frozenset({"agent", "default"})
+
+
+def _drop_call_ids(callback):
+    """Adapt an old-style callback that does not take the call identifiers."""
+
+    async def adapted(*args: Any, **kwargs: Any):
+        for key in ("call_id", "parent_call_id", "agent"):
+            kwargs.pop(key, None)
+        result = callback(*args, **kwargs)
+        if asyncio.iscoroutine(result):
+            result = await result
+        return result
+
+    return adapted
 
 
 class AgentOrchestrator:
@@ -238,12 +253,15 @@ class AgentOrchestrator:
         self.on_load = on_load
 
         # If old-style callbacks are provided, automatically subscribe them
+        # (they predate the call identifiers, so those are not passed to them)
         if on_tool_use:
-            self.events.subscribe(BotEvents.TOOL_USE, on_tool_use)
+            self.events.subscribe(BotEvents.TOOL_USE, _drop_call_ids(on_tool_use))
         if on_tool_result:
-            self.events.subscribe(BotEvents.TOOL_RESULT, on_tool_result)
+            self.events.subscribe(
+                BotEvents.TOOL_RESULT, _drop_call_ids(on_tool_result)
+            )
         if on_thought:
-            self.events.subscribe(BotEvents.THOUGHT, on_thought)
+            self.events.subscribe(BotEvents.THOUGHT, _drop_call_ids(on_thought))
         if on_load:
             self.events.subscribe(BotEvents.LOAD, on_load)
 
@@ -447,9 +465,24 @@ class AgentOrchestrator:
                 exc_info=True,
             )
 
-    async def _handle_tool_use(self, tool_name: str, args: dict):
+    @staticmethod
+    def _call_meta(**ids: Any) -> Dict[str, Any]:
+        """The identifiers (and result status) that are set, to store with a row."""
+        return {k: v for k, v in ids.items() if v}
+
+    async def _handle_tool_use(
+        self,
+        tool_name: str,
+        args: dict,
+        call_id: Optional[str] = None,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
+    ):
         """Persist a TOOL_USE row in the background (never delays the notifier)."""
         self._persist_in_background(
+            call_meta=self._call_meta(
+                call_id=call_id, parent_call_id=parent_call_id, agent=agent
+            ),
             content=f"Using tool: {tool_name} with args: {args}",
             role="model",
             message_type="tool_use",
@@ -458,25 +491,44 @@ class AgentOrchestrator:
         )
 
     async def _handle_tool_result(
-        self, tool_name: str, result: Any, status: str = None
+        self,
+        tool_name: str,
+        result: Any,
+        status: str = None,
+        call_id: Optional[str] = None,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
     ):
         """Persist a TOOL_RESULT row in the background.
 
         Args:
             tool_name: Name of the tool that was executed
             result: Result from the tool execution
-            status: Status of the tool execution (currently unused, kept for API compatibility)
+            status: Status of the tool execution ('success' or 'error'), stored on the row
+            call_id, parent_call_id, agent: Identifiers of the call (see call_context)
         """
         self._persist_in_background(
+            call_meta=self._call_meta(
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                agent=agent,
+                status=status,
+            ),
             content=f"Tool {tool_name} result: {result}",
             role="model",
             message_type="tool_result",
             tool_name=tool_name,
         )
 
-    async def _handle_thought(self, thought: str):
+    async def _handle_thought(
+        self,
+        thought: str,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
+    ):
         """Persist a THOUGHT row in the background."""
         self._persist_in_background(
+            call_meta=self._call_meta(parent_call_id=parent_call_id, agent=agent),
             content=thought,
             role="model",
             message_type="thought",
@@ -661,6 +713,7 @@ class AgentOrchestrator:
         tool_args: Optional[dict] = None,
         file_node_id: Optional[str] = None,
         source: Optional[Dict[str, Any]] = None,
+        call_meta: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Save a message and link it to the current chat.
 
@@ -674,6 +727,7 @@ class AgentOrchestrator:
             tool_name: Optional tool name for tool_use and tool_result messages
             tool_args: Optional tool arguments for tool_use messages
             file_node_id: Optional file node ID for attachments
+            call_meta: Optional call identifiers and result status stored on the row
         """
         logger.info(
             "_save_and_link_message called: role=%s, chat_id=%s, internal=%s, message_type=%s",
@@ -692,6 +746,7 @@ class AgentOrchestrator:
             tool_args=tool_args,
             file_node_id=file_node_id,
             source=source,
+            **({"call_meta": call_meta} if call_meta else {}),
         )
 
         # Step 2: Link message to chat if chat_id is available
@@ -894,7 +949,11 @@ class AgentOrchestrator:
         logger.info(
             "Executing tool %s with args keys=%s", tool_name, list(safe_args.keys())
         )
-        await self.events.async_dispatch(BotEvents.TOOL_USE, tool_name, safe_args)
+        identity = current_tool_call.get()
+        ids = identity.event_kwargs() if identity else {}
+        await self.events.async_dispatch(
+            BotEvents.TOOL_USE, tool_name, safe_args, **ids
+        )
 
         context = ToolCallContext(
             tool_name=tool_name, tool_args=safe_args, bot_instance=self
@@ -916,7 +975,7 @@ class AgentOrchestrator:
                 result_payload = str(result_payload)
 
         await self.events.async_dispatch(
-            BotEvents.TOOL_RESULT, tool_name, result_payload, status
+            BotEvents.TOOL_RESULT, tool_name, result_payload, status, **ids
         )
         logger.info("Tool %s finished with status=%s", tool_name, status)
         return result

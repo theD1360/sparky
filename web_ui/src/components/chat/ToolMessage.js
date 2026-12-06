@@ -6,6 +6,7 @@ import {
   ExpandMore as ExpandMoreIcon,
 } from '@mui/icons-material';
 import { toolLabel } from './toolLabels';
+import { stepDomId } from './domIds';
 
 /** One line summary of the arguments: first string value, otherwise compact JSON. */
 export function summarizeArgs(args) {
@@ -76,7 +77,7 @@ const sameStep = (a, b) => {
 
 const ToolMessage = React.memo(function ToolMessage({ step }) {
   const [open, setOpen] = useState(false);
-  const { name, args, result, toolData, state } = step;
+  const { name, args, result, toolData, state, callId } = step;
   const detailId = React.useId();
 
   // Parsing and pretty-printing large JSON results is only needed once the step is expanded,
@@ -97,7 +98,8 @@ const ToolMessage = React.memo(function ToolMessage({ step }) {
   );
 
   return (
-    <Box>
+    // The id lets the rail scroll to this step (focusable by script only).
+    <Box id={callId ? stepDomId(callId) : undefined} tabIndex={callId ? -1 : undefined} sx={{ outline: 'none' }}>
       <ButtonBase
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}

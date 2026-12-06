@@ -551,6 +551,8 @@ CONVERSATION_SAFE_TOOLS = frozenset(
         "ls", "read_file", "grep", "glob",
         "search_knowledge", "get_knowledge_node", "remember", "forget_memory",
         "reflect",
+        # Stock planning tool: the model's own to-do list, no outside content.
+        "write_todos",
     }
 )
 
