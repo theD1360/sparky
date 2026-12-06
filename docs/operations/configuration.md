@@ -118,6 +118,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_SELF_MIN_EVIDENCE` | `2` | Distinct chats a lesson Sparky drew himself (or a fact) needs to become active. A user's own explicit note, and a view Sparky records or states himself, is active after one sighting, in a thread free of outside content. |
 | `SPARKY_SELF_MAX_ITEMS` | `12` | Most lessons and facts from the self-model in each turn's context. |
 | `SPARKY_SELF_MAX_VIEWS` | `10` | Most of Sparky's own views (opinions, interests, traits, values) in each turn's context, strongest and most recent first. |
+| `SPARKY_SELF_DUP_THRESHOLD` | `0.90` | Cosine from which a new self node of the same user and kind counts as the same view and reinforces the existing one (guarded against negation, number and contrary-word differences). High on purpose: a false merge silently drops a distinct view, a missed one leaves a duplicate that `sparky db merge-self-duplicates` can clean (it judges the 0.78-0.90 band). |
 | `SPARKY_SELF_MAX_NODES` | `300` | Self-model items one user may hold. At the cap new ones are refused; merges into existing ones continue. |
 | `SPARKY_SELF_CACHE_TTL_SECONDS` | `300` | Lifetime of each user's cached self-model. |
 | `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbors with weaker connection strength are left out of the context. |

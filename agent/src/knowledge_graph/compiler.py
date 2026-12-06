@@ -551,6 +551,10 @@ CONVERSATION_SAFE_TOOLS = frozenset(
         "ls", "read_file", "grep", "glob",
         "search_knowledge", "get_knowledge_node", "remember", "forget_memory",
         "reflect",
+        # Read-only: returns only text that is ALREADY active (it passed the gate and
+        # the read-time screen, so it is in the prompt anyway); text of pending or
+        # hidden nodes is withheld, so it cannot confirm anything outside content planted.
+        "list_self_model",
         # Stock planning tool: the model's own to-do list, no outside content.
         "write_todos",
     }
@@ -2485,8 +2489,8 @@ class GraphCompiler:
         verdict, ``node.speaker == "assistant"``) marks text the assistant authored
         himself."""
         if await self.store.count_self_nodes(user_id, session=session) >= self_max_nodes():
-            if not await self.store.find_similar(
-                "self", vec, user_id=user_id, node_types=[node.node_type],
+            if not await self.store.find_self_near_duplicate(
+                user_id, node.node_type, node.label, node.summary, vec,
                 session=session,
             ):
                 stats["self_dropped"] += 1
@@ -2503,8 +2507,8 @@ class GraphCompiler:
                 await self.store._find_self_label(
                     user_id, node.node_type, node.label, session=session
                 )
-                or await self.store.find_similar(
-                    "self", vec, user_id=user_id, node_types=[node.node_type],
+                or await self.store.find_self_near_duplicate(
+                    user_id, node.node_type, node.label, node.summary, vec,
                     session=session,
                 )
             )

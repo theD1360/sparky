@@ -47,6 +47,8 @@ def _public(row: Dict[str, Any]) -> Dict[str, Any]:
         "updated_at": updated.isoformat() if hasattr(updated, "isoformat") else updated,
         "evidence_count": row.get("evidence_count", 0),
         "active": bool(row.get("active")),
+        "origin": row.get("origin"),
+        "reason": row.get("reason") or None,
     }
 
 

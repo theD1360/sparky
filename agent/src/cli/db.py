@@ -416,6 +416,60 @@ def merge_duplicates_command(
                 "cleaned" if apply and not dry_run else "found (use --apply to rewrite)")
 
 
+@db.command("merge-self-duplicates")
+def merge_self_duplicates_command(
+    user_id: str = typer.Option(
+        "", "--user-id", help="Only this user's self-model (default: every user)"
+    ),
+    apply: bool = typer.Option(
+        False, "--apply", help="Write the merges (without it nothing changes: dry run)"
+    ),
+):
+    """Merge near-duplicate self-model nodes (same user, same kind).
+
+    Dry run unless --apply. The oldest node of each group is kept: its evidence
+    threads are unioned (a chat counts once), text a user stated explicitly is kept
+    over a reflection's, edges are re-pointed. A pair whose merge would make
+    text from a chat with outside content active is skipped. Pairs above
+    SPARKY_SELF_DUP_THRESHOLD merge; a looser band is put to the same-claim judge
+    (a failing judge never merges). Prints counts and ids only. Idempotent.
+    """
+    from knowledge_graph.maintenance import merge_self_duplicates
+    from knowledge_graph.store import KGStore
+
+    async def _run() -> dict:
+        from commands.handlers.compile_graph import _get_connected_db_manager
+
+        db_manager = await _get_connected_db_manager()
+        try:
+            return await merge_self_duplicates(
+                KGStore(db_manager), user_id or None, dry_run=not apply
+            )
+        finally:
+            await db_manager.close()
+
+    try:
+        report = asyncio.run(_run())
+    except Exception as e:
+        logger.error(f"Self duplicate merge failed: {type(e).__name__}: {e}")
+        raise typer.Exit(1)
+    verb = "Merged" if apply else "Would merge"
+    for p in report["pairs"]:
+        logger.info("%s [%s] user %s: kept %s, removed %s (text: %s)", verb,
+                    p["node_type"], p["user"], p["kept"], p["removed"],
+                    p.get("text_from", "?"))
+    for p in report.get("skipped_pairs", []):
+        logger.info("Skipped [%s] user %s: kept %s, removed %s (%s)", p["node_type"],
+                    p["user"], p["kept"], p["removed"], p.get("reason", "?"))
+    logger.info(
+        "✓ %d self node(s) %s across %d user(s) (judged %d, judge errors %d, "
+        "skipped %d)%s",
+        report["merged"], "merged" if apply else "found", report["users"],
+        report["judged"], report["judge_errors"], report["skipped"],
+        "" if apply else "; dry run, use --apply to write",
+    )
+
+
 @db.command("clean-empty-legacy")
 def clean_empty_legacy_command(
     dry_run: bool = typer.Option(

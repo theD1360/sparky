@@ -34,14 +34,25 @@ from knowledge_graph.schema import (
     subject_key_of,
 )
 from knowledge_graph.self_model import (
+    REASON_CAP,
+    REASON_SCREEN,
     REFLECTION_TYPES,
     SELF_NODE_TYPES,
+    STATUS_ACTIVE,
+    STATUS_HIDDEN,
+    STATUS_PENDING,
     evaluate_gate,
     evidence_summary,
     is_safe_self_text,
     merge_self_provenance,
+    origin_label,
+    pending_reason,
+    same_view_guard,
+    self_dup_threshold,
     self_min_evidence,
+    self_text_hash,
     sort_active,
+    text_is_entitled,
     text_may_be_replaced,
 )
 
@@ -440,10 +451,15 @@ class KGStore:
                 matches = await self._find_self_label(
                     user_id, node_type, label, session=s
                 )
-            if not matches:
-                # Persona and self nodes only ever merge with the same type: a
-                # "goal" must never swallow a "fact", a "lesson" never a
-                # "self_fact".
+            if namespace == "self" and not matches:
+                # The same view in other words: one node per user and kind, however
+                # it is phrased (see ``find_self_near_duplicate``).
+                matches = await self.find_self_near_duplicate(
+                    user_id, node_type, label, summary, embedding, session=s
+                )
+            if not matches and namespace != "self":
+                # Persona nodes only ever merge with the same type: a
+                # "goal" must never swallow a "fact".
                 matches = await self.find_similar(
                     namespace,
                     embedding,
@@ -451,9 +467,7 @@ class KGStore:
                     threshold=threshold,
                     limit=1,
                     node_types=(
-                        [node_type]
-                        if namespace in ("persona", "self")
-                        else _MERGEABLE_TYPES
+                        [node_type] if namespace == "persona" else _MERGEABLE_TYPES
                     ),
                     # A statement about somebody else never merges into the
                     # owner's node (or into another person's), whatever the
@@ -3007,6 +3021,36 @@ class KGStore:
             ).mappings().all()
         return [dict(r) for r in rows]
 
+    async def find_self_near_duplicate(
+        self,
+        user_id: str,
+        node_type: str,
+        label: str,
+        summary: str,
+        embedding: Sequence[float],
+        *,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The user's own self node of the SAME type that says the same thing in
+        other words: cosine above ``self_dup_threshold()`` AND the wording agrees on
+        negation, numbers and contrary words (``same_view_guard``). Never another
+        user's node, never another type. The nearest such node, as a 1-item list."""
+        found = await self.find_similar(
+            "self",
+            embedding,
+            user_id=user_id,
+            threshold=self_dup_threshold(),
+            limit=5,
+            node_types=[node_type],
+            session=session,
+        )
+        mine = " ".join(x for x in (label, summary) if x)
+        for row in found:
+            theirs = " ".join(x for x in (row.get("label"), row.get("summary")) if x)
+            if same_view_guard(mine, theirs):
+                return [row]
+        return []
+
     async def list_self(
         self,
         user_id: str,
@@ -3070,6 +3114,13 @@ class KGStore:
             row["active"] = row["safe"] and evaluate_gate(
                 prov, row.get("node_type"), min_evidence=need
             )
+            row["origin"] = origin_label(prov)
+            if not row["safe"]:
+                row["reason"] = REASON_SCREEN
+            elif not row["active"]:
+                row["reason"] = pending_reason(prov, row.get("node_type"), min_evidence=need)
+            else:
+                row["reason"] = ""
         active = sort_active([r for r in rows if r["active"]])
         pending = sorted(
             [r for r in rows if not r["active"]],
@@ -3093,6 +3144,16 @@ class KGStore:
         first; ``None`` = ``limit``). Rows that fail the safety screen are never
         returned, whatever is stored."""
         rows = await self.list_self(user_id, decay_rate=decay_rate, session=session)
+        shown, _over = self._split_by_cap(rows, limit, view_limit)
+        return shown
+
+    @staticmethod
+    def _split_by_cap(
+        rows: List[Dict[str, Any]], limit: int, view_limit: Optional[int]
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """``(shown, over)``: the active rows the prompt carries (at most ``limit``
+        lessons / facts then ``view_limit`` reflections) and the active rows the caps
+        leave out."""
         active = [r for r in rows if r["active"]]
         views = view_limit if view_limit is not None else limit
         lessons = [r for r in active if r["node_type"] not in REFLECTION_TYPES]
@@ -3106,7 +3167,187 @@ class KGStore:
                 str(r["id"]),
             )
         )
-        return lessons[: max(0, limit)] + reflections[: max(0, views)]
+        lcut, vcut = max(0, limit), max(0, views)
+        return (
+            lessons[:lcut] + reflections[:vcut],
+            lessons[lcut:] + reflections[vcut:],
+        )
+
+    async def inspect_self(
+        self,
+        user_id: str,
+        *,
+        limit: int = 12,
+        view_limit: Optional[int] = None,
+        decay_rate: float = 0.05,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """EVERY self node of ``user_id`` (nobody else's) with a display ``status``:
+        ``active`` (in the prompt), ``pending`` (not activated yet) or ``hidden``
+        (failed the read-time safety screen, or active but left out by the caps), and
+        the ``reason`` when it is not active. Active first (as the prompt orders
+        them), then the capped ones, pending ones by recency, hidden ones last.
+        Read-only. Selection and caps are exactly those of ``active_self``."""
+        rows = await self.list_self(user_id, decay_rate=decay_rate, session=session)
+        shown, over = self._split_by_cap(rows, limit, view_limit)
+        out: List[Dict[str, Any]] = []
+        for r in shown:
+            out.append({**r, "status": STATUS_ACTIVE, "reason": ""})
+        for r in over:
+            out.append({**r, "status": STATUS_HIDDEN, "reason": REASON_CAP})
+        for r in rows:
+            if r["active"]:
+                continue
+            if not r["safe"]:
+                continue
+            out.append({**r, "status": STATUS_PENDING})
+        for r in rows:
+            if not r["safe"]:
+                out.append({**r, "status": STATUS_HIDDEN, "reason": REASON_SCREEN})
+        return out
+
+    async def self_users(self, *, session: Any = None) -> List[str]:
+        """Users that hold at least one self node."""
+        async with self.session(session) as s:
+            rows = await s.execute(
+                text(
+                    "SELECT DISTINCT user_id FROM kg_nodes "
+                    "WHERE namespace = CAST('self' AS kg_namespace) "
+                    "AND user_id IS NOT NULL ORDER BY user_id"
+                )
+            )
+            return [str(r[0]) for r in rows]
+
+    async def self_nodes_with_embedding(
+        self, user_id: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """``user_id``'s self nodes, oldest first, with their embedding (the
+        duplicate cleanup). Nobody else's."""
+        if not user_id:
+            return []
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        """
+                        SELECT id, node_type, label, summary, provenance, created_at,
+                               CAST(embedding AS text) AS emb
+                        FROM kg_nodes
+                        WHERE namespace = CAST('self' AS kg_namespace)
+                          AND user_id = :user_id AND embedding IS NOT NULL
+                          AND node_type = ANY(:types)
+                        ORDER BY created_at, id
+                        """
+                    ),
+                    {"user_id": user_id, "types": list(SELF_NODE_TYPES)},
+                )
+            ).mappings().all()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["embedding"] = [float(x) for x in d.pop("emb").strip("[]").split(",")]
+            out.append(d)
+        return out
+
+    async def merge_self_pair(
+        self,
+        keep: Dict[str, Any],
+        dup: Dict[str, Any],
+        *,
+        expect: Optional[Dict[Any, str]] = None,
+        session: Any = None,
+    ) -> str:
+        """Merge the self node ``dup`` into the (older) ``keep`` of the same user and
+        type: the evidence threads are unioned (a thread counts once), edges are
+        re-pointed, ``keep``'s id survives. The caller holds
+        ``lock_scope("self", user_id)``.
+
+        The surviving TEXT is one that is entitled to be active: text the user stated
+        beats a reflection's (when both are explicit the newer wins, like at write
+        time); otherwise text from a clean sighting beats text seen only in chats
+        with outside content; otherwise ``keep``'s. A pair whose merged node would be
+        active on text that no clean or explicit sighting backs is left alone.
+
+        ``expect`` maps a node id to its ``self_text_hash`` when the pair was judged;
+        a node that changed since is left alone. Returns ``"merged"``, ``"gone"``,
+        ``"changed"`` or ``"skipped"`` (no safe text)."""
+        async with self.session(session) as s:
+            fresh = {
+                r["id"]: dict(r)
+                for r in (
+                    await s.execute(
+                        text(
+                            "SELECT id, user_id, CAST(namespace AS text) AS namespace, "
+                            "node_type, label, summary, provenance FROM kg_nodes "
+                            "WHERE id = ANY(:ids)"
+                        ),
+                        {"ids": [keep["id"], dup["id"]]},
+                    )
+                ).mappings().all()
+            }
+            if keep["id"] not in fresh or dup["id"] not in fresh:
+                return "gone"
+            keep, dup = fresh[keep["id"]], fresh[dup["id"]]
+            if expect and any(
+                self_text_hash(n) != expect.get(n["id"], self_text_hash(n))
+                for n in (keep, dup)
+            ):
+                return "changed"
+            if (
+                keep["namespace"] != "self"
+                or dup["namespace"] != "self"
+                or keep["user_id"] != dup["user_id"]
+                or keep["node_type"] != dup["node_type"]
+            ):
+                raise ValueError("self nodes merge only within one user and one type")
+            kprov, dprov = dict(keep.get("provenance") or {}), dict(dup.get("provenance") or {})
+            ksec, dsec = kprov.get("self") or {}, dprov.get("self") or {}
+            k_exp = evidence_summary(kprov)["explicit"]
+            d_exp = evidence_summary(dprov)["explicit"]
+            k_ok, d_ok = text_is_entitled(ksec), text_is_entitled(dsec)
+            if k_exp and d_exp:
+                take_dup_text = True  # the user's later correction is not lost
+            elif k_exp or d_exp:
+                take_dup_text = d_exp
+            else:
+                take_dup_text = d_ok and not k_ok
+            surviving_ok = (
+                (d_exp or d_ok) if take_dup_text else (k_exp or k_ok)
+            )
+            label, summary = (
+                (dup.get("label"), dup.get("summary")) if take_dup_text
+                else (keep.get("label"), keep.get("summary"))
+            )
+            merged_self = merge_self_provenance(ksec, dsec, replace_text=take_dup_text)
+            if (
+                evaluate_gate({"self": merged_self}, keep["node_type"])
+                and not surviving_ok
+            ):
+                return "skipped"
+            prov = {k: v for k, v in kprov.items() if k != "self"}
+            prov["self"] = merged_self
+            known = [dict(x) for x in (prov.get("sources") or [])]
+            for src in dprov.get("sources") or []:
+                if src not in known:
+                    known.append(dict(src))
+            if known:
+                prov["sources"] = known[-SOURCES_CAP:]
+            for url in dprov.get("source_urls") or []:
+                if url not in (prov.get("source_urls") or []):
+                    prov["source_urls"] = list(prov.get("source_urls") or []) + [url]
+            await self._repoint_edges(s, keep["id"], dup["id"])
+            await s.execute(
+                text(
+                    "UPDATE kg_nodes SET label = :label, summary = :summary, "
+                    "provenance = CAST(:prov AS jsonb), updated_at = now() WHERE id = :id"
+                ),
+                {"label": label, "summary": summary, "prov": json.dumps(prov),
+                 "id": keep["id"]},
+            )
+            await s.execute(
+                text("DELETE FROM kg_nodes WHERE id = :id"), {"id": dup["id"]}
+            )
+            return "merged"
 
     async def mark_thread_tainted(
         self, thread_id: str, source: str = "mcp", *, session: Any = None
