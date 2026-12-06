@@ -288,12 +288,20 @@ thread was free of outside content (see below).
 - `reflect(kind, text, about=None)` records one view deliberately (`kind` is
   `opinion`, `interest`, `trait` or `value`; `text` at most 300 characters).
 - `list_self_model(kind=None)` is read-only: one line per self node of the CURRENT
-  user (never another's, at most 60, active first): kind, status (`active`,
-  `pending` or `hidden`, with the reason: `needs N more chats`, `first seen in a chat
+  user (never another's, at most 60, active first). Every line starts with a short
+  handle (the first 8 hex characters of the node id, longer if two collide) that
+  `forget_memory` accepts. Then: kind, status (`active`, `pending`, `retired` or
+  `hidden`, with the reason: `needs N more chats`, `first seen in a chat
   that read outside content`, `hidden by the safety screen`, `over the display cap`),
   origin (`you told me`, `my own reflection`, `noticed in conversation`), the number
-  of chats behind it, `as of` date and text. **The text is shown only for nodes that
-  are active and pass the read-time screen** (the ones in the prompt, or over its cap).
+  of chats behind it, the dates of those chats (the 3 most recent distinct dates plus
+  `+N earlier`, never chat ids), `as of` date and text. Pending lines end with what
+  would confirm them (`confirms when: seen in N more chats`, or `you express it again
+  in your own words in a chat that has read nothing from outside`). Retired lines show
+  the retire date and reason, after the pending ones; the header counts include them.
+  **The text is shown only for nodes that
+  are active and pass the read-time screen** (the ones in the prompt, or over its cap;
+  for a retired view: only if it was active, and still passes the screen).
   Pending and hidden nodes show `[text withheld until confirmed]`: showing it would let
   Sparky repeat unconfirmed text in a clean chat and so confirm what outside content
   planted. It is offered in the same turns as `reflect` (not unattended or scheduled
@@ -437,15 +445,44 @@ the turn, backend mode, whether shell commands need approval, today's date). The
 come from code at turn time and are never stored in the graph.
 
 **Tools and API.** `search_knowledge` / `get_knowledge_node` include the caller's
-own self nodes, labelled with type and `active` / `pending`. `forget_memory` with
-`about="self"` (or the id of a self node) removes the caller's own self nodes, by id
-or description; another user's are not found. `GET /api/self-model` lists the
-caller's own nodes (`active` and `pending`, with ids and evidence counts, no
+own self nodes, labelled with type and `active` / `pending` (retired ones are not
+returned). `forget_memory` with `about="self"` (or the id of a self node) acts on
+exactly ONE of the caller's own self nodes: by id, by an id prefix of at least 8 hex
+characters (the handle `list_self_model` shows) or by description. When a description
+has several close matches it changes none and lists the candidates (handle, kind,
+status, text only for active ones) and asks for a handle. Another user's nodes are not
+found.
+
+**Retiring.** One of Sparky's OWN views (a reflection type whose text no user stated)
+is not deleted by `forget_memory`: it is *retired*. `provenance.self.retired =
+{at, reason?}` (`reason` is the optional `reason` argument: at most 200 characters,
+first person, through the reflection safety screen, refused if it fails). The node
+keeps its row, embedding and evidence but is never rendered in the prompt, never
+counts as active and does not count toward `SPARKY_SELF_MAX_NODES` (it still counts toward the daily
+new-view limit, so retire-then-reflect cannot evade it). At most `SPARKY_SELF_MAX_RETIRED` (100) are kept per user (the oldest
+are dropped). Retiring is allowed only where `reflect` is (a live, attended,
+non-research turn that used no outside content, never a sub-agent) plus a chat that has
+read nothing from outside at all; learning off does not block it. Retiring and hard
+deletes share a limit of 3 per turn. The compiler cannot undo it: a view it extracts that matches a
+retired node of the same user and kind (same wording or a near duplicate) writes
+nothing (a live match always wins over a retired one) (no node, no evidence). Only a deliberate act brings it back: Sparky calling
+`reflect` with a matching view in a turn of a chat that read nothing from outside (the
+node becomes active again with the new wording and the old marker moves to
+`provenance.self.retired_history`), or a user stating it explicitly. A `reflect` from
+a chat with outside content changes nothing. Lessons, facts and anything a user said
+are still deleted for good (a "forget that" really removes the data; allowed in any
+live turn that read nothing from outside, also with learning off or an earlier page in
+the chat), as are the
+`DELETE` endpoints and user deletion. `merge-self-duplicates` never merges a retired
+node with a live one (reported as skipped). `GET /api/self-model` lists the
+caller's own nodes (`active`, `pending` and `retired` with `retired_at` and
+`retired_reason`, with ids and evidence counts, no
 provenance, user or thread ids or quotes); `DELETE /api/self-model/{id}` removes one of
 the caller's own and emits a `knowledge` event to them. Sub-agents get none of this.
 
 Environment: `SPARKY_SELF_MIN_EVIDENCE` (2), `SPARKY_SELF_MAX_ITEMS` (12),
 `SPARKY_SELF_MAX_VIEWS` (10), `SPARKY_SELF_MAX_NODES` (300),
+`SPARKY_SELF_MAX_RETIRED` (100),
 `SPARKY_SELF_CACHE_TTL_SECONDS` (300; the TTL is the backstop for changes made behind
 the cache's back).
 
@@ -596,6 +633,6 @@ The agent reads and edits memory through five in-process tools (`knowledge_graph
 | `get_knowledge_node(node_id)` | Reads one item in full by id, with the same labels and visibility rules. |
 | `remember(fact, kind="fact", about="user", subject_name="")` | Saves a fact, preference, goal, style or trait about the user right now. Only what the user typed in their own message this turn is accepted. See [Teaching and forgetting](../user-guide/teaching-and-forgetting.md). |
 | `note_finding(title, finding, evidence)` | Keeps a root cause or diagnosis the agent established with tools, for later chats. Private, unverified, never in the per-turn context. See [Findings](#findings-notes-from-tools). Not available in unattended runs or to sub-agents. |
-| `forget_memory(query_or_id, about="user")` | Removes the user's own saved facts, private notes and findings, found by description or id. `about="self"` edits the self-model and is for admins only. |
+| `forget_memory(query_or_id, about="user", reason="")` | Removes the user's own saved facts, private notes and findings, found by description or id. `about="self"` acts on exactly one self-model item (id, id prefix of 8+ hex characters, or description; several close matches change none): Sparky's own views are retired with a dated record (optional `reason`), lessons and user-stated text are deleted. |
 
 The `knowledge` MCP server (`src/tools/knowledge/server.py`, stdio) is separate. It exposes the workflow tools (`save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow`), the prompts listed in [Message middleware and slash commands](message-middleware.md#prompts-bundled-with-sparky) and the resources `knowledge://workflows`, `knowledge://workflow/{workflow_name}` and `knowledge://plans`. It does not search the graph.

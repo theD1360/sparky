@@ -136,6 +136,12 @@ async def test_listing_shows_text_only_for_active_nodes(store, users, live_chat)
     assert "pending" in outside and WITHHELD in outside and "PLANTED-VIEW" not in out
     pend = line_with(out, "needs 1 more chat")
     assert "pending" in pend and WITHHELD in pend and "noticed in conversation" in pend
+    assert "seen in 1 of 2 chats needed" in pend and "0 chat(s)" not in pend
+    for heading in ("Active lessons and facts (", "Active views (", "Pending:", "Hidden:", "Retired:"):
+        assert heading in out
+    assert out.index("Active lessons") < out.index("Active views") < out.index("Pending:") \
+        < out.index("Hidden:") < out.index("Retired:")
+    assert "shown in your prompt)" in out and out.rstrip().endswith("(none)")
     assert "PENDING-LESSON" not in out
     hidden = line_with(out, "hidden by the safety screen")
     assert "hidden" in hidden and WITHHELD in hidden and "HIDDEN-LESSON" not in out
@@ -169,18 +175,20 @@ async def test_listing_orders_active_first_then_pending_caps_lines_and_filters_k
     await put(store, "bob", "lesson", "Pending first by time", unit(1), prov("t1"))
     await put(store, "bob", "value", "I care about being exact", unit(2), prov("t2", reflected=True))
     out = await listing(store)
-    lines = out.splitlines()[1:]
+    lines = [ln for ln in out.splitlines()[1:] if ln.startswith("- ")]
     assert "active" in lines[0] and "pending" in lines[1]
     only = await listing(store, kind="trait")
-    assert len(only.splitlines()) == 1  # header only
+    assert "showing only trait: 0 row(s)" in only
+    assert not [ln for ln in only.splitlines() if ln.startswith("- ")]
+    assert "1 active, 1 pending" in only  # totals stay global
     assert "value | active" in await listing(store, kind="value")
     assert (await listing(store, kind="nonsense")).startswith("Error: kind must be")
 
     for i in range(70):
         await insert(store, "bob", "lesson", f"Bulk lesson {i}", unit(100 + i), prov(f"b{i}"))
     big = await listing(store)
-    assert len(big.splitlines()) == 1 + sm_lines() + 1
-    assert big.splitlines()[-1].endswith("more not shown.")
+    assert len([ln for ln in big.splitlines() if ln.startswith("- ")]) == sm_lines()
+    assert big.splitlines()[-1].endswith("more not listed")
 
 
 def sm_lines():

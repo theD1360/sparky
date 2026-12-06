@@ -251,7 +251,7 @@ def test_provenance_merge_dedups_per_thread_and_flags_are_sticky():
     second = sm.self_sighting("t1", explicit=True, as_of="2026-12-05", verified=False)
     third = sm.self_sighting("t2")
     merged = sm.merge_self_provenance(sm.merge_self_provenance(first, second), third)
-    assert merged["contribs"] == [
+    assert [{k: v for k, v in c.items() if k != "at"} for c in merged["contribs"]] == [
         {"thread_id": "t1", "explicit": True, "reflected": True, "clean": True},
         {"thread_id": "t2", "explicit": False, "reflected": False, "clean": True},
     ]
@@ -694,6 +694,11 @@ class ToolCompiler:
         self.self_calls = []
         self.reflections = []
         self.changed = []
+        self.removal_error = None
+
+    async def check_self_removal(self, thread_id):
+        if self.removal_error:
+            raise CompileError(self.removal_error)
 
     async def remember_self(self, user_id, fact, *, thread_id=None):
         self.self_calls.append((user_id, fact))
@@ -1000,14 +1005,14 @@ async def test_forget_self_node_removes_only_the_callers_own_nodes():
 
 async def test_forget_self_by_description_is_scoped_to_the_caller_and_needs_no_role():
     store = ToolStore()
-    store.add("cy", "I like graphs", "interest", "I like graphs.")
-    own = store.add("bob", "I like graphs", "interest", "I like graphs.")
+    store.add("cy", "I like graphs", "lesson", "I like graphs.")
+    own = store.add("bob", "I like graphs", "lesson", "I like graphs.")
     tools, _, comp, tok = tools_for("bob", store)  # a plain user, no admin role anywhere
     try:
         out = await tools["forget_memory"].ainvoke({"query_or_id": "graphs", "about": "self"})
     finally:
         reset(tok)
-    assert "Removed 1 item(s)" in out and "[interest]" in out
+    assert "Removed 1 item(s)" in out and "[lesson]" in out
     assert store.deleted == [("bob", own)] and len(store.self_nodes["cy"]) == 1
 
 
