@@ -103,6 +103,11 @@ LINK_SHORT_CHARS = 60
 # (see ``self_dup_threshold``) and one a judge may be asked about (the CLI cleanup).
 DEFAULT_SELF_DUP_THRESHOLD = 0.90
 SELF_DUP_JUDGE_FLOOR = 0.78
+# Lower cosine from which a new view is the SAME view as one already recorded from the
+# SAME chat (the ``reflect`` tool and the background compiler both write one chat's
+# thought, in different words; see ``self_same_chat_merge``).
+SELF_SAME_CHAT_MERGE = 0.84
+SELF_SAME_CHAT_MERGE_RANGE = (0.80, 0.88)
 # Views of the strongest standing that stay in the prompt on every turn (stable core),
 # and the most tension partners a turn may bring in to complete a pair.
 SELF_PINNED_VIEWS = 3
@@ -322,6 +327,38 @@ def self_dup_threshold() -> float:
     except ValueError:
         return DEFAULT_SELF_DUP_THRESHOLD
     return value if 0.0 < value <= 1.0 else DEFAULT_SELF_DUP_THRESHOLD
+
+
+def self_same_chat_merge() -> float:
+    """Cosine from which a new view merges into a live view of the same user and kind
+    that was recorded from the SAME chat (``SPARKY_SELF_SAME_CHAT_MERGE``, clamped to
+    0.80-0.88). Cross-chat duplicates keep the stricter ``self_dup_threshold``."""
+    lo, hi = SELF_SAME_CHAT_MERGE_RANGE
+    try:
+        value = float(os.getenv("SPARKY_SELF_SAME_CHAT_MERGE") or SELF_SAME_CHAT_MERGE)
+    except ValueError:
+        return SELF_SAME_CHAT_MERGE
+    if value != value:  # NaN
+        return SELF_SAME_CHAT_MERGE
+    return min(hi, max(lo, value))
+
+
+def self_chat_of(thread_id: Any) -> str:
+    """The chat a thread id belongs to (a task thread ``<chat>:task:<id>`` is its chat)."""
+    return str(thread_id or "").split(":task:", 1)[0]
+
+
+def provenance_chats(provenance: Optional[Dict[str, Any]]) -> Set[str]:
+    """Every chat a self node's provenance records: the top-level ``thread_id``,
+    ``sources[].thread_id`` and ``self.contribs[].thread_id``."""
+    prov = provenance if isinstance(provenance, dict) else {}
+    ids = [prov.get("thread_id")]
+    ids += [x.get("thread_id") for x in prov.get("sources") or [] if isinstance(x, dict)]
+    ids += [
+        c.get("thread_id") for c in self_section(prov).get("contribs") or []
+        if isinstance(c, dict)
+    ]
+    return {self_chat_of(t) for t in ids if t}
 
 
 def self_max_nodes() -> int:

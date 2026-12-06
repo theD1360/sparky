@@ -60,7 +60,10 @@ from knowledge_graph.self_model import (
     origin_label,
     pending_reason,
     same_view_guard,
+    provenance_chats,
+    self_chat_of,
     self_dup_threshold,
+    self_same_chat_merge,
     self_min_evidence,
     self_text_hash,
     sort_active,
@@ -431,6 +434,7 @@ class KGStore:
         private: bool = False,
         merge_into: Optional[uuid.UUID] = None,
         unretire: bool = False,
+        same_chat: bool = False,
         session: Any = None,
     ) -> Tuple[uuid.UUID, bool]:
         """Insert a node, or merge into a near-duplicate. Returns (id, created).
@@ -439,6 +443,12 @@ class KGStore:
         unless ``unretire`` is set (a deliberate ``reflect`` in a clean chat) or the
         sighting is a user's explicit statement: it then becomes live again with the
         new wording and ``retired`` moves to ``retired_history``.
+
+        ``same_chat`` (self scope, with ``merge_into``) marks a merge into a view
+        recorded from this very chat (``find_self_same_chat``): the sighting is
+        merged like any other (evidence is per thread, so a second sighting from
+        one chat adds none), but the wording is only replaced by the assistant's own
+        reflection over text it did not write itself; never concatenated.
 
         ``merge_into`` is a node of the SAME scope the caller (the compiler's
         same-claim judge) decided is the same claim: the new sighting merges
@@ -536,6 +546,24 @@ class KGStore:
                             old_prov.get("self"), provenance.get("self"), node_type
                         )
                     )
+                    if replaced and same_chat:
+                        # One chat, one thought: the first wording stays unless the
+                        # assistant's own reflection comes over noticed text.
+                        # (the compiler also marks assistant-quoted views as reflected;
+                        # what tells the tool's own write apart is its source tag)
+                        # Text first seen only in chats with outside content is never
+                        # entitled: a clean sighting replaces it (as the ordinary merge
+                        # does), or it would go live with that wording.
+                        replaced = bool(
+                            not text_is_entitled(old_prov.get("self"))
+                            or (
+                                provenance.get("source") == "reflect"
+                                and not any(
+                                    isinstance(x, dict) and x.get("source") == "reflect"
+                                    for x in old_prov.get("sources") or []
+                                )
+                            )
+                        )
                     previous = None
                     if replaced and (
                         (match.get("label") or "") != (label or "")
@@ -646,7 +674,7 @@ class KGStore:
             else "user_id IS NULL"
         )
         params: Dict[str, Any] = {"id": node_id, "namespace": namespace}
-        if namespace == "persona" or private:
+        if namespace in ("persona", "self") or private:
             params["user_id"] = user_id
         async with self.session(session) as s:
             rows = (
@@ -3186,6 +3214,45 @@ class KGStore:
                     return [row]  # a live match always wins over a retired one
                 retired_hit = retired_hit or row
         return [retired_hit] if retired_hit else []
+
+    async def find_self_same_chat(
+        self,
+        user_id: str,
+        node_type: str,
+        label: str,
+        summary: str,
+        embedding: Sequence[float],
+        thread_id: Optional[str],
+        *,
+        session: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        """A LIVE self node of this user and kind recorded from the SAME chat as
+        ``thread_id`` (any of ``thread_id``, ``sources[]`` or ``self.contribs[]`` of
+        its provenance; a task thread counts as its chat) whose cosine is at least
+        ``self_same_chat_merge()`` and whose wording agrees (``same_view_guard``).
+        Never another user's node, never another kind, never a retired one."""
+        if not user_id or not thread_id:
+            return None
+        if embedding is None or not any(embedding):
+            return None  # a zero vector has a NaN cosine, which Postgres ranks highest
+        chat = self_chat_of(thread_id)
+        if not chat:  # a thread id that is only a task suffix names no chat
+            return None
+        threshold = self_same_chat_merge()
+        found = await self.find_similar(
+            "self", embedding, user_id=user_id, threshold=threshold - 1e-9, limit=20,
+            node_types=[node_type], session=session,
+        )
+        mine = " ".join(x for x in (label, summary) if x)
+        for row in found:  # nearest first
+            if is_retired(row.get("provenance")):
+                continue
+            if chat not in provenance_chats(row.get("provenance")):
+                continue
+            theirs = " ".join(x for x in (row.get("label"), row.get("summary")) if x)
+            if same_view_guard(mine, theirs):
+                return row
+        return None
 
     async def find_self_existing(
         self,
