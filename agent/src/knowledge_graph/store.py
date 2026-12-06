@@ -4348,6 +4348,26 @@ class KGStore:
             ).mappings().all()
         return [dict(r) for r in rows]
 
+    async def grounding_recent_turns(
+        self, user_id: str, since: Any, *, limit: int = 5, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """``user_id``'s newest rows (since ``since``, nobody else's) with at least one identifier:
+        ``{created_at, clean_chat, items}`` (resumed, partial turns excluded)."""
+        if not user_id:
+            return []
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT created_at, clean_chat, items FROM turn_grounding "
+                        "WHERE user_id = :u AND created_at >= :since AND identifiers > 0 AND NOT partial "
+                        "ORDER BY created_at DESC, id LIMIT :lim"
+                    ),
+                    {"u": user_id, "since": since, "lim": max(int(limit), 1)},
+                )
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
     async def delete_grounding_for_chat(self, chat_id: str, *, session: Any = None) -> int:
         """Delete every grounding row of this chat (its task threads count as the chat)."""
         if not chat_id:

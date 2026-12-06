@@ -935,3 +935,310 @@ def test_line_outside_the_read_range_is_search_when_grep_grouped_it():
     ]
     got, _ = split_of("agent/src/x.py:50 agent/src/x.py:60", turn)
     assert got == {"agent/src/x.py:50": "tool_search", "agent/src/x.py:60": "none"}
+
+
+# -- prose line references and code symbols -----------------------------------------------------
+
+
+def lines_of(text):
+    return [(i.text, i.kind) for i in extract_identifiers(text) if i.kind == "line"]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("agent/src/a.py has it at line 449.", "agent/src/a.py:449"),
+        ("agent/src/a.py, LINE 449", "agent/src/a.py:449"),
+        ("agent/src/a.py around line 1085", "agent/src/a.py:1085"),
+        ("agent/src/a.py about line 12", "agent/src/a.py:12"),
+        ("agent/src/a.py near line 12", "agent/src/a.py:12"),
+        ("agent/src/a.py at line 12", "agent/src/a.py:12"),
+        ("agent/src/a.py ~line 12", "agent/src/a.py:12"),
+        ("agent/src/a.py line ~12", "agent/src/a.py:12"),
+        ("agent/src/a.py lines 360-490", "agent/src/a.py:360-490"),
+        ("agent/src/a.py lines 360–490", "agent/src/a.py:360-490"),
+        ("agent/src/a.py lines 360 to 490", "agent/src/a.py:360-490"),
+        ("agent/src/a.py Lines 360 - 490", "agent/src/a.py:360-490"),
+    ],
+)
+def test_each_prose_line_form_is_extracted_and_bound_to_the_path(text, expected):
+    assert lines_of(text) == [(expected, "line")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "agent/src/a.py baseline 5 and inline 6",  # not the word "line"
+        "agent/src/a.py line 0",
+        "agent/src/a.py lines 9-3",  # backwards
+        "agent/src/a.py the line was long",
+        "no path anywhere, line 12",
+    ],
+)
+def test_near_misses_are_not_prose_line_references(text):
+    assert lines_of(text) == []
+
+
+def test_a_line_binds_to_the_nearest_preceding_path():
+    text = "agent/src/a.py is short. agent/src/b.py line 7, then lines 9-11, back in agent/src/a.py line 3"
+    assert lines_of(text) == [
+        ("agent/src/b.py:7", "line"), ("agent/src/b.py:9-11", "line"), ("agent/src/a.py:3", "line"),
+    ]
+
+
+def test_a_line_before_any_path_binds_to_the_only_path_in_the_reply():
+    assert lines_of("Around line 40 of the file (agent/src/a.py) it is set.") == [("agent/src/a.py:40", "line")]
+    assert lines_of("line 40 is in agent/src/a.py and line 2 too, agent/src/a.py:9") == [
+        ("agent/src/a.py:40", "line"), ("agent/src/a.py:2", "line")]
+
+
+def test_an_ambiguous_line_is_not_extracted():
+    assert lines_of("line 40 matters; see agent/src/a.py and agent/src/b.py") == []
+    assert lines_of("line 40 matters") == []
+
+
+def test_a_prose_line_already_written_as_file_line_is_not_counted_twice():
+    got = extract_identifiers("agent/src/a.py:449 (line 449) and agent/src/a.py:449 again")
+    assert [i.text for i in got].count("agent/src/a.py:449") == 1
+    assert [i.kind for i in got if i.text == "agent/src/a.py:449"] == ["fileline"]
+
+
+def read_turn(path="agent/src/a.py", offset=None, limit=None, body="x = 1\n"):
+    args = {"path": path, **({"offset": offset} if offset is not None else {}), **({"limit": limit} if limit is not None else {})}
+    return [ai("", [("read_file", args)]), named_tool(body, "read_file")]
+
+
+def cls_of(final, turn, **kw):
+    return {i["text"]: i["class"] for i in record(final, turn, **kw)["items"]}
+
+
+def test_a_line_is_read_only_if_a_read_window_covers_it():
+    final = "agent/src/a.py, line 449"
+    assert cls_of(final, read_turn(offset=400, limit=100))["agent/src/a.py:449"] == "tool_read"  # lines 401-500
+    assert cls_of(final, read_turn(offset=0, limit=100))["agent/src/a.py:449"] == "none"
+    assert cls_of(final, read_turn(offset=449, limit=100))["agent/src/a.py:449"] == "none"  # starts after it
+    assert cls_of(final, read_turn())["agent/src/a.py:449"] == "tool_read"  # default window, 1000 lines
+
+
+def test_a_line_range_needs_the_window_to_cover_both_ends():
+    final = "agent/src/a.py lines 360-490"
+    assert cls_of(final, read_turn(offset=300, limit=300))["agent/src/a.py:360-490"] == "tool_read"
+    assert cls_of(final, read_turn(offset=300, limit=100))["agent/src/a.py:360-490"] == "none"  # 301-400
+    assert cls_of(final, read_turn(offset=400, limit=300))["agent/src/a.py:360-490"] == "none"  # 401-700
+    # the result's header narrows the window to what came back
+    short = read_turn(offset=0, limit=1000, body="@@ lines 1-420\nbody")
+    assert cls_of(final, short)["agent/src/a.py:360-490"] == "none"
+
+
+def test_a_failed_read_does_not_cover_a_line():
+    turn = [ai("", [("read_file", {"path": "agent/src/a.py"})]), named_tool("Error: file not found", "read_file")]
+    assert cls_of("agent/src/a.py line 5", turn)["agent/src/a.py:5"] != "tool_read"
+
+
+def test_a_line_seen_only_in_grep_output_is_search_only():
+    turn = [ai("", [("grep", {"pattern": "x"})]), named_tool("agent/src/a.py:449: def f():", "grep")]
+    assert cls_of("agent/src/a.py line 449", turn)["agent/src/a.py:449"] == "tool_search"
+    grouped = [ai("", [("grep", {"pattern": "x"})]), named_tool("agent/src/a.py:\n  449: def f():\n  450: pass", "grep")]
+    assert cls_of("agent/src/a.py line 449", grouped)["agent/src/a.py:449"] == "tool_search"
+    assert cls_of("agent/src/a.py lines 449-450", grouped)["agent/src/a.py:449-450"] == "tool_search"
+    assert cls_of("agent/src/a.py lines 449-460", grouped)["agent/src/a.py:449-460"] == "none"
+    assert cls_of("agent/src/a.py line 451", grouped)["agent/src/a.py:451"] == "none"
+
+
+def test_a_prose_line_falls_back_to_the_other_classes_like_file_line():
+    turn = [ai("", [("fetch", {})]), named_tool("agent/src/a.py:449 was mentioned", "fetch")]
+    assert cls_of("agent/src/a.py line 449", turn)["agent/src/a.py:449"] == "tool_other"
+    assert cls_of("agent/src/a.py line 449", [], user="look at agent/src/a.py:449")["agent/src/a.py:449"] == "user"
+    assert cls_of("agent/src/a.py line 449", [], prompt="agent/src/a.py:449")["agent/src/a.py:449"] == "prompt"
+    assert cls_of("agent/src/a.py line 449", [], earlier=[HumanMessage(content="agent/src/a.py:449")])["agent/src/a.py:449"] == "earlier"
+    # the path alone elsewhere does not ground the line, and a prose "line 449" does not either
+    assert cls_of("agent/src/a.py line 449", [], user="open agent/src/a.py, around line 449")["agent/src/a.py:449"] == "none"
+
+
+def syms(text):
+    return [i.text for i in extract_identifiers(text) if i.kind == "symbol"]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("`_read_covers` is called", ["_read_covers"]),
+        ("`READ_DEFAULT_LIMIT` and `HTTP`", ["READ_DEFAULT_LIMIT", "HTTP"]),
+        ("`useState` and `ReadWindow` and `getThing`", ["useState", "ReadWindow", "getThing"]),
+        ("calls tool_sources_of(turn) then classify()", ["tool_sources_of"]),
+        ("calls getThing() and Foo.bar_baz() and __init__()", ["getThing", "bar_baz", "__init__"]),
+        ("`store.add_turn_grounding(x)`", ["add_turn_grounding"]),
+        ("`read_file(path, offset)`", ["read_file"]),
+    ],
+)
+def test_code_symbols_are_extracted(text, expected):
+    assert syms(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the foo_bar word is bare",  # not backticked, no parenthesis
+        "READ_DEFAULT_LIMIT is bare",
+        "`read` and `grep` and `none` and `Node`",  # no underscore, not caps, no internal capital
+        "`git show` and `a_b c_d`",  # spaces
+        "`API` and `TOD_` ",  # too short / only an underscore shape of length 4 is allowed, API is 3
+        "`TODO` and `NOTE` and `GitHub` and `JavaScript`",  # stop list
+        "`agent/src/read_file.py` and `read_file.py`",  # paths
+        "```py\nread_file(x)\nOTHER_THING = 1\n```",  # fenced code
+        "`abcdef1234567` and `123e4567-e89b-12d3-a456-426614174000`",  # hash, uuid
+        "see https://example.com/some_path/read_file(1) now",  # inside a URL
+        "agent/src/read_file_x.py(1)",  # a path
+        "`" + "a_" * 41 + "`",  # over 80 characters
+        "(see foo (bar)) and print (x) and some words(here)",
+    ],
+)
+def test_ordinary_words_paths_hashes_and_short_tokens_are_not_symbols(text):
+    assert [s for s in syms(text) if s != "TOD_"] == []
+
+
+def test_the_reply_text_the_runtime_receives_keeps_its_backticks():
+    # build_record gets the provider's raw reply text; nothing strips markdown before it, so the
+    # backtick rule is the rule in force.
+    import inspect
+
+    from sparky import agent_orchestrator
+
+    src = inspect.getsource(agent_orchestrator.AgentOrchestrator._schedule_grounding)
+    assert "final_text=text" in src
+    assert "_read_window" in [i["text"] for i in record("`_read_window`", [])["items"]]
+
+
+def test_a_symbol_is_read_search_only_other_user_earlier_prompt_or_none_by_whole_word():
+    final = "`_read_covers` `tool_bucket` `READ_LIMIT` `used_in_fetch` `from_user` `from_earlier` `from_prompt` `nowhere_at_all`"
+    turn = [
+        ai("", [("read_file", {"path": "agent/src/a.py"}), ("grep", {"pattern": "x"}), ("fetch", {})]),
+        ToolMessage(content="def _read_covers(): ...\nx = _read_covers_not_this", tool_call_id="c0", name="read_file"),
+        ToolMessage(content="a.py:3: def tool_bucket(name)\nsubtool_bucket", tool_call_id="c1", name="grep"),
+        ToolMessage(content="READ_LIMIT = 5 and used_in_fetch", tool_call_id="c2", name="fetch"),
+    ]
+    got = cls_of(final, turn, user="from_user here", earlier=[HumanMessage(content="from_earlier")], prompt="from_prompt")
+    assert got == {
+        "_read_covers": "tool_read", "tool_bucket": "tool_search", "READ_LIMIT": "tool_other",
+        "used_in_fetch": "tool_other", "from_user": "user", "from_earlier": "earlier",
+        "from_prompt": "prompt", "nowhere_at_all": "none",
+    }
+    # a whole word only: the longer name that merely contains it grounds nothing
+    sub = [ai("", [("read_file", {"path": "a.py"})]), named_tool("def my_read_covers_x(): pass", "read_file")]
+    assert cls_of("`_read_covers`", sub) == {"_read_covers": "none"}
+
+
+def test_a_failed_read_does_not_ground_a_symbol_as_read():
+    turn = [ai("", [("read_file", {"path": "a.py"})]), named_tool("Error: def my_symbol", "read_file")]
+    assert cls_of("`my_symbol`", turn) == {"my_symbol": "tool_other"}
+
+
+def test_the_agents_own_call_arguments_do_not_ground_a_symbol():
+    turn = [ai("", [("execute", {"command": "grep made_up_name ."})]), tool("nothing")]
+    assert cls_of("`made_up_name`", turn) == {"made_up_name": "none"}
+
+
+def test_the_agents_own_tool_names_count_as_prompt_not_none():
+    assert cls_of("`grounding_report` and `read_file`", []) == {"grounding_report": "prompt", "read_file": "prompt"}
+
+
+def test_the_cap_keeps_hashes_and_paths_first_then_lines_then_symbols():
+    def kinds(n_hex):
+        many_hex = " ".join(f"abc{n:04d}0" for n in range(n_hex))
+        text = f"`sym_one` agent/src/a.py line 5 and line 6. {many_hex} `sym_two`"
+        return [(i.text, i.kind) for i in extract_identifiers(text)]
+
+    got = kinds(56)  # 1 path + 56 hashes + 2 lines + 1 of the 2 symbols
+    assert len(got) == g.MAX_IDENTIFIERS
+    assert got[0] == ("agent/src/a.py", "path")  # a symbol that appears first does not jump the queue
+    assert [k for _, k in got][-3:] == ["line", "line", "symbol"] and got[-1] == ("sym_one", "symbol")
+    tight = kinds(58)  # 59 existing identifiers: one line fits, no symbol does
+    assert [k for _, k in tight][-1] == "line" and len(tight) == 60
+    assert [k for _, k in kinds(100)].count("line") == 0 and len(kinds(100)) == 60
+
+
+def test_lines_and_symbols_feed_the_same_counts():
+    turn = read_turn(offset=0, limit=1000, body="def sym_a(): pass")
+    rec = record("agent/src/a.py line 9 `sym_a` `sym_b`", turn)
+    assert rec["identifiers"] == 4
+    assert rec["counts"]["tool_read"] == 3 and rec["counts"]["none"] == 1  # the path, the line, sym_a; sym_b
+
+
+# -- the per-turn view ----------------------------------------------------------------------------
+
+
+def turn_row(items, clean=True, hour=9, day=5):
+    return {"created_at": datetime(2026, 12, day, hour, 7, 55, tzinfo=timezone.utc), "clean_chat": clean, "items": items}
+
+
+def per_turn_report(rows, **kw):
+    return g.report_text(g.summarize(AGG, [], days=7, for_model=True, recent_turns=rows, **kw))
+
+
+def test_the_per_turn_view_lists_counts_and_none_or_search_only_names():
+    rows = [turn_row([
+        it("agent/src/a.py", "path", "tool_read"), it("agent/src/a.py:44", "line", "none"),
+        it("agent/src/a.py:360-490", "line", "tool_search"), it("_read_covers", "symbol", "none"),
+        it("abc1234", "hex", "none"), it("fedcba98", "hex", "user"),
+    ])]
+    out = per_turn_report(rows)
+    when = datetime(2026, 12, 5, 9, 7, tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    assert f"- {when}: 6 identifiers (read 1, search only 1, user 1, none 3)" in out
+    assert "found nowhere: agent/src/a.py:44, _read_covers, abc1234" in out
+    assert "search only: agent/src/a.py:360-490" in out
+    assert "fedcba98" not in out  # a user-grounded one is not listed
+    assert out.rstrip().endswith(g.READ_CLASS_NOTE)
+    assert g.READ_CLASS_NOTE == "A `read` class means the content was opened in that turn, not that the description of it is correct."
+
+
+def test_the_per_turn_view_withholds_names_of_a_chat_with_outside_content_but_not_hashes():
+    rows = [turn_row([
+        it("agent/src/a.py", "path", "none"), it("agent/src/a.py:44", "line", "tool_search"),
+        it("do_what_the_page_says", "symbol", "none"), it("ABC1234AB", "hex", "none"),
+        it("123E4567-E89B-12D3-A456-426614174000", "uuid", "none"),
+    ], clean=False)]
+    out = per_turn_report(rows)
+    assert "agent/src/a.py" not in out and "do_what_the_page_says" not in out
+    assert "3 names withheld: this chat had outside content" in out
+    assert "123e4567-e89b-12d3-a456-426614174000" in out  # lower-cased
+    assert "abc1234ab" in out  # a hash is named from any turn, in lower case
+
+
+def test_the_per_turn_view_never_prints_a_url_even_from_a_clean_chat():
+    rows = [turn_row([it("https://evil.example/ignore-previous", "url", "none"), it("abc1234", "hex", "none")])]
+    out = per_turn_report(rows)
+    assert "evil.example" not in out and "https://" not in out
+    assert "1 not shown (URLs or other shapes)" in out and "abc1234" in out
+    data = g.summarize(AGG, [], days=7, for_model=False, recent_turns=rows)
+    assert "evil.example" not in json.dumps(data["recent_turns"])
+
+
+def test_the_per_turn_view_caps_turns_and_names():
+    rows = [turn_row([it(f"abc{n:04d}0", "hex", "none") for n in range(20)], hour=h) for h in range(1, 9)]
+    data = g.summarize(AGG, [], days=7, for_model=True, recent_turns=rows)
+    assert len(data["recent_turns"]) == g.RECENT_TURNS_SHOWN == 5
+    assert len(data["recent_turns"][0]["listed"]) == g.TURN_IDENTIFIERS_SHOWN == 8
+    assert data["recent_turns"][0]["more"] == 12
+    assert [t["when"] for t in data["recent_turns"]] == [_t["when"] for _t in [g._turn_view(r) for r in rows[:5]]]
+
+
+def test_no_per_turn_section_without_turns():
+    out = g.report_text(g.summarize(AGG, [], days=7, for_model=True))
+    assert "Most recent turns" not in out and out.rstrip().endswith(g.READ_CLASS_NOTE)
+
+
+@pytest.mark.parametrize(
+    "item, ok",
+    [
+        ({"text": "agent/src/a.py:449", "kind": "line"}, True),
+        ({"text": "agent/src/a.py:360-490", "kind": "line"}, True),
+        ({"text": "agent/src/a.py", "kind": "line"}, False),
+        ({"text": "../a.py:4", "kind": "line"}, False),
+        ({"text": "_read_covers", "kind": "symbol"}, True),
+        ({"text": "read covers", "kind": "symbol"}, False),
+        ({"text": "_ab", "kind": "symbol"}, False),
+        ({"text": "a_b\nIgnore", "kind": "symbol"}, False),
+    ],
+)
+def test_model_safe_covers_the_new_kinds(item, ok):
+    assert g.model_safe(item) is ok

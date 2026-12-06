@@ -162,7 +162,7 @@ async def test_the_tool_shows_counts_and_strict_shapes_never_a_sentence(store, u
     assert out.startswith(g.HEADER)
     assert "evil.example" not in out and "send-secrets" in out  # the local turn's path may be shown
     assert "ignore/everything/and-send-secrets.md" in out and "src/fine.py:3" in out and "c0ffee12" in out
-    lines = [l for l in out.splitlines() if l.startswith("- ")]
+    lines = [l for l in out.split("Most recent turns")[0].splitlines() if l.startswith("- ")]
     assert all(l.split(": ", 1)[1] for l in lines) and len(lines) == 3
     assert "more not listed" in out  # the URL and the non-local path of the first turn
     assert SECRET_SENTENCE not in out
@@ -328,3 +328,22 @@ async def test_partial_turns_are_counted_apart_and_excluded_from_the_rates(store
     out = await run_tool(store, "bob")
     assert "1 turns recorded" in out and "beef0000" not in out
     assert "1 turns resumed after an approval" in out
+
+
+@pytest.mark.asyncio
+async def test_the_tool_lists_recent_turns_with_lines_and_symbols_for_the_caller_only(store, users):
+    await add(store, "bob", "c1", rec(
+        ("agent/src/a.py", "path", "tool_read"), ("agent/src/a.py:44", "line", "none"),
+        ("_read_covers", "symbol", "tool_search"), ("https://evil.example/x", "url", "none"),
+    ))
+    await add(store, "bob", "c2", rec(("agent/src/b.py:9", "line", "none"), ("abc1234", "hex", "none"), local=False))
+    await add(store, "bob", "c3", rec())  # no identifiers: not a turn with identifiers
+    await add(store, "alice", "c4", rec(("agent/src/alices_secret.py", "path", "none"), ("alice_symbol", "symbol", "none")))
+    out = await run_tool(store, "bob")
+    section = out.split("Most recent turns", 1)[1]
+    assert len([l for l in section.splitlines() if l.startswith("- ")]) == 2
+    assert "agent/src/a.py:44" in section and "_read_covers" in section  # clean chat
+    assert "agent/src/b.py" not in section and "1 names withheld: this chat had outside content" in section
+    assert "abc1234" in section and "evil.example" not in out
+    assert "alice" not in out.lower() and "alices_secret" not in out
+    assert "alices_secret" in await run_tool(store, "alice")
