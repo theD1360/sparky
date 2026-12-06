@@ -676,8 +676,10 @@ def _my_self_model() -> List[str]:
         f"- The gates in one sentence: \"{runtime_status.GATES_SENTENCE}\"",
         f"- The status block shows: the model (live chats also `{runtime_status.LAST_REPLY_LABEL}`), the turn "
         "kind, whether learning is on, whether the chat and the turn so far read outside content (first tool "
-        "name only), a speaker line when the chat is with a delegate, and a limit line only once a limit "
-        "is reached.",
+        "name only), a speaker line when the chat is with a delegate, a line of three counts (read, search "
+        "only, found nowhere) for the citations of my last checked reply in this chat, only when some were "
+        "found by a search only or nowhere (never their text; `grounding_report` names them), and a limit "
+        "line only once a limit is reached.",
         "- The safety screen's rules are deliberately not documented here. When it refuses something I "
         "wrote with `reflect`, `remember` (about self), a retire reason or a link note, the message names "
         f"one coarse reason, one of {_code(sorted(sm.SCREEN_REASONS))}, as a fixed sentence and the field "

@@ -1306,3 +1306,41 @@ def test_a_quoted_example_line_reference_is_not_extracted(text):
 
 def test_an_unquoted_line_reference_is_still_extracted_next_to_a_quoted_one():
     assert lines_of('agent/src/a.py: not "line 9" but line 449') == [("agent/src/a.py:449", "line")]
+
+
+def _src(reads, search=""):
+    return g.ToolSources(
+        results={"read": "", "search": search, "other": ""},
+        args={"read": "", "search": "", "other": ""},
+        reads=reads,
+    )
+
+
+def _bare(kind, text, sources):
+    return g._classify_tool(Identifier(text, kind), sources, ())
+
+
+def test_a_bare_filename_matches_the_one_file_of_that_name_by_its_read_window():
+    src = _src([("/agent/src/sparky/grounding.py", 260, 50)])  # lines 261-310
+    assert _bare("fileline", "grounding.py:271", src) == "tool_read"
+    assert _bare("line", "grounding.py:271-304", src) == "tool_read"
+    assert _bare("fileline", "grounding.py:400", src) != "tool_read"
+    # the same file in a search listing and a read is still one file
+    both = _src([("/agent/src/sparky/grounding.py", 0, 10)], search="agent/src/sparky/grounding.py:5: x")
+    assert _bare("fileline", "grounding.py:5", both) == "tool_read"
+
+
+def test_a_bare_filename_with_two_files_of_that_name_matches_no_read():
+    src = _src([("/agent/src/a/grounding.py", 0, 1000)], search="agent/src/b/grounding.py:3: x")
+    assert _bare("path", "grounding.py", src) != "tool_read"
+    two_reads = _src([("/agent/src/a/grounding.py", 0, 1000), ("/agent/src/b/grounding.py", 0, 1000)])
+    assert _bare("fileline", "grounding.py:5", two_reads) != "tool_read"
+    # a full path still names its file
+    assert _bare("fileline", "agent/src/a/grounding.py:5", two_reads) == "tool_read"
+
+
+def test_a_bare_filename_never_matches_a_longer_name():
+    src = _src([("/agent/tests/test_grounding.py", 0, 1000)], search="agent/src/grounding_x.py:1: y")
+    assert _bare("path", "grounding.py", src) is None
+    assert _bare("fileline", "grounding.py:9", src) is None
+    assert g._bare_file("grounding.py", src, ()) == ""

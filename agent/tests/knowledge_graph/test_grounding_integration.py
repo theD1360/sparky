@@ -347,3 +347,26 @@ async def test_the_tool_lists_recent_turns_with_lines_and_symbols_for_the_caller
     assert "abc1234" in section and "evil.example" not in out
     assert "alice" not in out.lower() and "alices_secret" not in out
     assert "alices_secret" in await run_tool(store, "alice")
+
+
+def counted_rec(read, search, none, **kw):
+    items = [("a%d" % n, "path", c) for n, c in enumerate(["tool_read"] * read + ["tool_search"] * search + ["none"] * none)]
+    return rec(*items, **kw)
+
+
+async def test_last_counts_are_this_chat_and_this_users_newest_finished_row(store):
+    await add(store, "bob", "c1", counted_rec(9, 0, 0), index=1)
+    await add(store, "bob", "c1", counted_rec(2, 1, 1), index=2)
+    await add(store, "bob", "c1", counted_rec(0, 0, 5, partial=True), index=3)  # partial: skipped
+    await add(store, "bob", "c1", rec(), index=4)  # no identifier: skipped
+    await add(store, "bob", "c2", counted_rec(0, 4, 4), index=5)  # another chat
+    await add(store, "cy", "c1", counted_rec(0, 7, 7), index=6)  # another user
+    assert await store.grounding_last_counts("bob", "c1") == {"read": 2, "search": 1, "none": 1}
+    assert await store.grounding_last_counts("bob", "c1:task:9") == {"read": 2, "search": 1, "none": 1}
+    assert await store.grounding_last_counts("bob", "nope") is None
+    assert await store.grounding_last_counts("", "c1") is None
+
+
+async def test_last_counts_are_none_for_a_row_without_the_split(store):
+    await add(store, "bob", "c1", rec(("abc1234", "hex", "tool"), ("src/a.py", "path", "none")))  # legacy form
+    assert await store.grounding_last_counts("bob", "c1") is None

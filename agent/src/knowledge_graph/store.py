@@ -4368,6 +4368,34 @@ class KGStore:
             ).mappings().all()
         return [dict(r) for r in rows]
 
+    async def grounding_last_counts(
+        self, user_id: str, chat_id: str, *, session: Any = None
+    ) -> Optional[Dict[str, int]]:
+        """Counts ``{read, search, none}`` of the newest finished (not partial) turn of this chat
+        and this user that has at least one identifier; None when there is none or the row did
+        not record the read/search split. Numbers only: no identifier text is selected."""
+        if not user_id or not chat_id:
+            return None
+        base = str(chat_id).split(":task:", 1)[0]
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT n_tool_read, n_tool_search, n_none FROM turn_grounding "
+                        "WHERE chat_id = :c AND user_id = :u AND identifiers > 0 AND NOT partial "
+                        "ORDER BY created_at DESC, id LIMIT 1"
+                    ),
+                    {"c": base, "u": user_id},
+                )
+            ).mappings().first()
+        if row is None or row["n_tool_read"] is None or row["n_tool_search"] is None:
+            return None
+        return {
+            "read": int(row["n_tool_read"]),
+            "search": int(row["n_tool_search"]),
+            "none": int(row["n_none"] or 0),
+        }
+
     async def delete_grounding_for_chat(self, chat_id: str, *, session: Any = None) -> int:
         """Delete every grounding row of this chat (its task threads count as the chat)."""
         if not chat_id:
