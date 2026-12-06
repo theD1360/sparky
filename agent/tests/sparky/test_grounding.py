@@ -987,14 +987,29 @@ def test_a_line_binds_to_the_nearest_preceding_path():
 
 
 def test_a_line_before_any_path_is_not_extracted():
-    assert lines_of("Around line 40 of the file (agent/src/a.py) it is set.") == []
+    assert lines_of("Around line 40 of the file (agent/src/a.py) it is set.") == []  # the path comes only after
     assert lines_of("line 40 is in agent/src/a.py and line 2 too, agent/src/a.py:9") == [("agent/src/a.py:2", "line")]
 
 
+def test_a_single_earlier_path_binds_lines_in_later_paragraphs():
+    text = "Two functions in agent/src/a.py do this.\n\nThe first, `_classify_tool` (line 449), reads.\n\nThen (line 393) and lines 10-20."
+    assert lines_of(text) == [("agent/src/a.py:449", "line"), ("agent/src/a.py:393", "line"), ("agent/src/a.py:10-20", "line")]
+    turn = read_turn(offset=380, limit=100)  # lines 381-480
+    got = cls_of(text, turn)
+    assert got["agent/src/a.py:449"] == "tool_read" and got["agent/src/a.py:393"] == "tool_read"
+    assert got["agent/src/a.py:10-20"] == "none"
+
+
+def test_two_distinct_paths_or_a_later_only_path_never_use_the_fallback():
+    far = "agent/src/a.py and agent/src/b.py are involved.\n\nLater, line 449 matters."
+    assert lines_of(far) == []
+    assert lines_of("Line 449 matters.\n\nSee agent/src/a.py.") == []
+
+
 def test_a_line_far_from_or_in_another_sentence_than_its_path_is_not_extracted():
-    assert lines_of("I read agent/src/a.py. Separately, the loop is at line 40.") == []
-    assert lines_of("agent/src/a.py\n\nThe other file has it at line 40") == []
-    assert lines_of("agent/src/a.py " + "x" * 200 + " line 40") == []
+    assert lines_of("I read agent/src/a.py and agent/src/b.py. Separately, the loop is at line 40.") == []
+    assert lines_of("agent/src/a.py agent/src/b.py\n\nThe other file has it at line 40") == []
+    assert lines_of("agent/src/a.py agent/src/b.py " + "x" * 200 + " line 40") == []
 
 
 def test_a_long_reply_full_of_lines_and_paths_is_extracted_fast():

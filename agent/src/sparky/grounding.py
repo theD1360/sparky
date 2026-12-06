@@ -275,21 +275,27 @@ _SENTENCE_END_RE = re.compile(r"[.!?](?:\s|$)|\n\s*\n")
 def _prose_lines(masked: str, paths: Sequence[Tuple[int, str]], original: str) -> List[Tuple[int, str]]:
     """``(position, "path:N" or "path:A-B")`` for each prose line reference that can be bound to
     a path: the nearest path that precedes it, in the same sentence and paragraph and within
-    ``PROSE_LINE_REACH`` characters. Anything else is ambiguous (it may mean another file) and is
-    not extracted."""
+    ``PROSE_LINE_REACH`` characters; failing that, the one path of the reply when it has exactly one
+    distinct path and that path was first written before the line (any distance). Anything else is
+    ambiguous (it may mean another file) and is not extracted."""
     ordered = sorted(paths)
     starts = [pos for pos, _ in ordered]
+    only = ordered[0] if ordered and len({p for _, p in ordered}) == 1 else None
     out: List[Tuple[int, str]] = []
     for m in _PROSE_LINE_RE.finditer(masked):
         first, last = int(m.group(1)), (int(m.group(2)) if m.group(2) else None)
         if first < 1 or (last is not None and last < first):
             continue
+        path = None
         i = bisect.bisect_left(starts, m.start()) - 1
-        if i < 0:
-            continue
-        pos, path = ordered[i]
-        gap = original[pos + len(path): m.start()]  # the unmasked text: a path's trailing full stop counts
-        if len(gap) > PROSE_LINE_REACH or _SENTENCE_END_RE.search(gap):
+        if i >= 0:
+            pos, near = ordered[i]
+            gap = original[pos + len(near): m.start()]  # the unmasked text: a path's trailing full stop counts
+            if len(gap) <= PROSE_LINE_REACH and not _SENTENCE_END_RE.search(gap):
+                path = near
+        if path is None and only is not None and only[0] < m.start():
+            path = only[1]  # the one file the whole reply names, mentioned before this line
+        if path is None:
             continue
         out.append((m.start(), f"{path}:{first}" if last is None or last == first else f"{path}:{first}-{last}"))
     return out
