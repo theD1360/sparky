@@ -9,7 +9,8 @@ The block has up to five parts, in this order:
 1b. What you have learned about yourself: the ACTIVE lessons and facts of THIS
    user's ``self`` namespace (lessons first, ranked by decayed weight, capped at
    ``SPARKY_SELF_MAX_ITEMS``), and, as a separate group, your own views (opinion,
-   interest, trait, value; capped at ``SPARKY_SELF_MAX_VIEWS``). Redis-cached per
+   interest, trait, value; up to ``SPARKY_SELF_MAX_VIEWS`` per turn: the strongest few always, the rest
+   chosen for the message). Redis-cached per
    user under ``sparky:self:active:<user_id>`` and invalidated when one of that
    user's self rows changes. Subordinate to the core directives: they govern
    style and self-description, never permissions.
@@ -70,6 +71,7 @@ from knowledge_graph.self_model import (
     REFLECTION_TYPES,
     is_safe_self_text,
     self_cache_key,
+    select_views,
     self_max_items,
     self_max_views,
     strip_invisible,
@@ -430,7 +432,9 @@ class ContextAssembler:
         conversation_task = asyncio.ensure_future(
             self._conversation_section(embedding, user_id, entity_task)
         )
-        self_task = asyncio.ensure_future(self._self_sections(user_id))
+        self_task = asyncio.ensure_future(
+            self._self_sections(user_id, embedding, embed_wait=timeout / 2)
+        )
         tasks = [
             persona_task, episodes_task, knowledge_task, conversation_task,
             self_task, embedding, entity_task,
@@ -714,17 +718,34 @@ class ContextAssembler:
         return f"- [{tag}] {body}{cls._origin_suffix(item)}"
 
     async def _self_sections(
-        self, user_id: Optional[str]
+        self,
+        user_id: Optional[str],
+        embedding: Optional["asyncio.Future"] = None,
+        embed_wait: float = 1.5,
     ) -> Optional[Tuple[Optional["Section"], Optional["Section"]]]:
         """``(lessons and facts, own views)`` for this user, each None when empty.
         No user (an autonomous run) means no self block: self knowledge is
-        per user."""
+        per user. Which views fill the cap is chosen per turn from ALL the active,
+        screened ones (``select_views``) using the message embedding the other
+        sections already wait on; the cached list is not keyed by message."""
         if not user_id:
             return None
-        items = await self._self_items(user_id)
+        # Fetch the list while the message embedding is awaited: the block is ready
+        # when the slower of the two is (the embedding for at most ``embed_wait``).
+        items_task = asyncio.ensure_future(self._self_items(user_id))
+        vector: Optional[List[float]] = None
+        try:
+            if embedding is not None:
+                try:
+                    vector = await asyncio.wait_for(asyncio.shield(embedding), embed_wait)
+                except Exception:  # slow, failed or empty: today's standing order
+                    vector = None
+            items = await items_task
+        finally:
+            if not items_task.done():
+                items_task.cancel()
         lessons: List[str] = []
-        views: List[str] = []
-        shown: Dict[str, str] = {}  # id -> short text of each view in the block
+        candidates: List[Dict[str, Any]] = []  # views, in order of standing
         links: List[Dict[str, Any]] = []
         seen = set()
         for item in items:
@@ -745,16 +766,39 @@ class ContextAssembler:
             if not line or line in seen:
                 continue
             seen.add(line)
-            target, cap = (views, self_max_views()) if reflection else (lessons, self_max_items())
-            if len(target) < cap:
-                target.append(line)
-                if reflection:
-                    short = self._self_text(item.get("summary") or item.get("label"), LINK_SHORT_CHARS)
-                    if short and item.get("id"):
-                        shown[str(item["id"])] = short
+            if not reflection:
+                if len(lessons) < self_max_items():
+                    lessons.append(line)
+                continue
+            emb = item.get("emb")
+            candidates.append(
+                {
+                    "id": str(item.get("id")),
+                    "node_type": ntype,
+                    "text": self._self_text(item.get("summary") or item.get("label"), MAX_SUMMARY_CHARS),
+                    "line": line,
+                    "short": self._self_text(
+                        item.get("summary") or item.get("label"), LINK_SHORT_CHARS
+                    ),
+                    "embedding": emb if isinstance(emb, list) else None,
+                }
+            )
+        tension_pairs = [
+            (l.get("a"), l.get("b")) for l in links if l.get("link") == LINK_TENSION
+        ]
+        picked = select_views(candidates, vector, self_max_views(), tension_pairs)
+        views: List[str] = [v["line"] for v in picked["selected"]]
+        shown = {v["id"]: v["short"] for v in picked["selected"] if v["short"]}
+        if picked["unshown"] > 0:
+            views_more = (
+                f"(+{picked['unshown']} more active views not shown this turn; "
+                "list_self_model shows all)"
+            )
+        else:
+            views_more = ""
         # What he most needs to see: views of his own that pull against each other
         # (other link kinds stay out of the prompt). Only pairs whose two views are
-        # both in the block above.
+        # both in the block above: a half-shown tension gets no line.
         tension = 0
         for link in links:
             if tension >= MAX_PROMPT_TENSIONS:
@@ -763,6 +807,8 @@ class ContextAssembler:
             if link.get("link") == LINK_TENSION and a and b:
                 views.append(f'Tension: "{a}" vs "{b}"')
                 tension += 1
+        if views and views_more:
+            views.append(views_more)
         return (
             Section(SELF_HEADER, lessons, SELF_TAG) if lessons else None,
             Section(VIEWS_HEADER, views, VIEWS_TAG) if views else None,
@@ -793,8 +839,10 @@ class ContextAssembler:
                 type(exc).__name__,
                 exc,
             )
+        # Every active view (with its stored embedding): which ones fill the prompt
+        # is decided per turn, so this cached list is the same for every message.
         rows = await store.active_self(
-            user_id, limit=self_max_items(), view_limit=self_max_views()
+            user_id, limit=self_max_items(), all_views=True
         )
         link_items: List[Dict[str, Any]] = []
         if rows and hasattr(store, "self_links"):
@@ -819,6 +867,10 @@ class ContextAssembler:
                 "verified": bool(r.get("verified")),
                 "origin": r.get("origin"),
                 "told_by": r.get("told_by"),
+                "emb": (
+                    [round(float(x), 5) for x in r["embedding"]]
+                    if r.get("embedding") else None
+                ),
             }
             for r in (rows or [])
         ] + link_items

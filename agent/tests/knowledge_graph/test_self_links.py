@@ -706,3 +706,30 @@ async def test_list_shows_the_note_of_a_live_link(store, users, db_manager, live
     await link(store, comp, a, b, "IN_TENSION_WITH", note="I notice I do both")
     assert "(note: I notice I do both)" in await list_self_model_view(None, user_id="bob", store=store)
     assert "I notice I do both" not in await _assemble(store, "bob")
+
+
+# -- views the prompt does not show this turn ---------------------------------------------------
+
+
+async def test_a_view_not_shown_this_turn_can_still_be_linked(
+    store, users, db_manager, live_chat, monkeypatch
+):
+    monkeypatch.setenv("SPARKY_SELF_MAX_VIEWS", "1")
+    comp = comp_for(store)
+    a, b = await two_views(store, comp)
+    out = await list_self_model_view(user_id="bob", store=store)
+    assert "display cap" not in out and "2 active, 0 pending, 0 hidden" in out
+    block = await _assemble(store, "bob")
+    assert block.count("- [opinion] ") == 1  # one is not shown this turn
+    assert (await link(store, comp, a, b, "SUPPORTS")).startswith("Linked:")
+    third = await mk(comp, SHORT)
+    h = self_handles([a])[a]
+    out = await reflect_memory(
+        "opinion", "I also like to be brief", user_id="bob", store=store, compiler=comp,
+        thread_id="t9", relates_to=h, relation="SUPPORTS",
+    )
+    assert "Linked:" in out and third
+    # the active list holds every active view, with its stored embedding
+    active = await store.active_self("bob", all_views=True)
+    assert len([r for r in active if r["node_type"] == "opinion"]) == 4
+    assert all(r.get("embedding") for r in active)

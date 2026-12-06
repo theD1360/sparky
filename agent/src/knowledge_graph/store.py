@@ -38,7 +38,6 @@ from knowledge_graph.schema import (
 from knowledge_graph.self_model import (
     MAX_LINK_NOTE_CHARS,
     is_safe_note_text,
-    REASON_CAP,
     SELF_LINK_RELATIONS,
     SYMMETRIC_LINK_RELATIONS,
     canonical_link_ends,
@@ -3309,17 +3308,54 @@ class KGStore:
         *,
         limit: int = 12,
         view_limit: Optional[int] = None,
+        all_views: bool = False,
         decay_rate: float = 0.05,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
         """ACTIVE self nodes of ``user_id`` (see ``self_model.evaluate_gate``):
         at most ``limit`` lessons / facts (lessons first, then by decayed
         weight) and at most ``view_limit`` reflections (strongest, most recent
-        first; ``None`` = ``limit``). Rows that fail the safety screen are never
-        returned, whatever is stored."""
+        first; ``None`` = ``limit``). With ``all_views`` EVERY active reflection is
+        returned in that order, each with its stored ``embedding`` (None when it has
+        none), so the prompt can pick per turn which ones fit. Rows that fail the
+        safety screen are never returned, whatever is stored."""
         rows = await self.list_self(user_id, decay_rate=decay_rate, session=session)
-        shown, _over = self._split_by_cap(rows, limit, view_limit)
-        return shown
+        if not all_views:
+            shown, _over = self._split_by_cap(rows, limit, view_limit)
+            return shown
+        shown, _over = self._split_by_cap(rows, limit, len(rows))
+        ids = [r["id"] for r in shown if r["node_type"] in REFLECTION_TYPES]
+        embeddings = await self._embeddings_of(user_id, ids, session=session)
+        return [
+            {**r, "embedding": embeddings.get(r["id"])}
+            if r["node_type"] in REFLECTION_TYPES else r
+            for r in shown
+        ]
+
+    async def _embeddings_of(
+        self, user_id: str, ids: List[Any], *, session: Any = None
+    ) -> Dict[Any, List[float]]:
+        """Stored embeddings of ``user_id``'s own self nodes ``ids`` (one query)."""
+        if not user_id or not ids:
+            return {}
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT id, CAST(embedding AS text) AS emb FROM kg_nodes "
+                        "WHERE namespace = CAST('self' AS kg_namespace) "
+                        "AND user_id = :user_id AND id = ANY(:ids) AND embedding IS NOT NULL"
+                    ),
+                    {"user_id": user_id, "ids": list(ids)},
+                )
+            ).mappings().all()
+        out: Dict[Any, List[float]] = {}
+        for r in rows:
+            try:
+                out[r["id"]] = [float(x) for x in str(r["emb"]).strip("[]").split(",")]
+            except ValueError:
+                continue
+        return out
 
     @staticmethod
     def _split_by_cap(
@@ -3359,17 +3395,16 @@ class KGStore:
         """EVERY self node of ``user_id`` (nobody else's) with a display ``status``:
         ``active`` (in the prompt), ``pending`` (not activated yet), ``retired``
         (Sparky retired the view; never in the prompt) or ``hidden``
-        (failed the read-time safety screen, or active but left out by the caps), and
-        the ``reason`` when it is not active. Active first (as the prompt orders
-        them), then the capped ones, pending ones by recency, hidden ones last.
-        Read-only. Selection and caps are exactly those of ``active_self``."""
+        (failed the read-time safety screen), and the ``reason`` when it is not
+        active. EVERY active node is ``active``, shown in this turn's prompt or not
+        (the prompt picks per turn; ``limit`` / ``view_limit`` are kept for callers
+        and no longer hide anything). Active first (in standing order), then pending
+        ones by recency, retired, hidden ones last. Read-only."""
         rows = await self.list_self(user_id, decay_rate=decay_rate, session=session)
-        shown, over = self._split_by_cap(rows, limit, view_limit)
+        shown, over = self._split_by_cap(rows, len(rows), len(rows))
         out: List[Dict[str, Any]] = []
-        for r in shown:
+        for r in shown + over:
             out.append({**r, "status": STATUS_ACTIVE, "reason": ""})
-        for r in over:
-            out.append({**r, "status": STATUS_HIDDEN, "reason": REASON_CAP})
         for r in rows:
             if r["active"] or r.get("retired"):
                 continue
