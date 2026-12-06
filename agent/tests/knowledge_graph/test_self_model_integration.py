@@ -713,7 +713,11 @@ async def test_an_inferred_sighting_cannot_rewrite_a_lesson(store, users, db_man
     assert summary == "First wording."
 
 
-async def test_at_most_eight_new_views_per_user_per_24_hours_across_both_paths(store, users, db_manager):
+async def test_the_daily_limit_on_new_views_holds_across_both_paths(store, users, db_manager, monkeypatch):
+    from knowledge_graph import compiler as kc
+
+    # the code default is 24 (SPARKY_SELF_MAX_VIEWS_PER_DAY); a small limit keeps the test short
+    monkeypatch.setattr(kc, "MAX_NEW_REFLECTIONS_PER_DAY", 8)
     redis = fakeredis.FakeRedis()
     for i in range(5):
         await compile_as(

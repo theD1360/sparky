@@ -53,8 +53,14 @@ from sparky.checkpointing import is_postgres_configured
 
 logger = logging.getLogger(__name__)
 
-from knowledge_graph.schema import conversation_text_is_safe, is_conversation_provenance
+from knowledge_graph.schema import (
+    SAID_BY_KEY,
+    clean_delegate_name,
+    conversation_text_is_safe,
+    is_conversation_provenance,
+)
 from knowledge_graph.self_model import (
+    ORIGIN_DELEGATE,
     ORIGIN_NOTICED,
     ORIGIN_REFLECTION,
     ORIGIN_TOLD,
@@ -654,7 +660,7 @@ class ContextAssembler:
         text = clean_text(strip_invisible(value), limit)
         return text.replace("<", "&lt;").replace(">", "&gt;")
 
-    _ORIGINS = frozenset({ORIGIN_TOLD, ORIGIN_REFLECTION, ORIGIN_NOTICED})
+    _ORIGINS = frozenset({ORIGIN_TOLD, ORIGIN_REFLECTION, ORIGIN_NOTICED, ORIGIN_DELEGATE})
     _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
     @classmethod
@@ -664,6 +670,10 @@ class ContextAssembler:
         stored; a part that is missing (an older cached item) is left out."""
         origin = item.get("origin")
         parts: List[str] = [origin] if origin in cls._ORIGINS else []
+        if origin == ORIGIN_DELEGATE:
+            # ``told by Claude`` when the delegate gave a safe name, else the fixed words
+            who = clean_delegate_name(item.get("told_by"))
+            parts = [f"told by {who}" if who else ORIGIN_DELEGATE]
         as_of = str(item.get("as_of") or "")[:10]
         if with_date and cls._ISO_DATE.match(as_of):
             parts.append(as_of)
@@ -772,6 +782,7 @@ class ContextAssembler:
                 "as_of": r.get("as_of"),
                 "verified": bool(r.get("verified")),
                 "origin": r.get("origin"),
+                "told_by": r.get("told_by"),
             }
             for r in (rows or [])
         ]
@@ -924,6 +935,10 @@ class ContextAssembler:
         speaker = prov.get("speaker")
         if note.get("user_id") and speaker in ("user", "assistant"):
             line += f" (said by the {speaker})"
+        elif note.get("user_id") and speaker == "other" and clean_delegate_name(
+            prov.get(SAID_BY_KEY)
+        ):
+            line += f" (said by {clean_delegate_name(prov.get(SAID_BY_KEY))}, not the owner)"
         if not note.get("user_id"):
             urls = ContextAssembler._source_urls(prov)
             if urls:
@@ -977,6 +992,11 @@ class ContextAssembler:
             speaker = (prov or {}).get("speaker")
             if speaker in ("user", "assistant"):
                 line += f" (said by the {speaker})"
+            elif speaker == "other" and clean_delegate_name((prov or {}).get(SAID_BY_KEY)):
+                line += (
+                    f" (said by {clean_delegate_name((prov or {}).get(SAID_BY_KEY))}, "
+                    "not the owner)"
+                )
             entries.append(line)
         seen = {str(n.get("id")) for n in nodes}
         for note in await self._entity_note_rows(entity_notes):

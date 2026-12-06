@@ -931,8 +931,11 @@ async def test_reflect_works_in_a_chat_spoken_by_someone_else():
     assert out.startswith("Recorded") and len(comp.reflections) == 1
 
 
-async def test_reflect_allows_three_new_views_per_turn(monkeypatch):
+async def test_reflect_allows_a_limited_number_of_new_views_per_turn(monkeypatch):
+    from knowledge_graph import recall as kr
     from knowledge_graph.recall import CURRENT_REFLECTIONS
+
+    monkeypatch.setattr(kr, "MAX_REFLECTIONS_PER_TURN", 3)  # the code default is 5
 
     class Comp(ToolCompiler):
         async def reflect_self(self, user_id, kind, text, *, about=None, thread_id=None):

@@ -25,7 +25,13 @@ from typing import Any, Callable, Dict, List, Optional
 from langchain_core.tools import BaseTool, StructuredTool
 
 from knowledge_graph import findings as _findings
-from knowledge_graph.schema import conversation_text_is_safe, is_conversation_provenance
+from knowledge_graph.schema import (
+    DELEGATE_GENERIC_NAME,
+    SAID_BY_KEY,
+    clean_delegate_name,
+    conversation_text_is_safe,
+    is_conversation_provenance,
+)
 from knowledge_graph.self_model import (
     MAX_REFLECTION_CHARS,
     MAX_RETIRE_REASON_CHARS,
@@ -35,6 +41,7 @@ from knowledge_graph.self_model import (
     is_retired,
     is_safe_self_text,
     retired_info,
+    self_max_per_turn,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,7 +83,8 @@ CURRENT_RESEARCH_TURN: ContextVar[bool] = ContextVar(
 CURRENT_REFLECTIONS: ContextVar[Optional[Dict[str, int]]] = ContextVar(
     "sparky_turn_reflections", default=None
 )
-MAX_REFLECTIONS_PER_TURN = 3
+# ``SPARKY_SELF_MAX_PER_TURN`` (default 5): new views, and removals, per turn.
+MAX_REFLECTIONS_PER_TURN = self_max_per_turn()
 
 def _run_refusal_reason() -> str:
     """Plain words for why this run may not change the self-model (the caller has
@@ -220,6 +228,9 @@ _CONVERSATION_SPEAKERS = {
 def _conversation_origin_label(provenance: Any) -> str:
     prov = provenance if isinstance(provenance, dict) else {}
     who = _CONVERSATION_SPEAKERS.get(str(prov.get("speaker") or ""), "speaker unclear")
+    said_by = clean_delegate_name(prov.get(SAID_BY_KEY))
+    if said_by and prov.get("speaker") == "other":
+        who = f"said by {said_by}, a delegate of the owner"
     return f"conversation-derived, {who}, no source"
 
 
@@ -781,7 +792,7 @@ async def remember_memory(
     if about == "self":
         from sparky.turn_notes import CURRENT_SPEAKER as _speaker
 
-        if _speaker.get():
+        if _speaker.get() and not await _is_delegate_chat(store, thread_id):
             return (
                 "Error: someone other than the account owner is talking in this "
                 "chat, so I keep no lesson about myself from their words. Nothing "
@@ -806,6 +817,18 @@ async def remember_memory(
                 saved = await compiler.remember_self(user_id, fact, thread_id=thread_id)
             except CompileError as e:
                 return f"Error: {e}."
+            who = saved.get("delegate")
+            if who:
+                told = "a delegate" if who == DELEGATE_GENERIC_NAME else who
+                suffix = (
+                    "It is applied." if saved.get("active")
+                    else "It is not applied yet: it counts as evidence like anything "
+                    "I notice, not as something the owner told me."
+                )
+                return (
+                    f"Stored as a lesson about myself, told by {told} (not the "
+                    f"owner): {saved['summary']} {suffix}"
+                )
             if saved.get("active"):
                 return f"Noted as a lasting lesson about myself: {saved['summary']}"
             return (
@@ -831,6 +854,16 @@ async def remember_memory(
             )
         except SpeakerNotOwner as e:
             return f"Error: {e}. Nothing was saved."
+        if saved.get("attributed"):
+            who = saved.get("delegate") or "the delegate"
+            what = (
+                "about the owner" if saved["attributed"] == "owner" else f"about {who}"
+            )
+            return (
+                f"This chat is with a delegate ({who}) typing from the owner's account, "
+                "so nothing was saved as a fact about the owner. Instead I kept a "
+                f"private note {what} that says {who} said it: {saved['summary']}"
+            )
         if saved.get("subject"):
             return (
                 f"Remembered as a private note about {saved['subject']} (not a "
@@ -846,6 +879,19 @@ async def remember_memory(
     except Exception as e:
         logger.warning("remember failed: %s: %s", type(e).__name__, e, exc_info=True)
         return f"Error: could not remember that ({type(e).__name__}: {e})."
+
+
+async def _is_delegate_chat(store: Any, thread_id: Optional[str]) -> bool:
+    """Is this thread a delegate chat? Fails closed: an unreadable flag is no."""
+    if not thread_id:
+        return False
+    try:
+        store = store or _default_store()
+        check = getattr(store, "chat_delegate", None)
+        return bool(check is not None and await check(thread_id))
+    except Exception:
+        logger.debug("could not read the delegate flag", exc_info=True)
+        return False
 
 
 async def reflect_memory(
@@ -931,6 +977,17 @@ _LIST_SELF_KINDS = {
 }
 _KIND_SHOWN = {"self_fact": "fact", "self_trait": "trait"}
 WITHHELD = "[text withheld until confirmed]"
+
+
+def _origin_shown(row: Dict[str, Any]) -> str:
+    """Where a self row came from; a delegate-told one names the delegate."""
+    from knowledge_graph.self_model import ORIGIN_DELEGATE
+
+    origin = row.get("origin") or ""
+    if origin == ORIGIN_DELEGATE:
+        who = clean_delegate_name(row.get("told_by"))
+        return f"told by {who}" if who else origin
+    return origin
 
 
 def _self_row_text(row: Dict[str, Any]) -> str:
@@ -1029,7 +1086,7 @@ async def list_self_model_view(
                 parts.append(f"reason: {why}")
         seen = int(r.get("evidence_count") or 0)
         parts += [
-            r.get("origin") or "",
+            _origin_shown(r),
             f"seen in {seen} of {need} chats needed"
             if r["status"] == STATUS_PENDING
             else f"{seen} chat(s)",
@@ -1351,6 +1408,12 @@ async def forget_memory_items(
             return await _forget_self_items(
                 query, node_id, user_id=user_id, store=store, compiler=compiler,
                 embedder=embedder, reason=reason, thread_id=thread_id,
+            )
+        if await _is_delegate_chat(store, thread_id):
+            return (
+                "Error: this chat is with a delegate typing from the owner's account, "
+                "so I do not delete the owner's memories on their word. Nothing was "
+                "removed. The owner can ask me to forget it from their own chat."
             )
         conv_find = getattr(store, "conversation_find", None)
         finding_find = getattr(store, "finding_find", None) if include_findings else None

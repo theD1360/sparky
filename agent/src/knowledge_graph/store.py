@@ -28,6 +28,7 @@ from knowledge_graph.schema import (
     EPISODE_NODE_TYPE,
     ORIGIN_CONVERSATION,
     PERSONA_NODE_TYPES,
+    SAID_BY_KEY,
     conversation_text_is_safe,
     is_conversation_provenance,
     normalize_label,
@@ -51,6 +52,7 @@ from knowledge_graph.self_model import (
     retired_info,
     sighting_dates,
     merge_self_provenance,
+    delegate_told_by,
     origin_label,
     pending_reason,
     same_view_guard,
@@ -98,6 +100,16 @@ _NOT_TAINTED_SQL = """NOT EXISTS (
 _MERGEABLE_TYPES = list(_kg_types.mergeable_node_types())
 
 
+def _json_object(value: Any) -> Optional[Dict[str, Any]]:
+    """A JSON object from a driver value (a dict, or its JSON text); else None."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
 def vector_literal(embedding: Sequence[float]) -> str:
     """Format an embedding as a pgvector text literal, e.g. ``[0.1,0.2]``."""
     return "[" + ",".join(repr(float(x)) for x in embedding) + "]"
@@ -128,11 +140,14 @@ def _conversation_fields(new: Dict[str, Any]) -> Dict[str, Any]:
     from, who said it, and that no source backs it."""
     if new.get("origin") != ORIGIN_CONVERSATION:
         return {}
-    return {
+    out = {
         "origin": ORIGIN_CONVERSATION,
         "speaker": new.get("speaker") or "user",
         "uncited": True,
     }
+    if new.get(SAID_BY_KEY):
+        out[SAID_BY_KEY] = str(new[SAID_BY_KEY])  # a delegate's claim keeps its attribution
+    return out
 
 
 def merge_node_provenance(
@@ -1109,23 +1124,108 @@ class KGStore:
         return not (row is not None and row[0] == "false")
 
     async def chat_speaker(self, thread_id: str, *, session: Any = None) -> Optional[str]:
-        """Who is talking in the chat when it is not the account owner (the
-        ``speaker`` property of the chat node), else None. Worker task threads
-        follow their chat. Errors propagate."""
+        """Who is talking in the chat when it is not the account owner: the
+        ``speaker`` property of the chat node, else the name of its delegate (see
+        ``chat_delegate``; ``DELEGATE_GENERIC_NAME`` when it gave no safe name), else
+        None. Worker task threads follow their chat. Errors propagate."""
         chat_id = str(thread_id).split(":task:", 1)[0]
         async with self.session(session) as s:
             row = (
                 await s.execute(
                     text(
-                        "SELECT CAST(properties AS jsonb)->>'speaker' "
+                        "SELECT CAST(properties AS jsonb)->>'speaker', "
+                        "CAST(properties AS jsonb)->'delegate' "
                         "FROM nodes WHERE id = :id"
                     ),
                     {"id": f"chat:{chat_id}"},
                 )
             ).first()
-        from knowledge_graph.schema import clean_chat_speaker
+        from knowledge_graph.schema import (
+            DELEGATE_GENERIC_NAME,
+            clean_chat_speaker,
+            clean_delegate_name,
+        )
 
-        return clean_chat_speaker(row[0]) if row is not None else None
+        if row is None:
+            return None
+        speaker = clean_chat_speaker(row[0])
+        if speaker:
+            return speaker
+        delegate = _json_object(row[1])
+        if delegate is None:
+            return None
+        return clean_delegate_name(delegate.get("name")) or DELEGATE_GENERIC_NAME
+
+    async def chat_delegate(
+        self, thread_id: str, *, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        """``{"name": str | None}`` when the chat is a delegate chat (someone typing
+        from the owner's account said they act for the owner), else None. The flag is
+        sticky: nothing clears it. Worker task threads follow their chat. Errors
+        propagate."""
+        chat_id = str(thread_id).split(":task:", 1)[0]
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT CAST(properties AS jsonb)->'delegate' "
+                        "FROM nodes WHERE id = :id"
+                    ),
+                    {"id": f"chat:{chat_id}"},
+                )
+            ).first()
+        delegate = _json_object(row[0]) if row is not None else None
+        if delegate is None:
+            return None
+        from knowledge_graph.schema import clean_delegate_name
+
+        return {"name": clean_delegate_name(delegate.get("name"))}
+
+    async def mark_chat_delegate(
+        self,
+        thread_id: str,
+        name: Optional[str] = None,
+        *,
+        via: str = "opening",
+        session: Any = None,
+    ) -> bool:
+        """Flag the chat as a delegate chat (name validated, or dropped). Sticky:
+        an existing flag is never replaced or cleared; a name is only filled in when
+        the flag has none. Returns whether the chat exists. Errors propagate."""
+        from knowledge_graph.schema import clean_delegate_name
+
+        chat_id = str(thread_id).split(":task:", 1)[0]
+        clean = clean_delegate_name(name)
+        flag = {"delegate": {"name": clean, "via": via if via in ("opening", "model", "cli") else "model"}}
+        async with self.session(session) as s:
+            res = await s.execute(
+                text(
+                    "UPDATE nodes SET properties = CAST("
+                    "CAST(:flag AS jsonb) || "
+                    "COALESCE(CAST(properties AS jsonb), CAST('{}' AS jsonb)) AS json) "
+                    "WHERE id = :id AND "
+                    "CAST(properties AS jsonb)->'delegate' IS NULL"
+                ),
+                {"flag": json.dumps(flag), "id": f"chat:{chat_id}"},
+            )
+            if clean and not res.rowcount:
+                await s.execute(
+                    text(
+                        "UPDATE nodes SET properties = CAST(jsonb_set("
+                        "CAST(properties AS jsonb), CAST('{delegate,name}' AS text[]), "
+                        "to_jsonb(CAST(:name AS text))) AS json) "
+                        "WHERE id = :id AND "
+                        "CAST(properties AS jsonb)->'delegate' IS NOT NULL AND "
+                        "(CAST(properties AS jsonb)#>>'{delegate,name}') IS NULL"
+                    ),
+                    {"name": clean, "id": f"chat:{chat_id}"},
+                )
+            exists = (
+                await s.execute(
+                    text("SELECT 1 FROM nodes WHERE id = :id"), {"id": f"chat:{chat_id}"}
+                )
+            ).first()
+        return exists is not None
 
     async def get_or_create_user_anchor(
         self, user_id: str, session: Any = None
@@ -3168,6 +3268,7 @@ class KGStore:
                 prov, row.get("node_type"), min_evidence=need
             )
             row["origin"] = origin_label(prov)
+            row["told_by"] = delegate_told_by(prov)
             row["sightings"] = sighting_dates(prov)
             row["retired"] = retired_info(prov)
             if row["retired"]:

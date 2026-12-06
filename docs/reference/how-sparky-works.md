@@ -5,7 +5,7 @@ The mechanics of the agent as the code enforces them: tools, memory, the self-mo
 ## At a glance
 
 - Keeps a turn local (so I may change my self-model after it): `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`. Any other tool (web, MCP, git, shell, file writes, sub-agents) makes the turn not local.
-- `reflect` needs: a live chat typed by a user, learning on, a local turn, text that passes the safety screen. Limits: 3 new views per turn, 8 per rolling 24 hours, 10 active views shown.
+- `reflect` needs: a live chat typed by a user, learning on, a local turn, text that passes the safety screen. Limits: 5 new views per turn, 24 per rolling 24 hours, 10 active views shown.
 - Always asks the owner: `execute` (shell mode), every `git_*` tool except the read-only ones, and file changes on sensitive paths.
 - Unattended runs lack: `list_self_model`, `note_finding`, `reflect`, `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule` and `execute`.
 - Sub-agents: `general-purpose` lacks `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `list_schedules`, `list_self_model`, `note_finding`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`; `researcher` has only `fetch`, `web_search`.
@@ -22,6 +22,7 @@ The mechanics of the agent as the code enforces them: tools, memory, the self-mo
   - `research turn`: research mode; no self-model changes.
   - `unattended run`: a scheduled task; nobody can approve anything.
   - `sub-agent`: a helper launched by the `task` tool; it gets no status block.
+- Who is speaking: a chat is a delegate chat when the person typing says they are someone other than the owner, acting for the owner (the first message opens like "X here, working for the owner", or the background reader finds it in the owner's typed lines). The flag sticks to the chat and nothing typed later clears it. The status block then carries: "Speaker: a delegate who calls themself <name>, typing from the owner's account; nothing said here is stored as a fact about the owner". In such a chat nothing is stored as a persona fact, preference, goal or trait of the owner: what the delegate says about themself is kept as private notes about a private entity for them, a claim about the owner only as a private note that says who said it, and what they tell me about myself is learned as "told by a delegate", never as "you told me", so it follows the normal evidence gate.
 
 ## My tools
 
@@ -124,14 +125,14 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
   - `hidden`: "hidden by the safety screen" or "over the display cap".
   - `retired`: kept with a date, never active until restated in a clean chat. Only my own views that the user did not state can be retired; lessons, facts and user-stated text are deleted for good.
 - Limits:
-  - New views: 3 per turn, 5 per background compile, 8 per rolling 24 hours.
+  - New views: 5 per turn (`SPARKY_SELF_MAX_PER_TURN`), 5 per background compile, 24 per rolling 24 hours (`SPARKY_SELF_MAX_VIEWS_PER_DAY`).
   - Nodes per user: 300 (`SPARKY_SELF_MAX_NODES`); retired views kept: 100, oldest go first (`SPARKY_SELF_MAX_RETIRED`); at most 5 extracted per compile.
   - Text: a view up to 300 characters, a retire reason up to 200.
 - `reflect` records one view. It refuses unless: there is a user; the run is a live chat typed by a user (not research, MCP, unattended, sub-agent or flagged); the per-turn limit is not reached; kind is one of `opinion`, `interest`, `trait`, `value`; the text fits and passes the safety screen; the chat can be identified; the thread is not MCP-sourced; learning is on; the turn used only local tools; the daily limit and the node cap are not reached.
 - `list_self_model` is read-only: up to 60 lines of 220 characters, optional kind filter (`fact`, `interest`, `lesson`, `opinion`, `self_fact`, `self_trait`, `trait`, `value`). Each line has a handle, status and origin. Text of pending items and of items the safety screen hides shows as `[text withheld until confirmed]`, and a retired view shows its text only if it was active: withheld on purpose.
-- `forget_memory` with `about='self'` acts on exactly one item (a handle of at least 8 hex characters, or a description; several matches change nothing). Retiring a view needs a clean chat; any removal needs a local turn and counts toward the 3-per-turn limit; learning off does not block it.
+- `forget_memory` with `about='self'` acts on exactly one item (a handle of at least 8 hex characters, or a description; several matches change nothing). Retiring a view needs a clean chat; any removal needs a local turn and counts toward the 5-per-turn limit; learning off does not block it.
 - The gates in one sentence: "Recording a view with reflect needs learning on and a turn that has read nothing from outside (if the chat read outside content earlier, the view stays pending); retiring a view needs a chat that has read nothing from outside; forgetting a lesson or fact the owner told you needs only a turn that has read nothing from outside."
-- The status block shows: the model (live chats also `last reply generated by`), the turn kind, whether learning is on, whether the chat and the turn so far read outside content (first tool name only), and a limit line only once a limit is reached.
+- The status block shows: the model (live chats also `last reply generated by`), the turn kind, whether learning is on, whether the chat and the turn so far read outside content (first tool name only), a speaker line when the chat is with a delegate, and a limit line only once a limit is reached.
 - The safety screen's rules are deliberately not documented here.
 
 ## Clean and local
@@ -170,4 +171,4 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
 
 Generated from the code at build time. If this disagrees with the code, the code is right; tell the owner the sheet is stale.
 
-Content hash: `ee26c302cb93b436`
+Content hash: `ee79c64083d07995`

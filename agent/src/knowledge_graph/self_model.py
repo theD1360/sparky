@@ -59,6 +59,10 @@ DEFAULT_SELF_MIN_EVIDENCE = 2
 DEFAULT_SELF_MAX_ITEMS = 12
 DEFAULT_SELF_MAX_VIEWS = 10
 DEFAULT_SELF_MAX_NODES = 300
+# New views (reflections) one user may create in a rolling 24 hours (the ``reflect``
+# tool and the background compile together) and one turn may create / retire.
+DEFAULT_SELF_MAX_VIEWS_PER_DAY = 24
+DEFAULT_SELF_MAX_PER_TURN = 5
 DEFAULT_SELF_MAX_RETIRED = 100
 MAX_RETIRE_REASON_CHARS = 200
 # Cosine from which a new view of the same kind is the SAME view as an existing one
@@ -105,6 +109,16 @@ def self_max_items() -> int:
 def self_max_views() -> int:
     """Active reflections injected per turn (``SPARKY_SELF_MAX_VIEWS``)."""
     return _env_pos_int("SPARKY_SELF_MAX_VIEWS", DEFAULT_SELF_MAX_VIEWS)
+
+
+def self_max_views_per_day() -> int:
+    """New views per user per rolling 24 hours (``SPARKY_SELF_MAX_VIEWS_PER_DAY``)."""
+    return _env_pos_int("SPARKY_SELF_MAX_VIEWS_PER_DAY", DEFAULT_SELF_MAX_VIEWS_PER_DAY)
+
+
+def self_max_per_turn() -> int:
+    """New views, and views removed or retired, in one turn (``SPARKY_SELF_MAX_PER_TURN``)."""
+    return _env_pos_int("SPARKY_SELF_MAX_PER_TURN", DEFAULT_SELF_MAX_PER_TURN)
 
 
 def self_dup_threshold() -> float:
@@ -619,6 +633,13 @@ def can_retire(node_type: Any, provenance: Optional[Dict[str, Any]]) -> bool:
     return is_reflection_type(node_type) and not evidence_summary(provenance)["explicit"]
 
 
+def delegate_name_of(value: Any) -> Optional[str]:
+    """The safe name of a delegate (None for an unnamed one or anything unsafe)."""
+    from knowledge_graph.schema import clean_delegate_name
+
+    return clean_delegate_name(value) if isinstance(value, str) else None
+
+
 def self_sighting(
     thread_id: Optional[str],
     *,
@@ -628,8 +649,11 @@ def self_sighting(
     verified: bool = False,
     clean: bool = True,
     at: Optional[str] = None,
+    delegate: Any = None,
 ) -> Dict[str, Any]:
     """The ``provenance['self']`` section for ONE sighting of a self node.
+    ``delegate`` (a name, or True for an unnamed one) marks a sighting made in a chat
+    typed by a delegate acting for the owner: it is never ``explicit``.
     ``clean`` is False when the thread carried non-local tool output (web, MCP,
     sub-agent, shell): such a sighting of a view never activates it. ``at`` is the
     (UTC) date of the sighting, today by default."""
@@ -644,6 +668,13 @@ def self_sighting(
             }
         ],
     }
+    if delegate:
+        contrib = out["contribs"][0]
+        contrib["explicit"] = False  # a delegate's words are never "you told me"
+        contrib["delegate"] = True
+        name = delegate_name_of(delegate)
+        if name:
+            contrib["told_by"] = name
     if as_of:
         out["as_of"] = as_of
     out["verified"] = bool(verified)
@@ -743,6 +774,15 @@ def merge_self_provenance(
         at = c.get("at") or (prev or {}).get("at")
         if at:
             merged[key]["at"] = str(at)[:10]
+        # sticky per thread: a delegate chat stays a delegate chat
+        if c.get("delegate") or (prev and prev.get("delegate")):
+            merged[key]["delegate"] = True
+            merged[key]["explicit"] = False
+            told_by = delegate_name_of(c.get("told_by")) or delegate_name_of(
+                (prev or {}).get("told_by")
+            )
+            if told_by:
+                merged[key]["told_by"] = told_by
     out: Dict[str, Any] = {"contribs": list(merged.values())[-MAX_CONTRIBS:]}
     source = new if (replace_text and new.get("contribs")) else existing
     if source.get("as_of"):
@@ -773,6 +813,9 @@ def merge_self_provenance(
 ORIGIN_TOLD = "you told me"
 ORIGIN_REFLECTION = "my own reflection"
 ORIGIN_NOTICED = "noticed in conversation"
+# Text a delegate (someone typing from the owner's account on the owner's behalf) said:
+# never the owner's own word, so it follows the normal evidence path.
+ORIGIN_DELEGATE = "told by a delegate"
 
 STATUS_ACTIVE = "active"
 STATUS_PENDING = "pending"
@@ -792,7 +835,19 @@ def origin_label(provenance: Optional[Dict[str, Any]]) -> str:
         return ORIGIN_TOLD
     if ev["reflected"]:
         return ORIGIN_REFLECTION
+    if ev["delegate_only"]:
+        return ORIGIN_DELEGATE
     return ORIGIN_NOTICED
+
+
+def delegate_told_by(provenance: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The delegate's name for a node whose evidence comes only from delegate chats
+    (None when it is not delegate-told or the delegate gave no safe name)."""
+    contribs = [c for c in self_section(provenance).get("contribs") or [] if isinstance(c, dict)]
+    if not contribs or not all(c.get("delegate") for c in contribs):
+        return None
+    names = {delegate_name_of(c.get("told_by")) for c in contribs}
+    return names.pop() if len(names) == 1 else None
 
 
 def pending_reason(
@@ -891,15 +946,18 @@ def evidence_summary(provenance: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     threads: Set[str] = set()
     sightings = 0
     explicit = reflected = reflected_clean = False
+    delegate_flags: List[bool] = []
     for c in section.get("contribs") or []:
         if not isinstance(c, dict):
             continue
         sightings += 1
+        delegate_flags.append(bool(c.get("delegate")))
         # A thread with outside content (web, MCP, sub-agent, shell) is recorded
         # but does not count toward activation: only clean sightings do.
         if c.get("thread_id") and c.get("clean", True):
             threads.add(c["thread_id"])
-        explicit = explicit or bool(c.get("explicit"))
+        # a delegate's sighting is never the user's own word, whatever else is stored
+        explicit = explicit or (bool(c.get("explicit")) and not c.get("delegate"))
         reflected = reflected or bool(c.get("reflected"))
         # pre-existing sightings carry no flag: they count as clean
         reflected_clean = reflected_clean or (
@@ -911,6 +969,7 @@ def evidence_summary(provenance: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "sightings": sightings,
         "explicit": explicit,
         "reflected": reflected,
+        "delegate_only": bool(delegate_flags) and all(delegate_flags),
     }
 
 

@@ -47,6 +47,26 @@ GATES_SENTENCE = (
     "outside."
 )
 
+# The line a delegate chat gets (a person typing from the owner's account who said they
+# act for the owner); ``{who}`` is "a delegate who calls themself <name>" or, when they
+# gave no safe name, "a delegate who gave no name".
+SPEAKER_DELEGATE_TEMPLATE = (
+    "- Speaker: {who}, typing from the owner's account; nothing said here is stored as "
+    "a fact about the owner"
+)
+SPEAKER_DELEGATE_NAMED = "a delegate who calls themself {name}"
+SPEAKER_DELEGATE_UNNAMED = "a delegate who gave no name"
+
+
+def delegate_speaker_line(name: Optional[str]) -> str:
+    """The status line of a delegate chat (the name is re-validated here)."""
+    from knowledge_graph.schema import clean_delegate_name
+
+    safe = clean_delegate_name(name)
+    who = SPEAKER_DELEGATE_NAMED.format(name=safe) if safe else SPEAKER_DELEGATE_UNNAMED
+    return SPEAKER_DELEGATE_TEMPLATE.format(who=who)
+
+
 _TOKEN_RE = re.compile(r"[A-Za-z0-9._:/@+\-]{1,80}")
 _DB_TIMEOUT = 3.0
 
@@ -109,6 +129,8 @@ class TurnStatus:
         # views recorded in the last 24 hours when the turn began.
         self._learning: Optional[bool] = None
         self._daily_base: Optional[int] = None
+        self._delegate: Optional[Dict[str, Any]] = None
+        self._delegate_read = False
 
     def _store(self) -> Any:
         return self._store_getter() if self._store_getter else None
@@ -126,6 +148,22 @@ class TurnStatus:
             logger.debug("status: could not read the learning flag", exc_info=True)
             return None
         return self._learning
+
+    async def _delegate_flag(self) -> Optional[Dict[str, Any]]:
+        """``{"name": ...}`` when this chat is a delegate chat (read once per turn)."""
+        if self._delegate_read:
+            return self._delegate
+        store, thread = self._store(), self.thread_id
+        check = getattr(store, "chat_delegate", None)
+        if check is None or not thread:
+            return None
+        try:
+            self._delegate = await asyncio.wait_for(check(thread), _DB_TIMEOUT)
+            self._delegate_read = True
+        except Exception:
+            logger.debug("status: could not read the delegate flag", exc_info=True)
+            return None
+        return self._delegate
 
     async def _daily_left(self, counter: Optional[Dict[str, int]]) -> Optional[int]:
         from knowledge_graph.compiler import MAX_NEW_REFLECTIONS_PER_DAY
@@ -199,6 +237,9 @@ class TurnStatus:
                 else "this turn so far: read outside content"
             )
         lines.append(f"- {chat_part}; {turn_part}")
+        delegate = await self._delegate_flag()
+        if delegate is not None:
+            lines.append(delegate_speaker_line(delegate.get("name")))
 
         from knowledge_graph.recall import CURRENT_REFLECTIONS, MAX_REFLECTIONS_PER_TURN
         from knowledge_graph.compiler import MAX_NEW_REFLECTIONS_PER_DAY
