@@ -1254,7 +1254,7 @@ def sighting_dates(provenance: Optional[Dict[str, Any]], shown: int = 3) -> Dict
     """The dates of the chats behind a node (the ones counted as evidence): the
     ``shown`` most recent distinct dated sightings, how many dated chats are older
     than those (``earlier``) and how many chats have no recorded date (``undated``).
-    Never a chat id."""
+    No chat id here (see ``sighting_chats`` for the short tags)."""
     dated: Dict[str, str] = {}
     undated = 0
     for c in self_section(provenance).get("contribs") or []:
@@ -1268,6 +1268,35 @@ def sighting_dates(provenance: Optional[Dict[str, Any]], shown: int = 3) -> Dict
     dates = sorted(set(dated.values()), reverse=True)[:shown]
     earlier = sum(1 for d in dated.values() if d not in dates)
     return {"dates": dates, "earlier": earlier, "undated": undated}
+
+
+_TAG_CHARS = frozenset("0123456789abcdefghijklmnopqrstuvwxyz")
+
+
+def chat_tag(thread_id: Any) -> str:
+    """A short, display-only tag of a chat: the first 8 characters of its id with
+    dashes removed, lowercase, only [0-9a-z]. Empty when nothing is left. Never the
+    full id."""
+    clean = "".join(ch for ch in str(thread_id or "").lower() if ch in _TAG_CHARS)
+    return clean[:8]
+
+
+def sighting_chats(provenance: Optional[Dict[str, Any]], shown: int = 3) -> Dict[str, Any]:
+    """Short tags of the chats behind a node (the same ones ``sighting_dates``
+    counts), most recent first: the ``shown`` newest distinct tags and how many more
+    there are (``more``). Never a full chat id or any chat text."""
+    seen: Dict[str, str] = {}
+    for c in self_section(provenance).get("contribs") or []:
+        if not isinstance(c, dict) or not c.get("thread_id") or not c.get("clean", True):
+            continue
+        tag = chat_tag(c["thread_id"])
+        if not tag:
+            continue
+        at = str(c.get("at") or "")
+        if tag not in seen or at > seen[tag]:
+            seen[tag] = at
+    ordered = sorted(seen, key=lambda t: seen[t], reverse=True)
+    return {"tags": ordered[:shown], "more": max(0, len(ordered) - shown)}
 
 
 def confirm_line(

@@ -376,8 +376,8 @@ async def test_pending_rows_say_what_would_confirm_them_and_rows_show_handles_an
     assert lesson.endswith("confirms when: seen in 1 more chat")
     row = line_with(out, str(many)[:8])
     assert "seen 2026-11-05, 2026-11-04, 2026-11-03 +2 older; 1 earlier chat(s), date not recorded" in row
-    # no chat ids (the row's own random hex handle may contain "d1", so match whole tokens)
-    assert not re.search(r"\bd[15]\b", row)
+    # short chat tags are shown (these thread ids are already shorter than 8 characters)
+    assert "from chats d5, d4, d3 +3 more" in row
     # active rows have no confirm line
     assert "confirms when" not in row
 
@@ -768,3 +768,104 @@ def test_sighting_phrases_cover_dated_undated_and_both():
         "seen 2026-12-06; 2 earlier chat(s), date not recorded"
     )
     assert _dates_part({}) == ""
+
+
+def _prov(*contribs):
+    return {"self": {"contribs": list(contribs)}}
+
+
+def test_sighting_chats_tags_clean_contribs_only_short_and_capped():
+    from knowledge_graph.self_model import sighting_chats
+
+    full = "1A2B3C4D-aaaa-bbbb-cccc-111122223333"
+    prov = _prov(
+        {"thread_id": full, "at": "2026-12-01T10:00:00"},
+        {"thread_id": "9f8e7d6c-0000", "at": "2026-12-05T10:00:00"},
+        {"thread_id": "dirty-chat-1", "at": "2026-12-06T10:00:00", "clean": False},
+        {"at": "2026-12-06T10:00:00"},
+        {"thread_id": "----", "at": "2026-12-06T10:00:00"},
+        {"thread_id": "cccc0000", "at": "2026-12-03"},
+        {"thread_id": "dddd0000", "at": "2026-12-04"},
+        "junk",
+    )
+    got = sighting_chats(prov)
+    assert got == {"tags": ["9f8e7d6c", "dddd0000", "cccc0000"], "more": 1}
+    assert sighting_chats(_prov({"thread_id": full}))["tags"] == ["1a2b3c4d"]
+    assert sighting_chats(None) == {"tags": [], "more": 0}
+
+
+def test_chats_and_first_recorded_parts_format():
+    from datetime import datetime, timedelta, timezone
+
+    from knowledge_graph.recall import _chats_part, _first_recorded_part
+
+    assert _chats_part({"tags": ["1a2b3c4d"], "more": 0}) == "from chat 1a2b3c4d"
+    assert _chats_part({"tags": ["1a2b3c4d", "9f8e7d6c"], "more": 2}, "1a2b3c4d") == (
+        "from chats 1a2b3c4d (this chat), 9f8e7d6c +2 more"
+    )
+    assert _chats_part({"tags": [], "more": 0}) == ""
+    assert _chats_part(None) == ""
+    tz = timezone(timedelta(hours=-5))
+    assert _first_recorded_part(datetime(2026, 12, 6, 4, 3, 59, tzinfo=tz)) == (
+        "first recorded 2026-12-06 09:03 UTC"
+    )
+    assert _first_recorded_part(None) == ""
+
+
+@pytest.mark.asyncio
+async def test_list_line_shows_tags_without_full_id_or_stray_separators(monkeypatch):
+    from datetime import datetime, timezone
+
+    import knowledge_graph.recall as recall
+
+    full = "1a2b3c4d-5e6f-7a8b-9c0d-aabbccddeeff"
+
+    class FakeStore:
+        async def inspect_self(self, user_id, limit, view_limit):
+            base = {
+                "node_type": "interest",
+                "status": "active",
+                "reason": "",
+                "origin": "",
+                "evidence_count": 1,
+                "safe": True,
+                "active": True,
+                "label": "x",
+                "summary": "",
+                "as_of": "2026-12-06",
+                "created_at": datetime(2026, 12, 6, 9, 3, 30, tzinfo=timezone.utc),
+            }
+            return [
+                {
+                    **base,
+                    "id": uuid.uuid4(),
+                    "chats": {"tags": ["1a2b3c4d"], "more": 0},
+                },
+                {
+                    **base,
+                    "id": uuid.uuid4(),
+                    "created_at": None,
+                    "chats": {"tags": [], "more": 0},
+                },
+            ]
+
+    monkeypatch.setattr(
+        recall, "CURRENT_SELF_WRITES_OK", recall.ContextVar("w", default=True)
+    )
+    monkeypatch.setattr(
+        recall, "CURRENT_RESEARCH_TURN", recall.ContextVar("r", default=False)
+    )
+    token = recall.CURRENT_THREAD_ID.set(full)
+    try:
+        out = await recall.list_self_model_view(None, user_id="u", store=FakeStore())
+    finally:
+        recall.CURRENT_THREAD_ID.reset(token)
+    rows = [l for l in out.splitlines() if l.startswith("- ")]
+    assert (
+        "first recorded 2026-12-06 09:03 UTC | from chat 1a2b3c4d (this chat)"
+        in rows[0]
+    )
+    assert "first recorded" not in rows[1] and "from chat" not in rows[1]
+    assert "| |" not in out and "||" not in out
+    assert full not in out and "5e6f" not in out
+    assert "equal tags mean the same chat" in out
