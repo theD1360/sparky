@@ -1027,6 +1027,13 @@ async def reflect_memory(
                 tail += f" The link was not written: I already hold {self_max_links()} links."
             else:
                 tail += " The link was not written."
+        if saved.get("same_chat"):
+            handle = self_handles([saved["id"]])[saved["id"]]
+            return (
+                f"That matches a view I already recorded from this chat ({handle}); "
+                f"I merged into it instead of storing it again. It reads: "
+                f"{saved.get('current') or saved['summary']}{tail}"
+            )
         if saved.get("unretired"):
             return f"Brought back my retired {kind}, in its new wording: {saved['summary']}{tail}"
         if saved.get("active"):

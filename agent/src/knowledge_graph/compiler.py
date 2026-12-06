@@ -2756,6 +2756,40 @@ class GraphCompiler:
                 return None
             unretire = True
             stats["self_unretired"] = True
+        if (
+            existing is None
+            and thread_id
+            and is_reflection_type(node.node_type)
+            and (
+                same_chat := await self.store.find_self_same_chat(
+                    user_id, node.node_type, node.label, node.summary, vec, thread_id,
+                    session=session,
+                )
+            )
+        ):
+            # The same chat already recorded this view in other words (the tool and
+            # the background compiler both write one chat's thought): a merge, not a
+            # new view, so it takes no node-cap, per-compile or daily slot.
+            if reflected is None:
+                reflected = bool(node.speaker == "assistant")
+            prov = _node_provenance(thread_id, checkpoint_id, node)
+            prov["source_urls"] = []
+            if source:
+                prov["source"] = source
+            prov["self"] = self_sighting(
+                thread_id, explicit=node.explicit, reflected=reflected,
+                as_of=datetime.now(timezone.utc).date().isoformat(),
+                verified=node.verified, clean=clean, delegate=delegate,
+            )
+            node_id, _ = await self.store.upsert_node(
+                "self", node.node_type, node.label, node.summary, vec, prov,
+                user_id=user_id, merge_into=same_chat["id"], same_chat=True,
+                session=session,
+            )
+            stats["nodes_merged"] += 1
+            stats["self_same_chat"] = node_id
+            stats["self_changed"] = True
+            return node_id
         if (not unretire) and await self.store.count_self_nodes(
             user_id, session=session
         ) >= self_max_nodes():
@@ -3270,6 +3304,8 @@ class GraphCompiler:
             "linked": linked,
             "created": bool(stats.get("self_new")),
             "unretired": bool(stats.get("self_unretired")),
+            "same_chat": bool(stats.get("self_same_chat")),
+            "current": (rows[0].get("summary") if rows else None),
             "clean": thread_clean,
             "link": link,
         }
