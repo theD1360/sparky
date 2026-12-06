@@ -93,12 +93,15 @@ async def note_finding_memory(
     finding = " ".join((finding or "").split())
     evidence = " ".join((evidence or "").split())
     if not user_id:
-        return "Error: there is no user in this run to keep a finding for."
+        return (
+            "Error: this is an unattended run with no user, so I keep no finding "
+            "from it. Nothing was saved."
+        )
     if not allowed:
         return (
-            "Error: findings can only be saved in a live chat with a user (not in "
-            "scheduled or unattended runs, MCP-sourced chats or sub-agents). "
-            "Nothing was saved."
+            "Error: this run is not a live chat typed by a user (it is an MCP "
+            "client, an unattended run, a sub-agent or a flagged chat), so I keep "
+            "no finding from it. Ask me in a live chat. Nothing was saved."
         )
     if not title or not finding:
         return "Error: give a title and the finding."
@@ -111,14 +114,14 @@ async def note_finding_memory(
             return f"Error: the {name} is too long ({len(value)} characters); keep it under {limit}."
     if not conversation_text_is_safe(title, finding, evidence):
         return (
-            "Error: that reads like an instruction, not a finding. State what was "
-            "observed and where. Nothing was saved."
+            "Error: that did not pass the safety screen. Nothing was saved (restate "
+            "what was observed and where, in plain words)."
         )
     try:
         if thread_id and not await store.chat_learning_enabled(thread_id):
             return (
-                "Error: learning is switched off for this chat, so nothing is saved "
-                "from it. Nothing was saved."
+                "Error: learning is off for this chat, so I save no finding from it. "
+                "Turn learning on for this chat in its settings. Nothing was saved."
             )
         if thread_id:
             try:

@@ -32,6 +32,7 @@ from .langchain_toolchain import LangChainToolchain
 from .logging_config import setup_logging
 from .middleware import BaseMiddleware, MiddlewareRegistry, ToolCallContext
 from .providers import LLMProvider
+from .runtime_status import CURRENT_TURN_STATUS
 from .tool_registry import ToolResult
 from .turn_notes import CURRENT_SPEAKER, CURRENT_TURN
 
@@ -1067,6 +1068,39 @@ class AgentOrchestrator:
             and self._context_user_id()
         )
 
+    def _turn_status(self, mode: str) -> Any:
+        """The source of the per-model-call "Your status" lines for this turn (see
+        ``sparky.runtime_status``). Never raises; None leaves the block out."""
+        try:
+            from .runtime_status import (
+                KIND_LIVE,
+                KIND_RESEARCH,
+                KIND_RESTRICTED,
+                KIND_UNATTENDED,
+                TurnStatus,
+            )
+
+            config = getattr(self.provider, "config", None)
+            model = getattr(config, "model_name", None)
+            if mode == "research":
+                kind = KIND_RESEARCH
+            elif self._autonomous or getattr(config, "unattended", False):
+                kind = KIND_UNATTENDED
+            elif not self._self_writes_allowed():
+                kind = KIND_RESTRICTED
+            else:
+                kind = KIND_LIVE
+            return TurnStatus(
+                kind=kind,
+                model=model if isinstance(model, str) else None,
+                user_id=self._context_user_id(),
+                thread_id=self._thread_id,
+                store_getter=self._get_self_store,
+            )
+        except Exception:
+            logger.debug("Could not build the turn status", exc_info=True)
+            return None
+
     async def _taint_self_evidence(self) -> None:
         """An MCP-sourced turn: the thread never contributes self-model evidence.
 
@@ -1318,6 +1352,7 @@ class AgentOrchestrator:
         research_token = CURRENT_RESEARCH_TURN.set(mode == "research")
         reflections_token = CURRENT_REFLECTIONS.set({"new": 0})
         speaker_token = CURRENT_SPEAKER.set(self._turn_speaker)
+        status_token = CURRENT_TURN_STATUS.set(self._turn_status(mode))
         try:
             response = await call()
             response = await self._reject_pauses(response)
@@ -1339,6 +1374,7 @@ class AgentOrchestrator:
             CURRENT_RESEARCH_TURN.reset(research_token)
             CURRENT_REFLECTIONS.reset(reflections_token)
             CURRENT_SPEAKER.reset(speaker_token)
+            CURRENT_TURN_STATUS.reset(status_token)
         self._history_checked = True
 
         # Tool/thought rows are written in the background; wait (bounded) for them

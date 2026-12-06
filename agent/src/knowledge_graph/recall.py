@@ -78,6 +78,17 @@ CURRENT_REFLECTIONS: ContextVar[Optional[Dict[str, int]]] = ContextVar(
 )
 MAX_REFLECTIONS_PER_TURN = 3
 
+def _run_refusal_reason() -> str:
+    """Plain words for why this run may not change the self-model (the caller has
+    already seen that ``CURRENT_SELF_WRITES_OK`` is off or this is a research turn)."""
+    if CURRENT_RESEARCH_TURN.get():
+        return "this is a research turn, which never changes my self-model"
+    return (
+        "this run is not a live chat typed by a user (it is an MCP client, an "
+        "unattended run, a sub-agent or a flagged chat)"
+    )
+
+
 DEFAULT_SEARCH_MIN_SIMILARITY = 0.5
 DEFAULT_FORGET_MIN_SIMILARITY = 0.65
 MAX_FORGET_MATCHES = 3
@@ -754,17 +765,18 @@ async def remember_memory(
         return "Error: about must be 'user' (default) or 'self'."
     fact = " ".join((fact or "").split())
     if not user_id:
-        return "Error: there is no user in this run to remember things for."
+        return (
+            "Error: this is an unattended run with no user, so there is nobody to "
+            "remember things for. Nothing was saved."
+        )
     if not fact:
         return "Error: give the fact to remember."
     if len(fact) > MAX_FACT_CHARS:
         return f"Error: too long; keep it under {MAX_FACT_CHARS} characters."
     if about == "self" and (not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get()):
         return (
-            "Error: I cannot change my self-model from this run (it is only "
-            "allowed in a live chat typed by a user, never from an MCP client, a "
-            "scheduled or unattended run, a sub-agent or a flagged thread). "
-            "Nothing was saved."
+            f"Error: I cannot change my self-model here: {_run_refusal_reason()}. "
+            "Ask me in a live chat. Nothing was saved."
         )
     if about == "self":
         from sparky.turn_notes import CURRENT_SPEAKER as _speaker
@@ -852,19 +864,20 @@ async def reflect_memory(
     non-research top-level turn of a real user. A chat spoken by someone other
     than the owner is no obstacle: the view is the assistant's own words."""
     if not user_id:
-        return "Error: there is no user in this run to keep a view for."
+        return (
+            "Error: this is an unattended run with no user, so I record no view from "
+            "it. Nothing was saved."
+        )
     if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
         return (
-            "Error: I cannot record a view from this run (it is only allowed in a "
-            "live chat with a user, never from an MCP client, a research, "
-            "scheduled or unattended run, a sub-agent or a flagged thread). "
-            "Nothing was saved."
+            f"Error: I cannot record a view here: {_run_refusal_reason()}. "
+            "Ask me in a live chat. Nothing was saved."
         )
     counter = CURRENT_REFLECTIONS.get()
     if counter is not None and counter.get("new", 0) >= MAX_REFLECTIONS_PER_TURN:
         return (
             f"Error: I already recorded {MAX_REFLECTIONS_PER_TURN} new views in this turn; "
-            "that is the limit. Nothing was saved."
+            "that is the per-turn limit. Try again in the next turn. Nothing was saved."
         )
     kind = (kind or "").strip().lower()
     if kind not in ("opinion", "interest", "trait", "value"):
@@ -952,11 +965,14 @@ async def list_self_model_view(
     )
 
     if not user_id:
-        return "Error: there is no user in this run to list a self-model for."
+        return (
+            "Error: this is an unattended run with no user, so I have no self-model "
+            "to list here. Ask me in a live chat."
+        )
     if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
         return (
-            "Error: I cannot list my self-model from this run (it is only available "
-            "in a live chat with a user)."
+            f"Error: I cannot list my self-model here: {_run_refusal_reason()}. "
+            "Ask me in a live chat."
         )
     wanted = None
     if kind and kind.strip():
@@ -1175,8 +1191,8 @@ async def _forget_self_items(
             )
         if not is_safe_self_text(reason, reflection=True):
             return (
-                "Error: that reason is not something I can keep (say it as a short "
-                "first-person description). Nothing was changed."
+                "Error: that reason did not pass the safety screen. Nothing was "
+                "changed (retry with a different short reason, or none)."
             )
     plain = query.strip()
     if node_id is not None:
@@ -1231,11 +1247,9 @@ async def _forget_self_items(
         # with retiring). Learning off and an earlier page in the chat do not block it.
         if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
             return (
-                "Error: I cannot remove an item of my self-model from this run (it is "
-                "only allowed in a live chat with a user, never from an MCP client, a "
-                "research, scheduled or unattended run, a sub-agent or a flagged "
-                "thread). Ask me again in a live chat turn that reads nothing from "
-                "outside. Nothing was changed."
+                "Error: I cannot remove an item of my self-model here: "
+                f"{_run_refusal_reason()}. Ask me again in a live chat turn that "
+                "reads nothing from outside. Nothing was changed."
             )
         if counter is not None and counter.get("retired", 0) >= MAX_REFLECTIONS_PER_TURN:
             return (
@@ -1267,9 +1281,9 @@ async def _forget_self_items(
         )
     if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
         return (
-            "Error: I cannot retire a view from this run (it is only allowed in a "
-            "live chat with a user, never from an MCP client, a research, scheduled "
-            "or unattended run, a sub-agent or a flagged thread). Nothing was changed."
+            f"Error: I cannot retire a view here: {_run_refusal_reason()}. Ask me "
+            "again in a live chat that has read nothing from outside. Nothing was "
+            "changed."
         )
     if counter is not None and counter.get("retired", 0) >= MAX_REFLECTIONS_PER_TURN:
         return (
