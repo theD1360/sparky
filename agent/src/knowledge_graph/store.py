@@ -4370,6 +4370,44 @@ class KGStore:
             ).mappings().all()
         return [dict(r) for r in rows]
 
+    async def grounding_kind_counts(
+        self, user_id: str, since: Any, *, session: Any = None
+    ) -> Dict[str, Any]:
+        """Per identifier kind and class, over ``user_id``'s rows since ``since`` (resumed, partial
+        turns excluded): ``{"cells": [{kind, class, n}], "turns_without_items": N}``. Numbers and
+        kind/class names only: no identifier text is selected. ``turns_without_items`` counts rows
+        that have identifiers but no per-item list (older rows)."""
+        if not user_id:
+            return {"cells": [], "turns_without_items": 0}
+        async with self.session(session) as s:
+            cells = (
+                await s.execute(
+                    text(
+                        "SELECT i->>'kind' AS kind, i->>'class' AS class, count(*) AS n "
+                        "FROM turn_grounding t, jsonb_array_elements(t.items) i "
+                        "WHERE t.user_id = :u AND t.created_at >= :since AND NOT t.partial "
+                        "GROUP BY 1, 2"
+                    ),
+                    {"u": user_id, "since": since},
+                )
+            ).mappings().all()
+            missing = (
+                await s.execute(
+                    text(
+                        "SELECT count(*) FROM turn_grounding WHERE user_id = :u AND created_at >= :since "
+                        "AND NOT partial AND identifiers > 0 AND jsonb_array_length(items) = 0"
+                    ),
+                    {"u": user_id, "since": since},
+                )
+            ).scalar_one()
+        return {
+            "cells": [
+                {"kind": str(r["kind"] or ""), "class": str(r["class"] or ""), "n": int(r["n"])}
+                for r in cells
+            ],
+            "turns_without_items": int(missing or 0),
+        }
+
     async def grounding_last_counts(
         self, user_id: str, chat_id: str, *, session: Any = None
     ) -> Optional[Dict[str, int]]:

@@ -1387,10 +1387,11 @@ async def grounding_report_memory(
         recent_turns = await st.grounding_recent_turns(
             user_id, since, limit=grounding.RECENT_TURNS_SHOWN
         )
+        kind_counts = await st.grounding_kind_counts(user_id, since)
         return grounding.report_text(
             grounding.summarize(
                 agg, recent, days=window, for_model=True, agg_non_delegate=agg_non_delegate,
-                recent_turns=recent_turns,
+                recent_turns=recent_turns, kind_counts=kind_counts,
             )
         )
     except Exception as e:
@@ -1566,7 +1567,11 @@ async def list_self_model_view(
                 skipped += 1
     if skipped:
         lines.append(f"... {skipped} more not listed")
-    lines.append(f"Links: {len(links)}")
+    hidden_links = len(link_rows) - len(links)
+    lines.append(
+        f"Links between active views: {len(links)}"
+        + (f" ({hidden_links} more hidden because one end is not active)" if hidden_links > 0 else "")
+    )
     return "\n".join(lines)
 
 

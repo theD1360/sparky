@@ -1378,3 +1378,38 @@ def test_a_line_item_read_this_turn_stays_tool_read_and_never_becomes_a_tool_cla
     assert _line_class("line", "grounding.py:271-304", reads=reads, earlier=earlier) == "tool_read"
     assert _line_class("fileline", "grounding.py:900", reads=reads, earlier=earlier) == "earlier"
     assert not _line_class("line", "grounding.py:271-304", earlier=earlier).startswith("tool")
+
+
+# -- the by-kind section ----------------------------------------------------------------------------
+
+
+KIND_CELLS = {
+    "cells": [
+        {"kind": "path", "class": "tool_read", "n": 4}, {"kind": "path", "class": "tool_search", "n": 2},
+        {"kind": "path", "class": "none", "n": 1}, {"kind": "line", "class": "none", "n": 3},
+        {"kind": "line", "class": "user", "n": 1}, {"kind": "line", "class": "earlier", "n": 1},
+        {"kind": "hex", "class": "tool_other", "n": 5}, {"kind": "weird", "class": "tool", "n": 2},
+    ],
+    "turns_without_items": 3,
+}
+
+
+def test_the_by_kind_section_counts_per_kind_with_numbers_only():
+    out = g.report_text(g.summarize(AGG, [], days=7, for_model=True, kind_counts=KIND_CELLS))
+    assert "By kind (all chats; counts of identifiers):" in out
+    assert "  hex: read 0, search only 0, other tool 5, user/earlier/prompt 0, found nowhere 0" in out
+    assert "  path: read 4, search only 2, other tool 0, user/earlier/prompt 0, found nowhere 1" in out
+    assert "  line: read 0, search only 0, other tool 0, user/earlier/prompt 2, found nowhere 3" in out
+    assert "  other: read 0, search only 0, other tool 0, user/earlier/prompt 0, found nowhere 0, tool not split 2" in out
+    assert "weird" not in out
+    assert out.index("  hex:") < out.index("  path:") < out.index("  line:") < out.index("  other:")
+    assert "3 turn(s) without per-kind data" in out
+
+
+def test_the_by_kind_section_is_absent_without_data_and_only_notes_old_rows_otherwise():
+    assert "By kind" not in g.report_text(g.summarize(AGG, [], days=7, for_model=True))
+    empty = {"cells": [], "turns_without_items": 0}
+    assert "By kind" not in g.report_text(g.summarize(AGG, [], days=7, for_model=True, kind_counts=empty))
+    old = {"cells": [], "turns_without_items": 2}
+    out = g.report_text(g.summarize(AGG, [], days=7, for_model=True, kind_counts=old))
+    assert "2 turn(s) without per-kind data" in out

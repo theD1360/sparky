@@ -1209,6 +1209,7 @@ def summarize(
     for_model: bool,
     agg_non_delegate: Optional[Dict[str, Any]] = None,
     recent_turns: Sequence[Dict[str, Any]] = (),
+    kind_counts: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The report as data. ``agg`` is the store's aggregate over the window and ``recent`` its
     newest rows with at least one ``none`` identifier (``chat_id``, ``created_at``,
@@ -1251,9 +1252,40 @@ def summarize(
             "excluding_delegate_chats": non_delegate,
             "delegate_turns": max(out["turns"] - non_delegate["turns"], 0) if non_delegate else 0,
             "recent_turns": [_turn_view(r) for r in list(recent_turns)[:RECENT_TURNS_SHOWN]],
+            "by_kind": _by_kind(kind_counts),
         }
     )
     return out
+
+
+_KIND_COLUMNS = (
+    ("read", ("tool_read",)), ("search only", ("tool_search",)),
+    ("other tool", ("tool_other",)), ("user/earlier/prompt", ("user", "earlier", "prompt")),
+    ("found nowhere", ("none",)),
+)
+
+
+def _by_kind(kind_counts: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Counts per identifier kind and class group, all chats; numbers and kind names only.
+    ``None`` when the store gave nothing. Kinds not in ``KINDS`` are folded into ``other``;
+    ``tool`` rows from before the split are kept apart as ``tool_unsplit``."""
+    if kind_counts is None:
+        return None
+    kinds: Dict[str, Dict[str, int]] = {}
+    for cell in kind_counts.get("cells") or ():
+        kind = cell.get("kind") if cell.get("kind") in KINDS else "other"
+        row = kinds.setdefault(kind, {label: 0 for label, _ in _KIND_COLUMNS} | {"tool_unsplit": 0})
+        n, cls = int(cell.get("n") or 0), cell.get("class")
+        if cls == "tool":
+            row["tool_unsplit"] += n
+        for label, classes in _KIND_COLUMNS:
+            if cls in classes:
+                row[label] += n
+    order = [k for k in (*KINDS, "other") if k in kinds]
+    return {
+        "kinds": {k: kinds[k] for k in order},
+        "turns_without_items": int(kind_counts.get("turns_without_items") or 0),
+    }
 
 
 _TURN_CLASS_LABELS = (
@@ -1395,6 +1427,16 @@ def report_text(summary: Dict[str, Any]) -> str:
             f"({summary['withheld_none']} more not listed: URLs, absolute paths, other shapes, or from chats "
             "that read outside content. They are in the counts.)"
         )
+    by_kind = summary.get("by_kind")
+    if by_kind and (by_kind["kinds"] or by_kind["turns_without_items"]):
+        lines += ["", "By kind (all chats; counts of identifiers):"]
+        for kind, row in by_kind["kinds"].items():
+            lines.append(
+                f"  {kind}: " + ", ".join(f"{label} {row[label]}" for label, _ in _KIND_COLUMNS)
+                + (f", tool not split {row['tool_unsplit']}" if row["tool_unsplit"] else "")
+            )
+        if by_kind["turns_without_items"]:
+            lines.append(f"{by_kind['turns_without_items']} turn(s) without per-kind data")
     turns = summary.get("recent_turns") or []
     if turns:
         lines += ["", f"Most recent turns with identifiers (newest first, at most {RECENT_TURNS_SHOWN}):"]

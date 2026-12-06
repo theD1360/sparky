@@ -392,18 +392,18 @@ async def test_retiring_hides_the_links_and_restating_brings_them_back(
     comp = comp_for(store)
     a, b = await two_views(store, comp)
     await link(store, comp, a, b, "IN_TENSION_WITH")
-    assert "Links: 1" in await list_self_model_view(None, user_id="bob", store=store)
+    assert "Links between active views: 1" in await list_self_model_view(None, user_id="bob", store=store)
     out = await forget_memory_items(
         str(b), "self", user_id="bob", store=store, compiler=comp, thread_id="t9"
     )
     assert out.startswith("Retired")
     lst = await list_self_model_view(None, user_id="bob", store=store)
-    assert "in tension" not in lst and lst.rstrip().endswith("Links: 0")
+    assert "in tension" not in lst and lst.rstrip().endswith("Links between active views: 0 (1 more hidden because one end is not active)")
     assert len(await edges(db_manager)) == 1  # kept, just not shown
     saved = await comp.reflect_self("bob", "opinion", LESS, thread_id="t2")  # restated in a clean chat
     assert saved["unretired"] and saved["id"] == b
     lst = await list_self_model_view(None, user_id="bob", store=store)
-    assert "in tension with" in lst and lst.rstrip().endswith("Links: 1")
+    assert "in tension with" in lst and lst.rstrip().endswith("Links between active views: 1")
 
 
 async def test_deleting_a_view_removes_its_links(store, users, db_manager, live_chat):
@@ -462,7 +462,7 @@ async def test_list_self_model_shows_links_under_each_active_view(store, users, 
     out = await list_self_model_view(None, user_id="bob", store=store)
     h = self_handles(r["id"] for r in await store.list_self("bob"))
     lines = out.splitlines()
-    assert lines[-1] == "Links: 2"
+    assert lines[-1] == "Links between active views: 2 (1 more hidden because one end is not active)"
     at = next(i for i, ln in enumerate(lines) if ln.startswith(f"- {h[a]} "))
     under_a = [ln for ln in lines[at + 1 : at + 4] if ln.startswith("  ")]
     assert f'  ↔ in tension with {h[b]} "{LESS}"' in under_a
