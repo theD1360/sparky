@@ -26,7 +26,7 @@ from typing import Any, Dict, List
 from database.auth_models import User
 from database.database import get_database_manager
 from events.resource_events import emit_resource_event
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from middleware.auth_middleware import get_current_active_user
 
 from knowledge_graph.brain import invalidate_brain_cache
@@ -109,6 +109,25 @@ async def get_outside_view(
         "run": public_run(run, comparison),
         "min_interval_hours": min_interval_hours(),
     }
+
+
+@router.get("/grounding")
+async def get_grounding(
+    days: int = Query(7, ge=1, le=90),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    from datetime import timedelta
+
+    from sparky import grounding
+
+    store = _store()
+    uid = str(current_user.id)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    agg = await store.grounding_aggregate(uid, since)
+    recent = await store.grounding_recent_none(uid, since)
+    out = grounding.summarize(agg, recent, days=days, for_model=False)
+    out["explanation"] = grounding.EXPLANATION
+    return out
 
 
 @router.post("/outside-view", status_code=202)

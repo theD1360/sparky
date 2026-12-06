@@ -8,6 +8,7 @@ import { ChangeToast, LiveIndicator } from '../components/brain/BrainLive';
 import BrainListView from '../components/brain/BrainListView';
 import BrainDetailPanel from '../components/brain/BrainDetailPanel';
 import OutsideViewSection from '../components/brain/OutsideViewSection';
+import GroundingSection from '../components/brain/GroundingSection';
 import { BrainEmpty, BrainError, BrainSkeleton, TruncatedNotice } from '../components/brain/BrainStates';
 import { useBrainGraph } from '../query/hooks/useBrain';
 import {
@@ -204,6 +205,7 @@ function Brain({ socketUp = true }) {
       )}
       {hasData && graph.stats.truncated && <TruncatedNotice shown={shownCount} total={graph.stats.total_in_scope} />}
       {hasData && <OutsideViewSection />}
+      {hasData && <GroundingSection />}
 
       <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
         {hasData && (

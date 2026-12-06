@@ -121,6 +121,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_SELF_DUP_THRESHOLD` | `0.90` | Cosine from which a new self node of the same user and kind counts as the same view and reinforces the existing one (guarded against negation, number and contrary-word differences). High on purpose: a false merge silently drops a distinct view, a missed one leaves a duplicate that `sparky db merge-self-duplicates` can clean (it judges the 0.78-0.90 band). |
 | `SPARKY_SELF_MAX_NODES` | `300` | Self-model items one user may hold. At the cap new ones are refused; merges into existing ones continue. |
 | `SPARKY_SELF_MAX_RETIRED` | `100` | Retired views (Sparky's own views it dropped with `forget_memory`, kept with a date) one user keeps; the oldest are deleted first. They do not count toward `SPARKY_SELF_MAX_NODES`, but do count toward the daily new-view limit. |
+| `SPARKY_GROUNDING_MAX_ROWS` | `2000` | Per-turn grounding rows one user keeps (which identifiers Sparky's replies cited were found in a tool result); the oldest are dropped. |
 | `SPARKY_SELF_CACHE_TTL_SECONDS` | `300` | Lifetime of each user's cached self-model. |
 | `SPARKY_KG_MIN_EDGE_RELEVANCE` | `0.05` | Neighbors with weaker connection strength are left out of the context. |
 | `SPARKY_KG_SAME_CLAIM_THRESHOLD` | `0.72` | Cosine from which two notes of one scope that share an entity (or, for persona, the subject) are put to the model's "same claim?" question. |

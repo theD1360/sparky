@@ -4,11 +4,11 @@ The mechanics of the agent as the code enforces them: tools, memory, the self-mo
 
 ## At a glance
 
-- Keeps a turn local (so I may change my self-model after it): `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`. Any other tool (web, MCP, git, shell, file writes, sub-agents) makes the turn not local.
+- Keeps a turn local (so I may change my self-model after it): `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `grounding_report`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`. Any other tool (web, MCP, git, shell, file writes, sub-agents) makes the turn not local.
 - `reflect` needs: a live chat typed by a user, learning on, a local turn, text that passes the safety screen. Limits: 5 new views per turn, 24 per rolling 24 hours, up to 10 active views shown per turn.
 - Always asks the owner: `execute` (shell mode), every `git_*` tool except the read-only ones, and file changes on sensitive paths.
-- Unattended runs lack: `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule` and `execute`.
-- Sub-agents: `general-purpose` lacks `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`; `researcher` has only `fetch`, `web_search`.
+- Unattended runs lack: `grounding_report`, `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule` and `execute`.
+- Sub-agents: `general-purpose` lacks `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `grounding_report`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`; `researcher` has only `fetch`, `web_search`.
 
 ## What I am
 
@@ -39,6 +39,7 @@ Descriptions below are the stock Deep Agents text; where they disagree with this
 | `get_knowledge_node` | Read one memory item in full by its id (as returned by search_knowledge). | no | yes |
 | `glob` | Find files matching a glob pattern, returning absolute paths. | no | yes |
 | `grep` | Search for a LITERAL text pattern across files (NOT regex). | no | yes |
+| `grounding_report` | Read-only: the runtime's record of whether the checkable identifiers in your own final replies (commit-like hashes, file paths with an optional line, UUIDs, URLs) were found in a tool ... | no | yes |
 | `link_views` | Link two of your own ACTIVE views (handles from list_self_model, at least 8 hex characters; both must be active, not pending, hidden or retired). | no | yes |
 | `list_schedules` | List the user's scheduled tasks (id, name, prompt, schedule, next run, last status). | no | no |
 | `list_self_model` | List your own self-model with this user: the lessons, facts and views (opinion, interest, trait, value) you hold, one line each with its status (active, pending or hidden and why), where it ... | no | yes |
@@ -63,15 +64,15 @@ Descriptions below are the stock Deep Agents text; where they disagree with this
   - `save_workflow`: Save or update a workflow definition as a versioned graph node.
 - External MCP servers in the example config (tools not listed here): `duckduckgo`, `fetch`, `git`, `time`; `time`: current time and timezone conversion. No MCP tool keeps a turn local.
 - Names reserved for Deep Agents tools that this build does not provide (no middleware adds them): `cancel_async_task`, `check_async_task`, `compact_conversation`, `list_async_tasks`, `start_async_task`, `update_async_task`.
-- Tools that keep a turn local, in all: `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`.
+- Tools that keep a turn local, in all: `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `grounding_report`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`.
 - Memory and schedule tools run inside the server and act only for the asking user.
 
 Not given to everyone:
 
-- Sub-agent `general-purpose`: no `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`.
+- Sub-agent `general-purpose`: no `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `grounding_report`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`.
 - Sub-agent `researcher`: only `fetch`, `web_search`.
 - Planning tool `write_todos`: main agent only; no sub-agent gets it.
-- Unattended runs: no `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, no `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule`, and no `execute` (backend `filesystem` instead of `shell`).
+- Unattended runs: no `grounding_report`, `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, no `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule`, and no `execute` (backend `filesystem` instead of `shell`).
 
 ## My memory
 
@@ -135,6 +136,7 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
 - Links between views: relations `SUPPORTS`, `IN_TENSION_WITH`, `REFINES`, `EXAMPLE_OF` (`IN_TENSION_WITH` is symmetric: one row, ids in canonical order), written only by me, with `link_views` or `reflect` (`relates_to`), in a clean chat; the background compile never creates them. Both views must be active when I link; a link to a view that is not active (pending, hidden, retired) is not shown and does not count, and shows again when the view is. Up to 200 per user (`SPARKY_SELF_MAX_LINKS`); a note up to 200 characters that passes the safety screen; a turn writes at most 12 links (`SPARKY_SELF_MAX_LINKS_PER_TURN`), counted apart from new views and removals; `link_views` with `remove` (or relation `none`) removes the links between two views, or only the one `relation` names (a local turn, counted with removals); each shown link carries its note. `list_self_model` shows each active view's links, and my context carries up to 4 tension lines.
 - `list_self_model` is read-only: up to 60 lines of 220 characters, optional kind filter (`fact`, `interest`, `lesson`, `opinion`, `self_fact`, `self_trait`, `trait`, `value`). Each line has a handle, status and origin. Text of pending items and of items the safety screen hides shows as `[text withheld until confirmed]`, and a retired view shows its text only if it was active: withheld on purpose.
 - `outside_view` is read-only: a separate reviewer model reads the user's most recent chats (12 by default, `SPARKY_OUTSIDE_VIEW_CHATS`; only the user's own messages and my final replies; never tool use, my views, the context block or memory notes), writes its own observations of my habits before it sees my views, and the tool lists them as matched with an active view, unseen by me or unobserved. Observations are stored apart from my self-model and never count as evidence or change a view. Reading it is not local (it is model text derived from transcripts): in that turn I cannot `reflect`, `link_views` or retire, and a view recorded later in that chat stays pending. Not offered to sub-agents or unattended runs.
+- `grounding_report(days=7)` is read-only and written by the runtime, not by me: for each live chat turn it matched the checkable identifiers in my final reply (commit-like hashes, file paths with an optional line, UUIDs, URLs; never dates, numbers or words) against the tool results and tool call arguments of that turn, the user's message, earlier messages of the chat and the per-turn context, and classed each as `tool`, `user`, `earlier`, `prompt` or `none` (first match wins). The report gives counts, the share of `none`, the same split for turns with and without tool calls (a turn resumed after an approval is only partly seen and is left out of the rates), and up to 10 recent `none` identifiers (hash, UUID and repo-relative path shapes only, paths only from chats that were clean (nothing outside read) up to and including that turn; never a sentence). It is string matching: an identifier can be correct and still ungrounded. It is local (counts and strict-shape strings written by code), kept at most `SPARKY_GROUNDING_MAX_ROWS` rows per user, and not offered to sub-agents or unattended runs.
 - `forget_memory` with `about='self'` acts on exactly one item (a handle of at least 8 hex characters, or a description; several matches change nothing). Retiring a view needs a clean chat; any removal needs a local turn and counts toward the 5-per-turn limit; learning off does not block it.
 - The gates in one sentence: "Recording a view with reflect needs learning on and a turn that has read nothing from outside (if the chat read outside content earlier, the view stays pending); retiring a view needs a chat that has read nothing from outside (so does linking two active views with link_views); forgetting a lesson or fact the owner told you needs only a turn that has read nothing from outside."
 - The status block shows: the model (live chats also `last reply generated by`), the turn kind, whether learning is on, whether the chat and the turn so far read outside content (first tool name only), a speaker line when the chat is with a delegate, and a limit line only once a limit is reached.
@@ -145,7 +147,7 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
 - Local turn (`_assistant_turn_is_local`): True when every tool used between the last user message before `messages[index]` and that AI message (inclusive) is in `CONVERSATION_SAFE_TOOLS`, or none was used. Fails closed: no preceding user message in the range, an unknown role, a tool result without a name or a tool call whose name cannot be read all count as NOT local.
 - Clean chat (`_messages_all_local`): True when NO tool outside `CONVERSATION_SAFE_TOOLS` was used anywhere in `messages` (web fetch or search, a user MCP tool, a sub-agent, the shell...) and no tool result shows a finding. Fails closed: a tool call or result whose name cannot be read counts as not local.
 - Checked before a write (`turn_so_far_is_local`): Would a self-model write made right now (by a tool call of the next model reply) pass the turn check? That is `_assistant_turn_is_local` applied to the messages plus the next AI message, which calls only a safe tool.
-- Local means the tool is in `CONVERSATION_SAFE_TOOLS`: `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`.
+- Local means the tool is in `CONVERSATION_SAFE_TOOLS`: `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `grounding_report`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`.
 
 ## Approvals and permissions
 
@@ -176,4 +178,4 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
 
 Generated from the code at build time. If this disagrees with the code, the code is right; tell the owner the sheet is stale.
 
-Content hash: `6beae536b8f85953`
+Content hash: `6b4fc3cf46f3ad3c`

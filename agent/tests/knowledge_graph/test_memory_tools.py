@@ -67,7 +67,7 @@ def test_the_memory_tools_are_exposed_and_recognised():
     tools, _, _ = build()
     assert set(tools) == {
         "search_knowledge", "get_knowledge_node", "remember", "forget_memory", "note_finding",
-        "reflect", "list_self_model", "link_views", "outside_view",
+        "reflect", "list_self_model", "link_views", "outside_view", "grounding_report",
     }
     assert all(is_knowledge_tool_name(n) for n in tools)
     assert is_knowledge_tool_name("knowledge_search_knowledge")
@@ -168,6 +168,7 @@ def test_no_subagent_receives_the_memory_tools():
         got = {t.name for t in spec["tools"]}
         assert not {
             "search_knowledge", "get_knowledge_node", "remember", "forget_memory", "note_finding",
+            "grounding_report",
         } & got
     assert {t.name for t in names["general-purpose"]["tools"]} == {"web_search", "write_file"}
     assert {t.name for t in names["helper"]["tools"]} == {"web_search", "write_file"}
