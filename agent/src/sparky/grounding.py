@@ -401,8 +401,49 @@ def _read_covers(offset: Optional[int], limit: Optional[int], line: int) -> bool
     return limit is None or line <= start + limit
 
 
+READ_DEFAULT_LIMIT = 1000  # Deep Agents ``read_file``: offset 0, limit 1000 lines when not given
+_READ_HEADER_RE = re.compile(r"^@@ lines (\d+)-(\d+)\b", re.M)
+
+
+def _read_window(
+    call_args: Dict[str, Any], result: str, target: str
+) -> Tuple[str, Optional[int], Optional[int]]:
+    """``(target, offset, limit)`` of the lines a ``read_file`` call really returned. The call's
+    own offset and limit (defaults 0 and 1000, as the tool has them) bound the read; the result's
+    ``@@ lines A-B`` header, when it has one, narrows it to the lines that came back (a result cut
+    for size, or a file shorter than the limit), never widens it."""
+    offset = max(_as_int(call_args.get("offset")) or 0, 0)
+    limit = _as_int(call_args.get("limit"))
+    limit = READ_DEFAULT_LIMIT if limit is None else limit
+    m = _READ_HEADER_RE.search(result or "")
+    if m:
+        first, last = int(m.group(1)), int(m.group(2))
+        end = min(offset + limit, last)
+        offset = max(offset, first - 1)
+        limit = max(end - offset, 0)
+    return (target, offset, limit)
+
+
 def _read_target_matches(target: str, path: str, strip_prefixes: Sequence[str]) -> bool:
     return _Haystack(target).contains(Identifier(path, "path"), strip_prefixes)
+
+
+def _grouped_hit(text: str, path: str, line: int, strip_prefixes: Sequence[str]) -> bool:
+    """Search output grouped by file (``path:`` then indented ``  N: text`` lines) shows ``path:N``
+    without writing it in one piece."""
+    variants = [v for v in _path_variants(path, strip_prefixes) if v]
+    in_file = False
+    row = re.compile(rf"^\s+{line}[:-]")
+    for raw in (text or "").splitlines():
+        if raw and not raw[0].isspace():
+            head = raw.rstrip()
+            head = head[:-1] if head.endswith(":") else None
+            in_file = head is not None and any(
+                head.lstrip("/") == v.lstrip("/") or head.endswith("/" + v.lstrip("/")) for v in variants
+            )
+        elif in_file and row.match(raw):
+            return True
+    return False
 
 
 def _classify_tool(
@@ -430,7 +471,10 @@ def _classify_tool(
         # Not read (or not that line): a path seen in read output (an import, a reference) is
         # no more than seen, so it never counts as read.
         for bucket, label in (("search", "tool_search"), ("read", "tool_other"), ("other", "tool_other")):
-            if hays[bucket].contains(ident, strip_prefixes):
+            if hays[bucket].contains(ident, strip_prefixes) or (
+                bucket == "search" and line is not None
+                and _grouped_hit(sources.results[bucket], path, line, strip_prefixes)
+            ):
                 return label
         return None
     for bucket, label in (("read", "tool_read"), ("search", "tool_search"), ("other", "tool_other")):
@@ -631,22 +675,30 @@ def tool_sources_of(turn_messages: Sequence[Any]) -> ToolSources:
     results: Dict[str, List[str]] = {"read": [], "search": [], "other": []}
     args: Dict[str, List[str]] = {"read": [], "search": [], "other": []}
     reads: List[Tuple[str, Optional[int], Optional[int]]] = []
+    answers: Dict[str, Tuple[bool, str]] = {}  # call id -> (succeeded, result text)
     for m in turn_messages or ():
         if not _is_tool_message(m):
             continue
         name = _get(m, "name")
+        call_id = str(_get(m, "tool_call_id") or "")
         if not isinstance(name, str) or not name:
-            name = names.get(str(_get(m, "tool_call_id") or ""))
+            name = names.get(call_id)
         text = _content_text(_get(m, "content"))
+        failed = _get(m, "status") == "error" or text.lstrip().startswith("Error")
+        if call_id:
+            answers[call_id] = (not failed, text)
         if text:
-            results[tool_bucket(name)].append(text)
-    for _, name, call_args in calls:
+            # A failed result says nothing was read: it is "other" whatever tool it came from.
+            results["other" if failed else tool_bucket(name)].append(text)
+    for cid, name, call_args in calls:
         if call_args:
             args[tool_bucket(name)].append(_dump(call_args))
         if name == READ_FILE_TOOL and isinstance(call_args, dict):
             target = next((call_args[k] for k in _PATH_ARG_KEYS if isinstance(call_args.get(k), str)), None)
-            if target:
-                reads.append((target, _as_int(call_args.get("offset")), _as_int(call_args.get("limit"))))
+            answer = answers.get(str(cid or ""))
+            # Only a read that returned counts (no result: rejected or interrupted; or it failed).
+            if target and answer and answer[0]:
+                reads.append(_read_window(call_args, answer[1], target))
     return ToolSources(
         results={k: "\n".join(v) for k, v in results.items()},
         args={k: "\n".join(v) for k, v in args.items()},

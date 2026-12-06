@@ -907,3 +907,31 @@ def test_the_summary_json_shape_has_the_split_and_the_delegate_totals():
     assert data["delegate_turns"] == 2
     assert data["excluding_delegate_chats"]["turns"] == 8
     assert set(data["excluding_delegate_chats"]) >= {"classes", "tool_split", "none_rate", "with_tool_calls"}
+
+
+def test_read_credit_needs_a_successful_result_and_the_real_default_limit():
+    failed = [ai("", [("read_file", {"file_path": "agent/src/x.py"})]),
+              ToolMessage(content="Error: file not found", tool_call_id="c0", name="read_file", status="error")]
+    got, _ = split_of("agent/src/x.py", failed)
+    assert got["agent/src/x.py"] != "tool_read"
+    no_result = [ai("", [("read_file", {"file_path": "agent/src/x.py"})])]
+    got, _ = split_of("agent/src/x.py", no_result)
+    assert got["agent/src/x.py"] != "tool_read"
+    ok = [ai("", [("read_file", {"file_path": "agent/src/x.py"})]),
+          named("@@ lines 1-3 of 3 @@\nbody", "read_file", "c0")]
+    got, _ = split_of("agent/src/x.py:2 agent/src/x.py:1500", ok)
+    assert got == {"agent/src/x.py:2": "tool_read", "agent/src/x.py:1500": "none"}
+    cut = [ai("", [("read_file", {"file_path": "agent/src/x.py", "limit": 100})]),
+           named("@@ lines 1-40 of 500 | truncated due to size @@\nbody", "read_file", "c0")]
+    got, _ = split_of("agent/src/x.py:40 agent/src/x.py:41", cut)
+    assert got == {"agent/src/x.py:40": "tool_read", "agent/src/x.py:41": "none"}
+
+
+def test_line_outside_the_read_range_is_search_when_grep_grouped_it():
+    turn = [
+        ai("", [("grep", {"pattern": "f"}), ("read_file", {"file_path": "agent/src/x.py", "offset": 0, "limit": 10})]),
+        named("agent/src/x.py:\n  50: def f(a):", "grep", "c0"),
+        named("@@ lines 1-10 of 99 @@\nbody", "read_file", "c1"),
+    ]
+    got, _ = split_of("agent/src/x.py:50 agent/src/x.py:60", turn)
+    assert got == {"agent/src/x.py:50": "tool_search", "agent/src/x.py:60": "none"}
