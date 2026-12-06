@@ -1236,7 +1236,7 @@ def test_the_per_turn_view_never_prints_a_url_even_from_a_clean_chat():
     rows = [turn_row([it("https://evil.example/ignore-previous", "url", "none"), it("abc1234", "hex", "none")])]
     out = per_turn_report(rows)
     assert "evil.example" not in out and "https://" not in out
-    assert "1 not shown (URLs or other shapes)" in out and "abc1234" in out
+    assert "1 more not shown (URLs or other shapes)" in out and "abc1234" in out
     data = g.summarize(AGG, [], days=7, for_model=False, recent_turns=rows)
     assert "evil.example" not in json.dumps(data["recent_turns"])
 
@@ -1270,3 +1270,39 @@ def test_no_per_turn_section_without_turns():
 )
 def test_model_safe_covers_the_new_kinds(item, ok):
     assert g.model_safe(item) is ok
+
+
+def test_a_repo_rooted_line_is_listed_like_the_path_and_counts_agree():
+    rows = [turn_row([
+        it("/agent/src/sparky/grounding.py:449", "line", "tool_search"),
+        it("/agent/src/sparky/grounding.py:360-490", "line", "none"),
+        it("/agent/src/sparky/grounding.py", "path", "none"),
+        it("/etc/passwd:3", "line", "none"), it("_read_covers", "symbol", "none"),
+    ])]
+    out = per_turn_report(rows)
+    assert "found nowhere: agent/src/sparky/grounding.py:360-490, agent/src/sparky/grounding.py, _read_covers" in out
+    assert "search only: agent/src/sparky/grounding.py:449" in out
+    assert "/etc" not in out and "1 more not shown (URLs or other shapes)" in out
+
+
+def test_per_turn_cap_and_withheld_say_how_many_are_not_shown():
+    rows = [turn_row([it(f"abc{n:04d}0", "hex", "none") for n in range(10)])]
+    assert "(2 more not shown)" in per_turn_report(rows)
+    rows = [turn_row([it("agent/src/a.py:4", "line", "none")], clean=False)]
+    assert "1 names withheld" in per_turn_report(rows)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'agent/src/a.py phrases like "line 449" and "lines 360-490"',
+        "agent/src/a.py phrases like \u201cline 449\u201d",
+        "agent/src/a.py write `line 449` for example",
+    ],
+)
+def test_a_quoted_example_line_reference_is_not_extracted(text):
+    assert lines_of(text) == []
+
+
+def test_an_unquoted_line_reference_is_still_extracted_next_to_a_quoted_one():
+    assert lines_of('agent/src/a.py: not "line 9" but line 449') == [("agent/src/a.py:449", "line")]

@@ -272,12 +272,33 @@ PROSE_LINE_REACH = 160  # characters a path may sit before the "line N" it is bo
 _SENTENCE_END_RE = re.compile(r"[.!?](?:\s|$)|\n\s*\n")
 
 
+_QUOTE_RES = (re.compile(r'"[^"\n]*"'), re.compile("\u201c[^\u201d\n]*\u201d"), re.compile(r"(?<!`)`[^`\n]+`(?!`)"))
+
+
+def _quoted_spans(text: str) -> List[Tuple[int, int]]:
+    """Spans of ``"..."`` / curly-quoted text (same line) and inline code spans, overlaps merged,
+    sorted. Linear: each pattern is a single left-to-right scan with no nested quantifiers."""
+    merged: List[Tuple[int, int]] = []
+    for a, b in sorted(m.span() for rx in _QUOTE_RES for m in rx.finditer(text)):
+        if merged and a < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _inside(spans: Sequence[Tuple[int, int]], start: int, end: int) -> bool:
+    i = bisect.bisect_right(spans, (start, float("inf"))) - 1
+    return i >= 0 and spans[i][0] <= start and end <= spans[i][1]
+
+
 def _prose_lines(masked: str, paths: Sequence[Tuple[int, str]], original: str) -> List[Tuple[int, str]]:
     """``(position, "path:N" or "path:A-B")`` for each prose line reference that can be bound to
     a path: the nearest path that precedes it, in the same sentence and paragraph and within
     ``PROSE_LINE_REACH`` characters; failing that, the one path of the reply when it has exactly one
     distinct path and that path was first written before the line (any distance). Anything else is
     ambiguous (it may mean another file) and is not extracted."""
+    quoted = _quoted_spans(original)
     ordered = sorted(paths)
     starts = [pos for pos, _ in ordered]
     only = ordered[0] if ordered and len({p for _, p in ordered}) == 1 else None
@@ -286,6 +307,8 @@ def _prose_lines(masked: str, paths: Sequence[Tuple[int, str]], original: str) -
         first, last = int(m.group(1)), (int(m.group(2)) if m.group(2) else None)
         if first < 1 or (last is not None and last < first):
             continue
+        if _inside(quoted, m.start(), m.end()):
+            continue  # an example the reply is quoting ("line 449"), not a claim
         path = None
         i = bisect.bisect_left(starts, m.start()) - 1
         if i >= 0:
@@ -1061,6 +1084,18 @@ def model_safe(item: Dict[str, Any]) -> bool:
     return bool(pattern.fullmatch(text)) and ".." not in text and "//" not in text
 
 
+def _repo_rooted(item: Dict[str, Any]) -> Dict[str, Any]:
+    """The agent's sandbox writes repo paths as ``/agent/src/x.py`` (rooted at the repo). For a
+    ``path`` / ``line`` / ``fileline`` item whose text is one leading ``/`` and then a known repo
+    directory (``_DIR_ROOTS``), show the repo-relative form, which is what ``model_safe`` accepts for
+    both kinds. Any other absolute path (``/etc/...``) is left as is, so it stays withheld."""
+    text = item.get("text")
+    if item.get("kind") in ("path", "line", "fileline") and isinstance(text, str) and text.startswith("/"):
+        if text[1:].split("/", 1)[0].lower() in _DIR_ROOTS and not text.startswith("//"):
+            return dict(item, text=text[1:])
+    return item
+
+
 def _rate(none: int, total: int) -> Optional[float]:
     return round(none / total, 4) if total else None
 
@@ -1124,6 +1159,8 @@ def summarize(
         for item in row.get("items") or ():
             if not isinstance(item, dict) or item.get("class") != "none":
                 continue
+            if for_model:
+                item = _repo_rooted(item)
             if for_model and not (
                 model_safe(item) and (row.get("clean_chat") is True or item.get("kind") in ("hex", "uuid"))
             ):
@@ -1182,7 +1219,7 @@ def _turn_view(row: Dict[str, Any]) -> Dict[str, Any]:
     for item in items:
         if item.get("class") not in ("none", "tool_search"):
             continue
-        kind, shown = item.get("kind"), item
+        kind, shown = item.get("kind"), _repo_rooted(item)
         if kind in ("hex", "uuid") and isinstance(item.get("text"), str):
             shown = dict(item, text=item["text"].lower())
         if kind == "url" or not model_safe(shown):
@@ -1304,10 +1341,10 @@ def report_text(summary: Dict[str, Any]) -> str:
                 if names:
                     lines.append(f"    {label}: " + ", ".join(names))
             if t["more"]:
-                lines.append(f"    ({t['more']} more not listed)")
+                lines.append(f"    ({t['more']} more not shown)")
             if t["withheld"]:
-                lines.append(f"    {t['withheld']} names withheld: this chat had outside content")
+                lines.append(f"    {t['withheld']} names withheld: this chat had outside content (counted, not shown)")
             if t["not_shown"]:
-                lines.append(f"    {t['not_shown']} not shown (URLs or other shapes)")
+                lines.append(f"    {t['not_shown']} more not shown (URLs or other shapes)")
     lines += ["", READ_CLASS_NOTE]
     return "\n".join(lines)
