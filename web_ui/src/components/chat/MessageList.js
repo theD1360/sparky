@@ -3,8 +3,11 @@ import { Box } from '@mui/material';
 import ChatMessage from './ChatMessage';
 import ToolGroup from './ToolGroup';
 import ApprovalCard from './ApprovalCard';
+import SubAgentCard from './SubAgentCard';
 import { pulseSx } from './animations';
 import { groupMessages } from './groupMessages';
+import { nestSubAgents } from './nestSubAgents';
+import { approvalDomId, scrollToDomId } from './domIds';
 import { typingLabel } from './typingLabel';
 
 function TypingIndicator({ label }) {
@@ -29,13 +32,30 @@ function TypingIndicator({ label }) {
 /**
  * Scrolling transcript in a centred column. `scrollRef` is attached to the scroll container.
  */
-function MessageList({ messages, isTyping, scrollRef, loading = false, onApprovalDecision }) {
+function MessageList({ messages, nested: nestedProp = null, isTyping, scrollRef, loading = false, onApprovalDecision, revealRequest = null }) {
   const itemsRef = useRef([]);
-  const items = useMemo(() => groupMessages(messages, itemsRef.current), [messages]);
+  // Sub-agent steps are folded into their `task` card before the rest is grouped.
+  // `nested` is normally computed once by the parent (shared with the rail).
+  const ownNestedRef = useRef([]);
+  const ownNested = useMemo(
+    () => (nestedProp ? null : nestSubAgents(messages, ownNestedRef.current)),
+    [messages, nestedProp]
+  );
+  const nested = nestedProp || ownNested;
+  const items = useMemo(() => groupMessages(nested, itemsRef.current), [nested]);
   useEffect(() => {
+    if (ownNested) ownNestedRef.current = ownNested;
     itemsRef.current = items;
-  }, [items]);
+  }, [ownNested, items]);
   const lastIndex = items.length - 1;
+  // An unanswered `task` call only runs while the turn does, and only if it is after the last user message.
+  const lastUserIndex = items.reduce((acc, item, i) => (item.type === 'message' && item.message.role === 'user' ? i : acc), -1);
+
+  // The rail asked to see a step, card or approval: scroll to it (its group / card opens itself first).
+  useEffect(() => {
+    if (revealRequest) scrollToDomId(revealRequest.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealRequest]);
 
   return (
     <Box ref={scrollRef} sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
@@ -60,17 +80,25 @@ function MessageList({ messages, isTyping, scrollRef, loading = false, onApprova
       >
         {items.map((item, i) =>
           item.type === 'tools' ? (
-            <ToolGroup key={item.key} messages={item.messages} active={isTyping && i === lastIndex} />
-          ) : item.message.role === 'approval' ? (
-            <ApprovalCard
+            <ToolGroup key={item.key} messages={item.messages} active={isTyping && i === lastIndex} revealRequest={revealRequest} />
+          ) : item.type === 'subagent' ? (
+            <SubAgentCard
               key={item.key}
-              runId={item.message.runId}
-              approvalId={item.message.approvalId}
-              actions={item.message.actions}
-              expiresAt={item.message.expiresAt}
-              state={item.message.state}
-              onDecide={onApprovalDecision}
+              entry={item.message}
+              active={isTyping && i > lastUserIndex}
+              revealRequest={revealRequest}
             />
+          ) : item.message.role === 'approval' ? (
+            <Box key={item.key} id={approvalDomId(item.message.approvalId)} tabIndex={-1} sx={{ outline: 'none' }}>
+              <ApprovalCard
+                runId={item.message.runId}
+                approvalId={item.message.approvalId}
+                actions={item.message.actions}
+                expiresAt={item.message.expiresAt}
+                state={item.message.state}
+                onDecide={onApprovalDecision}
+              />
+            </Box>
           ) : (
             <ChatMessage
               key={item.key}

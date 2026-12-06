@@ -68,6 +68,7 @@ from servers.chat.routes import (
 )
 from servers.chat.turns import MAX_TOOL_STEPS, ApprovalError, TurnRunner
 from sparky import AgentOrchestrator
+from sparky.call_context import known_ids
 from sparky.constants import SPARKY_CHAT_PID_FILE
 from sparky.langchain_toolchain import LangChainToolchain
 from sparky.logging_config import setup_logging
@@ -498,7 +499,7 @@ class ConnectionManager:
             # Only the sockets that have this chat open; never raises.
             await self.send_to_chat(user_id, chat_id, text)
 
-        async def send_tool_use_notification(tool_name, tool_args):
+        async def send_tool_use_notification(tool_name, tool_args, **ids):
             turn = self.turn_info.get((user_id, chat_id))
             if turn is not None and len(turn.tool_steps) < MAX_TOOL_STEPS:
                 turn.tool_steps.append(str(tool_name))
@@ -530,7 +531,7 @@ class ConnectionManager:
                             return str(x)
 
                     payload = ToolUsePayload(
-                        name=str(tool_name), args=_to_plain(tool_args)
+                        name=str(tool_name), args=_to_plain(tool_args), **known_ids(ids)
                     )
                     msg = WSMessage(
                         type=MessageType.tool_use,
@@ -549,7 +550,9 @@ class ConnectionManager:
                     )
                     await send_to_chat(fallback.to_text())
 
-        async def send_tool_result_notification(tool_name, result_text, status=None):
+        async def send_tool_result_notification(
+            tool_name, result_text, status=None, **ids
+        ):
             if self.sockets_for_chat(user_id, chat_id):
                 try:
                     # Ensure result is a string
@@ -583,6 +586,7 @@ class ConnectionManager:
                         status=status,
                         result_content=result_content,
                         messages=messages,
+                        **known_ids(ids),
                     )
                     msg = WSMessage(
                         type=MessageType.tool_result,
@@ -601,13 +605,13 @@ class ConnectionManager:
                     )
                     await send_to_chat(fallback.to_text())
 
-        async def send_thought_notification(thought_text):
+        async def send_thought_notification(thought_text, **ids):
             if self.sockets_for_chat(user_id, chat_id):
                 try:
                     # Ensure thought is a string
                     if not isinstance(thought_text, str):
                         thought_text = "" if thought_text is None else str(thought_text)
-                    payload = ThoughtPayload(text=thought_text)
+                    payload = ThoughtPayload(text=thought_text, **known_ids(ids))
                     msg = WSMessage(
                         type=MessageType.thought,
                         data=payload,

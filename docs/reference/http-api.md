@@ -45,7 +45,7 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 | `DELETE /api/user/{user_id}/chats/{chat_id}/read` | token | "Mark as unread": moves `last_read_at` to just before the newest assistant message. Returns `{chat_id, read: false}`. |
 | `POST /api/user/{user_id}/chats/{chat_id}/archive` and `/unarchive` | token | Archive or unarchive. |
 | `DELETE /api/user/{user_id}/chats/{chat_id}` | token | Delete the chat, its saved state, uploads and the private notes learned only from it. |
-| `GET /api/chats/{chat_id}/messages?limit=&offset=` | token | `{chat_id, messages: [{role, text, created_at, message_type, tool_name, tool_args, attachments, source}]}`. All messages unless `limit` is given. `source` is set for messages sent through MCP. |
+| `GET /api/chats/{chat_id}/messages?limit=&offset=` | token | `{chat_id, messages: [{role, text, created_at, message_type, tool_name, tool_args, attachments, source, call_id, parent_call_id, agent, status}]}`. All messages unless `limit` is given. `source` is set for messages sent through MCP. `call_id`, `parent_call_id` and `agent` tie `tool_use`, `tool_result` and `thought` rows to the `task` call (sub-agent) that made them, as in the [WebSocket frames](websocket.md#message-types-messagetype); `status` (`success` or `error`) is set on `tool_result` rows. All four are `null` on rows saved before they were recorded. |
 
 ## Models, prompts and resources
 

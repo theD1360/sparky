@@ -6,6 +6,8 @@ import json
 import logging
 from typing import Any, Dict, Optional
 
+from sparky.call_context import known_ids
+
 logger = logging.getLogger(__name__)
 
 
@@ -59,18 +61,38 @@ class RedisTaskEventSink:
         self.chat_id = chat_id
         self.task_id = task_id
 
-    async def forward_tool_use(self, tool_name: str, tool_args: dict) -> bool:
+    async def forward_tool_use(
+        self,
+        tool_name: str,
+        tool_args: dict,
+        call_id: Optional[str] = None,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
+        **_ignored: Any,
+    ) -> bool:
         publish_task_event(
             user_id=self.user_id,
             chat_id=self.chat_id,
             task_id=self.task_id,
             message_type="tool_use",
-            data={"name": tool_name, "args": tool_args, "task_id": self.task_id},
+            data={
+                "name": tool_name,
+                "args": tool_args,
+                "task_id": self.task_id,
+                **known_ids({"call_id": call_id, "parent_call_id": parent_call_id, "agent": agent}),
+            },
         )
         return True
 
     async def forward_tool_result(
-        self, tool_name: str, result: str, status: str = None
+        self,
+        tool_name: str,
+        result: str,
+        status: str = None,
+        call_id: Optional[str] = None,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
+        **_ignored: Any,
     ) -> bool:
         publish_task_event(
             user_id=self.user_id,
@@ -82,17 +104,28 @@ class RedisTaskEventSink:
                 "result": result,
                 "status": status,
                 "task_id": self.task_id,
+                **known_ids({"call_id": call_id, "parent_call_id": parent_call_id, "agent": agent}),
             },
         )
         return True
 
-    async def forward_thought(self, thought: str) -> bool:
+    async def forward_thought(
+        self,
+        thought: str,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
+        **_ignored: Any,
+    ) -> bool:
         publish_task_event(
             user_id=self.user_id,
             chat_id=self.chat_id,
             task_id=self.task_id,
             message_type="thought",
-            data={"text": thought, "task_id": self.task_id},
+            data={
+                "text": thought,
+                "task_id": self.task_id,
+                **known_ids({"parent_call_id": parent_call_id, "agent": agent}),
+            },
         )
         return True
 

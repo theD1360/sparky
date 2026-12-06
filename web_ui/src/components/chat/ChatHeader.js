@@ -39,7 +39,8 @@ function ContextIndicator({ used, max, usage, estimated, compact }) {
 
 /**
  * Slim 56px header: sidebar toggle (when the sidebar is hidden), chat title button
- * (opens the chat actions menu), context indicator and help.
+ * (opens the chat actions menu), context indicator, the details-panel toggle (`rail`: `{open, onToggle,
+ * controls}`, only in a chat) and help.
  */
 function ChatHeader({
   title,
@@ -54,6 +55,7 @@ function ChatHeader({
   learningEnabled = true,
   speaker = '',
   hasUnread = false,
+  rail = null,
 }) {
   const used = Math.max(tokenUsage.total_tokens, estimatedTokens);
   return (
@@ -160,6 +162,18 @@ function ChatHeader({
           estimated={estimatedTokens}
           compact={isSmallMobile}
         />
+        {rail && (
+          <Tooltip title={rail.open ? 'Hide details' : 'Show details'}>
+            <IconButton
+              aria-label={rail.open ? 'Hide details' : 'Show details'}
+              aria-expanded={rail.open}
+              aria-controls={rail.controls}
+              onClick={rail.onToggle}
+            >
+              <SidebarIcon sx={{ transform: 'scaleX(-1)' }} />
+            </IconButton>
+          </Tooltip>
+        )}
         <Tooltip title="Help (Ctrl+H)">
           <IconButton aria-label="Help" onClick={onOpenHelp}>
             <HelpIcon />

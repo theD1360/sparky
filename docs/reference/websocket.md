@@ -46,7 +46,17 @@ Every message is a JSON text frame:
 -   **`personality`** and **`session_info`**: Defined in the enum for older clients. The server does not send `session_info` now.
 -   **`thought`**: The agent's reasoning text as it works.
 -   **`tool_use`**: The agent calls a tool. The payload has the tool `name` and its `args`.
--   **`tool_result`**: The outcome of a tool call. The payload has the tool `name` and the `result`.
+-   **`tool_result`**: The outcome of a tool call. The payload has the tool `name`, the `result` and, when known, `status` (`success` or `error`).
+
+    `thought`, `tool_use` and `tool_result` frames also carry optional identifiers (omitted when not set, so older clients are unaffected). They are identifiers only and add no content:
+
+    | Field | On | Meaning |
+    |---|---|---|
+    | `call_id` | `tool_use`, `tool_result` | The id of the tool call. A `tool_result` has the `call_id` of the `tool_use` it answers, so concurrent calls of the same tool can be told apart. |
+    | `parent_call_id` | all three | The `call_id` of the enclosing `task` call (the stock Deep Agents sub-agent tool), when the event happened inside a sub-agent. Absent for the main agent. The `task` call's own `tool_use` and `tool_result` are top level: their `call_id` is the value its children carry as `parent_call_id`. Parallel `task` calls each have their own id. |
+    | `agent` | all three | The sub-agent's name (for example `researcher`, `general-purpose`) when `parent_call_id` is set. |
+
+    The ids come from the callback metadata that Deep Agents sets on the sub-agent run (`lc_subagent_tool_call_id`, `lc_agent_name`) and the tool call id. The same fields are sent for scheduled-task runs (`utils/websocket_forwarder.py` and the Redis task event sink). They are also stored with the saved rows, see [HTTP API](http-api.md).
 -   **`message`**: The final reply, sent when the agent has finished reasoning and using tools.
 -   **`status`**: A status update for the client. Payload: `{"message": str, "state"?: "running" | "cancelled" | "idle"}`. `state: "running"` means a turn is in progress: it is sent to a socket that opens, switches to or reconnects to a chat meanwhile (right after `chat_ready`), the client shows "working" and shows nothing in the transcript. `state: "idle"` is sent in the same place when no turn is running (and in answer to a `stop` with nothing to stop): the client clears any stale "working", nothing is shown. `state: "cancelled"` means the turn was cancelled (stop, timeout, shutdown, chat deleted) and ends the "working" state; the message says why. A `message`, an `error` and a `cancelled` status are the closing frames of a turn: each ends "working". A plain `status` has no `state`. See [Turn lifecycle](#turn-lifecycle).
 -   **`error`**: An error occurred while processing a frame.

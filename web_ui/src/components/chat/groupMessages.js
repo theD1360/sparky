@@ -4,6 +4,7 @@ const sameMembers = (a, b) => a.length === b.length && a.every((m, i) => m === b
 
 /**
  * Group consecutive tool messages into one entry; everything else stays as is.
+ * A `subagent` entry (see nestSubAgents) becomes an item of its own type.
  * Pass the previous result as `previous` to keep entries referentially stable when their
  * members did not change (so memoised ToolGroup / ChatMessage children skip re-rendering).
  */
@@ -28,9 +29,14 @@ export function groupMessages(messages, previous = []) {
     } else {
       closeGroup();
       const key =
-        message.role === 'approval' && message.approvalId ? `approval-${message.approvalId}` : `msg-${index}`;
+        message.role === 'approval' && message.approvalId
+          ? `approval-${message.approvalId}`
+          : message.role === 'subagent'
+            ? `subagent-${message.callId}`
+            : `msg-${index}`;
       const prev = prevByKey.get(key);
-      items.push(prev && prev.type === 'message' && prev.message === message ? prev : { type: 'message', key, message });
+      const type = message.role === 'subagent' ? 'subagent' : 'message';
+      items.push(prev && prev.type === type && prev.message === message ? prev : { type, key, message });
     }
   });
   closeGroup();

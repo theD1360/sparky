@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 
+from langchain_core.runnables import RunnableConfig, ensure_config
 from langchain_core.tools import BaseTool
 from pydantic import ConfigDict, PrivateAttr
+
+from ..call_context import current_tool_call, identity_from_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +45,20 @@ class MiddlewareToolWrapper(BaseTool):
     @property
     def execute_tool_callback(self) -> Any:
         return self._execute_tool_callback
+
+    async def ainvoke(
+        self, input: Any, config: Optional[RunnableConfig] = None, **kwargs: Any
+    ) -> Any:
+        """Record which tool call (and sub-agent) this is before running it."""
+        call_id = input.get("id") if isinstance(input, dict) else None
+        identity = identity_from_metadata(
+            ensure_config(config).get("metadata"), call_id
+        )
+        token = current_tool_call.set(identity)
+        try:
+            return await super().ainvoke(input, config, **kwargs)
+        finally:
+            current_tool_call.reset(token)
 
     async def _arun(self, *args: Any, **kwargs: Any) -> Any:
         """Async execution that routes through middleware."""

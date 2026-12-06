@@ -55,7 +55,13 @@ def test_safe_set_is_exactly_the_local_read_and_knowledge_tools():
         "ls", "read_file", "grep", "glob",
         "search_knowledge", "get_knowledge_node", "remember", "forget_memory",
         "reflect",
+        "write_todos",  # the stock planning tool: the model's own list, no outside content
     }
+
+
+def test_write_todos_keeps_the_turn_local():
+    msgs = turn("write_todos")
+    assert _assistant_turn_is_local(msgs, len(msgs) - 1)
 
 
 def test_no_tool_at_all_is_local():
@@ -77,7 +83,7 @@ def test_several_safe_tools_in_one_turn_are_local():
 @pytest.mark.parametrize(
     "tool",
     [
-        "fetch", "web_search", "execute", "task", "git_log", "write_todos",
+        "fetch", "web_search", "execute", "task", "git_log",
         "knowledge_search_knowledge",  # an MCP-prefixed variant is an MCP tool
         "some_mcp_server_tool", "totally_unknown",
     ],

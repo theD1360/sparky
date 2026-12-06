@@ -21,6 +21,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# Properties of a tool/thought row that tie it to a call and its sub-agent.
+CALL_META_KEYS = ("call_id", "parent_call_id", "agent", "status")
+
+
 class MessageService:
     """Service for managing chat messages in the knowledge graph.
 
@@ -61,6 +65,7 @@ class MessageService:
         tool_args: Optional[dict] = None,
         file_node_id: Optional[str] = None,
         source: Optional[Dict[str, Any]] = None,
+        call_meta: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         """Save a message to the knowledge graph.
 
@@ -77,6 +82,9 @@ class MessageService:
             file_node_id: Optional file node ID for attachments
             source: Who sent the message when it is not the web UI
                 (``{"kind": "mcp", "client": ...}``), kept in the message properties
+            call_meta: Identifiers of a tool call or thought (``call_id``,
+                ``parent_call_id``, ``agent``) and a tool result's ``status``,
+                kept in the message properties
 
         Returns:
             The node ID of the created message, or None if failed
@@ -133,6 +141,9 @@ class MessageService:
                 properties["tool_args"] = tool_args
             if source:
                 properties["source"] = source
+            for key in CALL_META_KEYS:
+                if call_meta and call_meta.get(key):
+                    properties[key] = call_meta[key]
 
             # Use short UUID for label
             label = f"Chat Message {message_uuid[:8]}"

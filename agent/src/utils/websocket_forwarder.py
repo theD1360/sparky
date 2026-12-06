@@ -98,7 +98,15 @@ class WebSocketForwarder:
             )
             return False
 
-    async def forward_tool_use(self, tool_name: str, tool_args: dict) -> bool:
+    async def forward_tool_use(
+        self,
+        tool_name: str,
+        tool_args: dict,
+        call_id: Optional[str] = None,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
+        **_ignored: Any,
+    ) -> bool:
         """Forward a tool use event.
 
         Args:
@@ -108,10 +116,26 @@ class WebSocketForwarder:
         Returns:
             True if sent successfully, False otherwise
         """
-        payload = ToolUsePayload(name=tool_name, args=tool_args, task_id=self.task_id)
+        payload = ToolUsePayload(
+            name=tool_name,
+            args=tool_args,
+            task_id=self.task_id,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            agent=agent,
+        )
         return await self.send_message(MessageType.tool_use, payload)
 
-    async def forward_tool_result(self, tool_name: str, result: str, status: str = None) -> bool:
+    async def forward_tool_result(
+        self,
+        tool_name: str,
+        result: str,
+        status: str = None,
+        call_id: Optional[str] = None,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
+        **_ignored: Any,
+    ) -> bool:
         """Forward a tool result event.
 
         Args:
@@ -122,10 +146,24 @@ class WebSocketForwarder:
         Returns:
             True if sent successfully, False otherwise
         """
-        payload = ToolResultPayload(name=tool_name, result=result, status=status, task_id=self.task_id)
+        payload = ToolResultPayload(
+            name=tool_name,
+            result=result,
+            status=status,
+            task_id=self.task_id,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            agent=agent,
+        )
         return await self.send_message(MessageType.tool_result, payload)
 
-    async def forward_thought(self, thought: str) -> bool:
+    async def forward_thought(
+        self,
+        thought: str,
+        parent_call_id: Optional[str] = None,
+        agent: Optional[str] = None,
+        **_ignored: Any,
+    ) -> bool:
         """Forward a thought event.
 
         Args:
@@ -134,7 +172,9 @@ class WebSocketForwarder:
         Returns:
             True if sent successfully, False otherwise
         """
-        payload = ThoughtPayload(text=thought, task_id=self.task_id)
+        payload = ThoughtPayload(
+            text=thought, task_id=self.task_id, parent_call_id=parent_call_id, agent=agent
+        )
         return await self.send_message(MessageType.thought, payload)
 
     async def forward_message(self, text: str) -> bool:

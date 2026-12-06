@@ -1,7 +1,108 @@
+/** The camelCase call fields of a frame / stored row: its tool call id, the enclosing `task` call and the sub-agent. */
+export function callFields(data) {
+  const d = data || {};
+  return {
+    ...(d.call_id ? { callId: d.call_id } : {}),
+    ...(d.parent_call_id ? { parentCallId: d.parent_call_id } : {}),
+    ...(d.agent ? { agent: d.agent } : {}),
+  };
+}
+
+const toMillis = (value) => {
+  const ms = typeof value === 'number' ? value : Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+};
+
+/** Transcript entry for a `tool_use` frame (`data` is the frame's payload). */
+export function toolUseEntry(data, now = Date.now()) {
+  return {
+    role: 'tool_use',
+    text: `${data.name}(${JSON.stringify(data.args)})`,
+    toolData: data,
+    timestamp: now,
+    startedAt: now,
+    ...callFields(data),
+  };
+}
+
+/** Transcript entry for a `tool_result` frame: an orphan until `pairToolResult` finds its call. */
+export function toolResultEntry(data, now = Date.now()) {
+  return {
+    role: 'tool_result',
+    text: `${data.result}`,
+    toolData: data,
+    endedAt: now,
+    ...callFields(data),
+  };
+}
+
+/** Transcript entry for a `thought` frame. A sub-agent's thought carries its `task` call id. */
+export function thoughtEntry(data) {
+  return { role: 'thought', text: data.text, ...callFields({ parent_call_id: data.parent_call_id, agent: data.agent }) };
+}
+
+/** The unified `tool` entry for a call and its result. */
+function mergeToolPair(use, result) {
+  const resultData = result.toolData || { result: result.text, name: result.toolName };
+  return {
+    role: 'tool',
+    toolName: result.toolName || resultData.name || use.toolName,
+    args: (use.toolData && use.toolData.args) || use.args || {},
+    result: result.text || '',
+    status: resultData.status || result.status || 'success',
+    toolData: {
+      use: use.toolData || { name: use.toolName, args: use.args },
+      result: {
+        ...resultData,
+        result_content: resultData.result_content || result.result_content,
+        content_type: resultData.content_type || result.content_type,
+        messages: resultData.messages || result.messages,
+      },
+    },
+    ...(use.callId ? { callId: use.callId } : {}),
+    ...(use.parentCallId ? { parentCallId: use.parentCallId } : {}),
+    ...(use.agent ? { agent: use.agent } : {}),
+    ...(use.startedAt !== undefined ? { startedAt: use.startedAt } : {}),
+    ...(result.endedAt !== undefined ? { endedAt: result.endedAt } : {}),
+  };
+}
+
+/**
+ * Replace the `tool_use` that a result answers with one `tool` entry, in place. The call is found by its
+ * call id; a result without one (or whose call has none) falls back to the latest unpaired call of the same
+ * name. Returns false when nothing matches: the caller then keeps the result as an orphan.
+ */
+export function pairToolResultInPlace(list, result) {
+  const name = result.toolName || (result.toolData && result.toolData.name);
+  let index = -1;
+  for (let i = list.length - 1; i >= 0 && index < 0; i--) {
+    const m = list[i];
+    if (m.role !== 'tool_use') continue;
+    if (result.callId ? m.callId === result.callId : name && (m.toolData?.name || m.toolName) === name) index = i;
+  }
+  if (index < 0 && result.callId && name) {
+    // The call came without an id (an older server): fall back to the name among those.
+    for (let i = list.length - 1; i >= 0 && index < 0; i--) {
+      const m = list[i];
+      if (m.role === 'tool_use' && !m.callId && (m.toolData?.name || m.toolName) === name) index = i;
+    }
+  }
+  if (index < 0) return false;
+  list[index] = mergeToolPair(list[index], result);
+  return true;
+}
+
+/** `messages` with the result paired to its call (or appended as an orphan). Never mutates its input. */
+export function pairToolResult(messages, result) {
+  const next = [...messages];
+  if (!pairToolResultInPlace(next, result)) next.push(result);
+  return next;
+}
+
 /**
  * Turn the persisted messages of GET /api/chats/:id/messages into transcript entries:
- * internal and thought messages are dropped, duplicates removed, and tool_use / tool_result
- * pairs merged into one `tool` entry.
+ * internal messages and top-level thoughts are dropped (a sub-agent's thoughts are kept), duplicates
+ * removed, and tool_use / tool_result pairs merged into one `tool` entry.
  */
 export function buildMessagesFromHistory(messages) {
   const historyMessages = messages;
@@ -26,7 +127,9 @@ export function buildMessagesFromHistory(messages) {
         text: toolUseText,
         toolData: { name: msg.tool_name || 'unknown', args: msg.tool_args || {} },
         toolName: msg.tool_name || 'unknown',
-        args: msg.tool_args || {}
+        args: msg.tool_args || {},
+        ...callFields(msg),
+        ...(toMillis(msg.created_at) !== undefined ? { startedAt: toMillis(msg.created_at) } : {}),
       });
     } else if (message_type === 'tool_result') {
       // Add to temp messages with special role
@@ -53,11 +156,15 @@ export function buildMessagesFromHistory(messages) {
         toolName: msg.tool_name || 'unknown',
         status: msg.status,
         result_content: msg.result_content,
-        messages: msg.messages
+        messages: msg.messages,
+        ...callFields(msg),
+        ...(toMillis(msg.created_at) !== undefined ? { endedAt: toMillis(msg.created_at) } : {}),
       });
     } else if (message_type === 'thought') {
-      // Skip thought bubbles in history reload (noisy / often echo the user turn).
-      return;
+      // Top-level thoughts are not shown on reload (noisy / often echo the user turn); a sub-agent's
+      // thoughts are kept so its card shows them.
+      if (!msg.parent_call_id) return;
+      tempMessages.push(thoughtEntry(msg));
     } else {
       // Regular messages (user or model). Normalize model → bot for UI.
       const role = msg.role === 'model' ? 'bot' : msg.role;
@@ -87,53 +194,11 @@ export function buildMessagesFromHistory(messages) {
   tempMessages.length = 0;
   tempMessages.push(...deduped);
   
-  // Second pass: pair tool_use and tool_result messages
+  // Second pass: pair tool_use and tool_result messages (by call id, else by tool name)
   const pairedMessages = [];
-  const toolUseMap = new Map(); // Map tool name to tool_use message index
-  
-  tempMessages.forEach((msg, index) => {
-    if (msg.role === 'tool_use') {
-      // Store tool_use for potential pairing
-      if (msg.toolName) {
-        toolUseMap.set(msg.toolName, pairedMessages.length);
-      }
-      pairedMessages.push(msg);
-    } else if (msg.role === 'tool_result') {
-      // Try to find matching tool_use
-      if (msg.toolName) {
-        const toolUseIndex = toolUseMap.get(msg.toolName);
-        if (toolUseIndex !== undefined && toolUseIndex !== null && pairedMessages[toolUseIndex]) {
-          // Replace the tool_use message with unified tool message
-          const toolUseMsg = pairedMessages[toolUseIndex];
-          if (toolUseMsg && toolUseMsg.role === 'tool_use') {
-            pairedMessages[toolUseIndex] = {
-              role: 'tool',
-              toolName: msg.toolName || toolUseMsg.toolName,
-              args: (toolUseMsg.toolData && toolUseMsg.toolData.args) || toolUseMsg.args || {},
-              result: msg.text || '',
-              status: (msg.toolData && msg.toolData.status) || msg.status || 'success',
-              toolData: {
-                use: toolUseMsg.toolData || { name: toolUseMsg.toolName, args: toolUseMsg.args },
-                result: {
-                  ...(msg.toolData || { result: msg.text, name: msg.toolName }),
-                  result_content: (msg.toolData && msg.toolData.result_content) || msg.result_content,
-                  content_type: (msg.toolData && msg.toolData.content_type) || msg.content_type,
-                  messages: (msg.toolData && msg.toolData.messages) || msg.messages
-                }
-              }
-            };
-            toolUseMap.delete(msg.toolName); // Remove from map
-            // Don't add separate tool_result message
-            return; // Skip adding this message
-          }
-        }
-      }
-      // No matching tool_use found, add as separate tool_result
-      pairedMessages.push(msg);
-    } else {
-      // Regular message, add as-is
-      pairedMessages.push(msg);
-    }
+  tempMessages.forEach((msg) => {
+    if (msg.role === 'tool_result' && pairToolResultInPlace(pairedMessages, msg)) return;
+    pairedMessages.push(msg);
   });
   return pairedMessages;
 }

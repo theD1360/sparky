@@ -1,11 +1,15 @@
-import React, { useState, useEffect, useRef, useCallback, startTransition } from 'react';
+import React, { useMemo, useState, useEffect, useRef, useCallback, startTransition } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import ReconnectingWebSocket from 'reconnecting-websocket';
 import { apiUrl, getChatWsUrl } from './config';
 import { Box, CircularProgress, Drawer, useMediaQuery, useTheme } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { Composer, ChatHeader, MessageList, EmptyHeading, Suggestions, SpeakerDialog } from './components/chat';
-import { buildMessagesFromHistory, cancelledStatusText, isDuplicateReply, isIdleStatus, isRunningStatus, userMessageFromFrame } from './components/chat/chatHistory';
+import ChatRail from './components/chat/ChatRail';
+import { deriveRail } from './utils/chatRail';
+import { nestSubAgents } from './components/chat/nestSubAgents';
+import { useRailOpen } from './utils/chatRailState';
+import { buildMessagesFromHistory, cancelledStatusText, isDuplicateReply, isIdleStatus, isRunningStatus, pairToolResult, thoughtEntry, toolResultEntry, toolUseEntry, userMessageFromFrame } from './components/chat/chatHistory';
 import { applyApprovalResolved, approvalEntryFromFrame, resumesTurn, upsertApproval, withPendingApprovals } from './components/chat/approval';
 import SpeechOutput from './components/chat/SpeechOutput';
 import { Sidebar, ChatActionsMenu } from './components/layout';
@@ -47,6 +51,8 @@ import { readPreferredModel, writePreferredModel } from './utils/preferredModel'
 const Brain = React.lazy(() => import('./pages/Brain'));
 
 const SIDEBAR_WIDTH = 268;
+const RAIL_WIDTH = 300;
+const RAIL_WIDE_QUERY = '(min-width:1200px)'; // the rail starts open from this width
 const MAX_TOKENS = 1000000; // 1M token context window
 // Fallback refetch of the chat list after a new chat's first reply (normally resource events do it).
 const CHAT_LIST_FALLBACK_MS = 6000;
@@ -97,6 +103,11 @@ function App({ onAppearanceChange }) {
   const isSmallMobile = useMediaQuery(theme.breakpoints.down('sm')); // sm = 600px
   const [mobileLeftDrawerOpen, setMobileLeftDrawerOpen] = useState(false);
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(true); // Desktop sidebar state
+  // Chat rail (progress, sub-agents, files): remembered open/closed on desktop, a drawer on mobile.
+  const isWideScreen = useMediaQuery(RAIL_WIDE_QUERY);
+  const [desktopRailOpen, toggleDesktopRail] = useRailOpen(isWideScreen);
+  const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const [revealRequest, setRevealRequest] = useState(null); // { id, nonce }: scroll the chat to this entry
 
   // Chat state
   const [chatMessages, setChatMessages] = useState([]);
@@ -1196,68 +1207,18 @@ function App({ onAppearanceChange }) {
           
         case 'tool_use':
           // Add tool_use message - will be paired when tool_result arrives
-          const toolUseText = `${data.data.name}(${JSON.stringify(data.data.args)})`;
-          setChatMessages(prev => [...prev, { 
-            role: 'tool_use', 
-            text: toolUseText, 
-            toolData: data.data,
-            timestamp: Date.now() // Add timestamp for pairing
-          }]);
+          setChatMessages(prev => [...prev, toolUseEntry(data.data)]);
           setToolUses(prev => [...prev, data.data]);
           break;
           
         case 'tool_result':
-          // Pair with matching tool_use message
-          const toolResultText = `${data.data.result}`;
-          setChatMessages(prev => {
-            const newMessages = [...prev];
-            // Find the most recent matching tool_use message
-            let toolUseIndex = -1;
-            for (let i = newMessages.length - 1; i >= 0; i--) {
-              if (newMessages[i].role === 'tool_use' && 
-                  newMessages[i].toolData?.name === data.data.name) {
-                toolUseIndex = i;
-                break;
-              }
-            }
-            
-            if (toolUseIndex >= 0 && newMessages[toolUseIndex]) {
-              // Replace tool_use with unified tool message
-              const toolUseMsg = newMessages[toolUseIndex];
-              if (toolUseMsg && toolUseMsg.role === 'tool_use') {
-                newMessages[toolUseIndex] = {
-                  role: 'tool',
-                  toolName: data.data.name,
-                  args: (toolUseMsg.toolData && toolUseMsg.toolData.args) || toolUseMsg.args || {},
-                  result: toolResultText,
-                  status: data.data.status || 'success',
-                  toolData: {
-                    use: toolUseMsg.toolData || { name: data.data.name, args: toolUseMsg.args },
-                    result: {
-                      ...data.data,
-                      result_content: data.data.result_content,
-                      content_type: data.data.content_type,
-                      messages: data.data.messages
-                    }
-                  }
-                };
-                // Don't add separate tool_result message
-                return newMessages;
-              }
-            }
-            // No matching tool_use found, add as separate tool_result
-            newMessages.push({ 
-              role: 'tool_result', 
-              text: toolResultText, 
-              toolData: data.data 
-            });
-            return newMessages;
-          });
+          // Pair with its tool_use (by call id, else by tool name)
+          setChatMessages(prev => pairToolResult(prev, toolResultEntry(data.data)));
           setToolResults(prev => [...prev, data.data]);
           break;
           
         case 'thought':
-          setChatMessages(prev => [...prev, { role: 'thought', text: data.data.text }]);
+          setChatMessages(prev => [...prev, thoughtEntry(data.data)]);
           break;
           
         case 'status':
@@ -1810,6 +1771,23 @@ function App({ onAppearanceChange }) {
     chatMessages.length === 0 &&
     !isLoadingChat &&
     (!currentChatId || chatReady || currentChatId === draftChatId);
+  const showRail = !isOnTasksRoute && !isOnBrainRoute && !isEmptyChat;
+  const railOpen = isMobile ? mobileRailOpen : desktopRailOpen;
+  // Sub-agent steps folded into their `task` entries, computed once per transcript change and shared by
+  // the message list and the rail.
+  const nestedRef = useRef([]);
+  const nestedMessages = useMemo(() => nestSubAgents(chatMessages, nestedRef.current), [chatMessages]);
+  useEffect(() => {
+    nestedRef.current = nestedMessages;
+  }, [nestedMessages]);
+  const rail = useMemo(
+    () => deriveRail(chatMessages, { active: isTyping, nested: nestedMessages }),
+    [chatMessages, isTyping, nestedMessages]
+  );
+  const revealInChat = (id) => {
+    setRevealRequest((prev) => ({ id, nonce: (prev ? prev.nonce : 0) + 1 }));
+    if (isMobile) setMobileRailOpen(false);
+  };
   const showLoader =
     isLoadingChat || (Boolean(currentChatId) && !chatReady && chatMessages.length === 0);
 
@@ -1953,6 +1931,22 @@ function App({ onAppearanceChange }) {
             </Box>
           )}
 
+          {/* Chat details: a drawer on mobile (on desktop the rail sits inside the main column) */}
+          {isMobile && showRail && (
+            <Drawer
+              variant="temporary"
+              anchor="right"
+              open={mobileRailOpen}
+              onClose={() => setMobileRailOpen(false)}
+              ModalProps={{ keepMounted: true }}
+              sx={{ '& .MuiDrawer-paper': { width: RAIL_WIDTH + 20, maxWidth: '90vw', boxSizing: 'border-box', bgcolor: 'surface.sidebar' } }}
+            >
+              <Box id="chat-rail" sx={{ height: '100%' }}>
+                <ChatRail rail={rail} onReveal={revealInChat} onClose={() => setMobileRailOpen(false)} />
+              </Box>
+            </Drawer>
+          )}
+
           {/* Main column */}
           <Box component="main" sx={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
             <ChatHeader
@@ -1970,8 +1964,15 @@ function App({ onAppearanceChange }) {
               isSmallMobile={isSmallMobile}
               learningEnabled={isOnTasksRoute || isOnBrainRoute || isLearningEnabled(titleChat)}
               speaker={isOnTasksRoute || isOnBrainRoute ? '' : chatSpeaker(titleChat)}
+              rail={
+                showRail
+                  ? { open: railOpen, onToggle: isMobile ? () => setMobileRailOpen((v) => !v) : toggleDesktopRail, controls: 'chat-rail' }
+                  : null
+              }
             />
 
+            <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
+            <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             {isOnTasksRoute ? (
               <Tasks onOpenChat={openChat} />
             ) : isOnBrainRoute ? (
@@ -1982,7 +1983,7 @@ function App({ onAppearanceChange }) {
               <React.Fragment>
             {!isEmptyChat && (
               <Box sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                <MessageList messages={chatMessages} isTyping={isTyping} scrollRef={chatScrollRef} loading={isLoadingChat} onApprovalDecision={handleApprovalDecision} />
+                <MessageList messages={chatMessages} nested={nestedMessages} isTyping={isTyping} scrollRef={chatScrollRef} loading={isLoadingChat} onApprovalDecision={handleApprovalDecision} revealRequest={revealRequest} />
                 {showLoader && (
                   <Box
                     role="status"
@@ -2072,6 +2073,29 @@ function App({ onAppearanceChange }) {
             </Box>
               </React.Fragment>
             )}
+            </Box>
+            {showRail && !isMobile && (
+              <Box
+                id="chat-rail"
+                sx={{
+                  width: railOpen ? RAIL_WIDTH : 0,
+                  flexShrink: 0,
+                  overflow: 'hidden',
+                  visibility: railOpen ? 'visible' : 'hidden',
+                  borderLeft: railOpen ? '1px solid' : 'none',
+                  borderColor: 'border.default',
+                  bgcolor: 'surface.sidebar',
+                  boxSizing: 'content-box',
+                  transition: railOpen ? 'width 0.2s ease' : 'width 0.2s ease, visibility 0s linear 0.2s',
+                  '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+                }}
+              >
+                <Box sx={{ width: RAIL_WIDTH, height: '100%' }}>
+                  <ChatRail rail={rail} onReveal={revealInChat} />
+                </Box>
+              </Box>
+            )}
+            </Box>
           </Box>
 
           {/* Speech Output - Only render when TTS is enabled to prevent loading VITS module */}

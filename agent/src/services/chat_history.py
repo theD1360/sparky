@@ -141,6 +141,10 @@ async def load_visible_messages(
                 "tool_args": tool_args,
                 "attachments": attachments or None,
                 "source": properties.get("source"),
+                "call_id": properties.get("call_id"),
+                "parent_call_id": properties.get("parent_call_id"),
+                "agent": properties.get("agent"),
+                "status": properties.get("status"),
             }
         )
     return message_list

@@ -232,10 +232,10 @@ async def test_builtin_tool_calls_are_reported_but_wrapped_ones_are_not_twice(
     seen: List[tuple] = []
     events = Events()
 
-    async def on_use(name, args):
+    async def on_use(name, args, **ids):
         seen.append(("use", name))
 
-    async def on_result(name, text, status):
+    async def on_result(name, text, status, **ids):
         seen.append(("result", name, status))
 
     events.subscribe(BotEvents.TOOL_USE, on_use)
