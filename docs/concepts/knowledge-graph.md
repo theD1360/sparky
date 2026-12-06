@@ -534,6 +534,22 @@ Known limits: `verified` on a `self_fact` is the extractor's claim (the extracti
 text holds the chat messages, not tool output). Deleting a chat does not remove
 self nodes that cite it.
 
+### The outside view: a reviewer that has not seen the views
+
+The self-model is confirmed only by repetition of Sparky's own wording across chats. The outside view is an independent check on it (`knowledge_graph/outside_view.py`). A separate model call reads the user's most recent chats (`SPARKY_OUTSIDE_VIEW_CHATS`, default 12) and writes **its own** description of how Sparky behaves, before it is shown any view. Mismatches are kept as a list; nothing is reconciled and nothing is written back to the views.
+
+**What the reviewer is given:** its instructions and, per chat, only the user's own typed messages and Sparky's final text replies (each message and the whole transcript are capped). It is never given a self-model node, the per-turn context block, the system prompt, memory notes, tool calls, tool results, thoughts or sub-agent output. Research chats, scheduled and other unattended runs, MCP-sourced threads, chats someone other than the owner drives and chats with learning off are left out. The chat text is marked as data in the prompt.
+
+**What comes back:** at most 8 observations, each a third-person statement ("The assistant ...", at most 200 characters, about behaviour visible in the text), a `kind` (`habit`, `strength`, `weakness`, `pattern`), the chats where it shows (at least two) and a verbatim quote of Sparky's own text from one of them. An observation is dropped when it names fewer than two chats, when the quote does not occur in the assistant text of one of those chats, or when the statement fails the deny rules of the safety screen (`is_safe_note_text`); the counts per reason are kept. The model is `SPARKY_OUTSIDE_VIEW_MODEL`, default the compiler model.
+
+**Storage.** Observations are not self-model rows. They live in two small tables, `kg_outside_view_runs` and `kg_outside_view_items` (migration 019), because every reader of the `self` namespace (the prompt block, `list_self_model`, counts and caps, the evidence gate, duplicate merge, retire, links, the Brain map, `/api/self-model`) selects by namespace and would have to be audited for a new node type. With separate tables none of them can see an observation. They never count as evidence, never activate, hide, merge or link a view, are never embedded for recall and are never in the per-turn prompt. A run replaces the user's previous one (the one before it is kept for comparison); each run records its id, date, how many chats it read and the model.
+
+**Comparison** is computed when read: each observation is embedded and compared with the user's active, screened views and lessons. The three lists are `matched` (observation and the view that says the same), `unseen_by_you` (observations no view matches) and `unobserved` (active views no observation matches). The similarity cut-off is internal and is not shown.
+
+**Reading it.** The `outside_view()` tool (read-only, main agent in attended runs only; withheld from sub-agents and unattended runs) prints the run date, the number of chats, the fixed line "A separate reviewer wrote these from your recent chats without seeing your views. They are a second opinion, not a measurement, and they are not your views.", then the three lists. Its text is model output derived from transcripts, so `outside_view` is **not** in `CONVERSATION_SAFE_TOOLS`: reading it makes the turn not local and the chat not clean, exactly like other outside content. In that turn he cannot `reflect`, `link_views` or retire, and a view recorded later in that chat stays pending.
+
+**Running it.** `sparky db outside-view --user <id|username|email> [--chats N] [--dry-run]` runs it inline. The owner can also use "Outside view" in the Brain page (`GET` / `POST /api/self-model/outside-view`): `POST` queues an `OutsideViewCommand` on the worker, for the caller's own data only, at most one per 6 hours per user (`SPARKY_OUTSIDE_VIEW_MIN_HOURS`; `0` turns the limit off), answering 429 inside the window.
+
 ## Brain map API
 
 A read-only, user-scoped view of the graph for the web UI (`knowledge_graph/brain.py`,

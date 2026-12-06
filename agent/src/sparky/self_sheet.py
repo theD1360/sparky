@@ -655,6 +655,13 @@ def _my_self_model() -> List[str]:
         f"({_code(sorted(recall._LIST_SELF_KINDS))}). Each line has a handle, status and origin. Text of "
         f"pending items and of items the safety screen hides shows as `{recall.WITHHELD}`, and a retired view "
         "shows its text only if it was active: withheld on purpose.",
+        "- `outside_view` is read-only: a separate reviewer model reads the user's most recent chats "
+        "(12 by default, `SPARKY_OUTSIDE_VIEW_CHATS`; only the user's own messages and my final replies; never tool use, my views, the context "
+        "block or memory notes), writes its own observations of my habits before it sees my views, and the "
+        "tool lists them as matched with an active view, unseen by me or unobserved. Observations are stored "
+        "apart from my self-model and never count as evidence or change a view. Reading it is not local "
+        "(it is model text derived from transcripts): in that turn I cannot `reflect`, `link_views` or retire, "
+        "and a view recorded later in that chat stays pending. Not offered to sub-agents or unattended runs.",
         f"- `forget_memory` with `about='self'` acts on exactly one item (a handle of at least 8 hex characters, "
         f"or a description; several matches change nothing). Retiring a view needs a clean chat; any removal needs "
         f"a local turn and counts toward the {recall.MAX_REFLECTIONS_PER_TURN}-per-turn limit; learning off does "

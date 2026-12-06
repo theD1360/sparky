@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchBrainGraph, fetchBrainNode, deleteBrainNode } from '../../services/api';
+import { fetchBrainGraph, fetchBrainNode, deleteBrainNode, fetchOutsideView, queueOutsideView } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
 import { brainGraphParams } from '../../utils/brain';
@@ -51,4 +51,20 @@ export function useForgetBrainNode() {
     mutationFn: (id) => deleteBrainNode(id),
     onSettled: () => queryClient.invalidateQueries({ queryKey: qk.brain(userId) }),
   });
+}
+
+/** The latest outside view of the signed-in user; `enabled` false keeps it idle (nothing is fetched). */
+export function useOutsideView(enabled = true) {
+  const { userId, enabledBase } = useUserId();
+  return useQuery({
+    queryKey: qk.outsideView(userId),
+    enabled: enabledBase && enabled,
+    queryFn: fetchOutsideView,
+    staleTime: 60000,
+  });
+}
+
+/** mutateAsync() queues a new run (the result arrives minutes later, when the page is opened again). */
+export function useRunOutsideView() {
+  return useMutation({ mutationFn: queueOutsideView });
 }

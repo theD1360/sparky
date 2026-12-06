@@ -4003,3 +4003,114 @@ class KGStore:
             if full and not full.get("retired"):
                 out.append({**full, "similarity": row.get("similarity")})
         return out
+
+    # -- the blind "outside view" (kg_outside_view_runs / kg_outside_view_items) ----
+    # Separate tables on purpose: no self-model reader looks at them, and nothing
+    # here touches kg_nodes or kg_edges.
+
+    async def replace_outside_view(
+        self,
+        user_id: str,
+        *,
+        chat_ids: Sequence[str],
+        model: str,
+        dropped: Dict[str, int],
+        items: Sequence[Dict[str, Any]],
+        keep_runs: int = 2,
+        session: Any = None,
+    ) -> str:
+        """Store a new run for ``user_id`` and prune that user's older runs, keeping the
+        newest ``keep_runs`` (this one and one earlier, for comparison). Only that
+        user's rows are ever touched. Returns the run id."""
+        if not user_id:
+            raise ValueError("outside view needs a user")
+        run_id = uuid.uuid4()
+        async with self.session(session) as s:
+            await s.execute(
+                text(
+                    "INSERT INTO kg_outside_view_runs "
+                    "(id, user_id, chat_count, chat_ids, model, dropped) "
+                    "VALUES (:id, :u, :n, CAST(:ids AS jsonb), :m, CAST(:d AS jsonb))"
+                ),
+                {
+                    "id": run_id, "u": user_id, "n": len(chat_ids),
+                    "ids": json.dumps(list(chat_ids)), "m": model or "",
+                    "d": json.dumps(dropped or {}),
+                },
+            )
+            for position, item in enumerate(items):
+                await s.execute(
+                    text(
+                        "INSERT INTO kg_outside_view_items "
+                        "(id, run_id, position, statement, kind, chats, quote) "
+                        "VALUES (:id, :r, :p, :s, :k, CAST(:c AS jsonb), :q)"
+                    ),
+                    {
+                        "id": uuid.uuid4(), "r": run_id, "p": position,
+                        "s": item["statement"], "k": item["kind"],
+                        "c": json.dumps(list(item["chats"])), "q": item.get("quote") or "",
+                    },
+                )
+            await s.execute(
+                text(
+                    "DELETE FROM kg_outside_view_runs WHERE user_id = :u AND id NOT IN ("
+                    "SELECT id FROM kg_outside_view_runs WHERE user_id = :u "
+                    "ORDER BY created_at DESC, id LIMIT :keep)"
+                ),
+                {"u": user_id, "keep": max(int(keep_runs), 1)},
+            )
+        return str(run_id)
+
+    async def get_outside_view(
+        self, user_id: str, *, previous: bool = False, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        """``user_id``'s newest run (or the one before it with ``previous``) with its
+        observations in order: ``{id, created_at, chat_count, model, dropped,
+        items: [{statement, kind, chats, quote}]}``. Nobody else's."""
+        if not user_id:
+            return None
+        async with self.session(session) as s:
+            run = (
+                await s.execute(
+                    text(
+                        "SELECT id, created_at, chat_count, model, dropped "
+                        "FROM kg_outside_view_runs WHERE user_id = :u "
+                        "ORDER BY created_at DESC, id OFFSET :o LIMIT 1"
+                    ),
+                    {"u": user_id, "o": 1 if previous else 0},
+                )
+            ).mappings().first()
+            if run is None:
+                return None
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT statement, kind, chats, quote FROM kg_outside_view_items "
+                        "WHERE run_id = :r ORDER BY position"
+                    ),
+                    {"r": run["id"]},
+                )
+            ).mappings().all()
+        return {
+            "id": str(run["id"]),
+            "created_at": run["created_at"],
+            "chat_count": int(run["chat_count"]),
+            "model": run["model"],
+            "dropped": dict(run["dropped"] or {}),
+            "items": [dict(r) for r in rows],
+        }
+
+    async def outside_view_counts(self, user_id: str, *, session: Any = None) -> Dict[str, int]:
+        """``{runs, items}`` stored for ``user_id`` (ids and counts only)."""
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT count(DISTINCT r.id) AS runs, count(i.id) AS items "
+                        "FROM kg_outside_view_runs r LEFT JOIN kg_outside_view_items i "
+                        "ON i.run_id = r.id WHERE r.user_id = :u"
+                    ),
+                    {"u": user_id},
+                )
+            ).mappings().one()
+        return {"runs": int(row["runs"]), "items": int(row["items"])}

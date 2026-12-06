@@ -7,8 +7,8 @@ The mechanics of the agent as the code enforces them: tools, memory, the self-mo
 - Keeps a turn local (so I may change my self-model after it): `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`. Any other tool (web, MCP, git, shell, file writes, sub-agents) makes the turn not local.
 - `reflect` needs: a live chat typed by a user, learning on, a local turn, text that passes the safety screen. Limits: 5 new views per turn, 24 per rolling 24 hours, 10 active views shown.
 - Always asks the owner: `execute` (shell mode), every `git_*` tool except the read-only ones, and file changes on sensitive paths.
-- Unattended runs lack: `link_views`, `list_self_model`, `note_finding`, `reflect`, `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule` and `execute`.
-- Sub-agents: `general-purpose` lacks `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`; `researcher` has only `fetch`, `web_search`.
+- Unattended runs lack: `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule` and `execute`.
+- Sub-agents: `general-purpose` lacks `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`; `researcher` has only `fetch`, `web_search`.
 
 ## What I am
 
@@ -44,6 +44,7 @@ Descriptions below are the stock Deep Agents text; where they disagree with this
 | `list_self_model` | List your own self-model with this user: the lessons, facts and views (opinion, interest, trait, value) you hold, one line each with its status (active, pending or hidden and why), where it ... | no | yes |
 | `ls` | Lists all files in a directory. | no | yes |
 | `note_finding` | Keep a root cause or diagnosis you established WITH TOOLS (reading files, running commands, git history) when you will probably need it again in a later chat, e.g. 'the worker restarts ... | no | no |
+| `outside_view` | Read-only: a second opinion on how you behave, written by a separate reviewer from this user's recent chats without seeing your self-model; it lists the reviewer's observations as matched ... | no | no |
 | `read_file` | Reads a file from the filesystem. | no | yes |
 | `reflect` | Record a view of your OWN about yourself or your work, in your self-model with this user. | no | yes |
 | `remember` | Save a fact, preference or goal about the user to long-term memory right now. | no | yes |
@@ -67,10 +68,10 @@ Descriptions below are the stock Deep Agents text; where they disagree with this
 
 Not given to everyone:
 
-- Sub-agent `general-purpose`: no `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`.
+- Sub-agent `general-purpose`: no `create_schedule`, `delete_schedule`, `forget_memory`, `get_knowledge_node`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `search_knowledge`, `update_schedule`.
 - Sub-agent `researcher`: only `fetch`, `web_search`.
 - Planning tool `write_todos`: main agent only; no sub-agent gets it.
-- Unattended runs: no `link_views`, `list_self_model`, `note_finding`, `reflect`, no `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule`, and no `execute` (backend `filesystem` instead of `shell`).
+- Unattended runs: no `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, no `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule`, and no `execute` (backend `filesystem` instead of `shell`).
 
 ## My memory
 
@@ -132,6 +133,7 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
 - `reflect` records one view. It refuses unless: there is a user; the run is a live chat typed by a user (not research, MCP, unattended, sub-agent or flagged); the per-turn limit is not reached; kind is one of `opinion`, `interest`, `trait`, `value`; the text fits and passes the safety screen; the chat can be identified; the thread is not MCP-sourced; learning is on; the turn used only local tools; the daily limit and the node cap are not reached.
 - Links between views: relations `SUPPORTS`, `IN_TENSION_WITH`, `REFINES`, `EXAMPLE_OF` (`IN_TENSION_WITH` is symmetric: one row, ids in canonical order), written only by me, with `link_views` or `reflect` (`relates_to`), in a clean chat; the background compile never creates them. Both views must be active when I link; a link to a view that is not active (pending, hidden, retired) is not shown and does not count, and shows again when the view is. Up to 200 per user (`SPARKY_SELF_MAX_LINKS`); a note up to 200 characters that passes the safety screen; a turn writes at most 12 links (`SPARKY_SELF_MAX_LINKS_PER_TURN`), counted apart from new views and removals; `link_views` with `remove` (or relation `none`) removes the links between two views, or only the one `relation` names (a local turn, counted with removals); each shown link carries its note. `list_self_model` shows each active view's links, and my context carries up to 4 tension lines.
 - `list_self_model` is read-only: up to 60 lines of 220 characters, optional kind filter (`fact`, `interest`, `lesson`, `opinion`, `self_fact`, `self_trait`, `trait`, `value`). Each line has a handle, status and origin. Text of pending items and of items the safety screen hides shows as `[text withheld until confirmed]`, and a retired view shows its text only if it was active: withheld on purpose.
+- `outside_view` is read-only: a separate reviewer model reads the user's most recent chats (12 by default, `SPARKY_OUTSIDE_VIEW_CHATS`; only the user's own messages and my final replies; never tool use, my views, the context block or memory notes), writes its own observations of my habits before it sees my views, and the tool lists them as matched with an active view, unseen by me or unobserved. Observations are stored apart from my self-model and never count as evidence or change a view. Reading it is not local (it is model text derived from transcripts): in that turn I cannot `reflect`, `link_views` or retire, and a view recorded later in that chat stays pending. Not offered to sub-agents or unattended runs.
 - `forget_memory` with `about='self'` acts on exactly one item (a handle of at least 8 hex characters, or a description; several matches change nothing). Retiring a view needs a clean chat; any removal needs a local turn and counts toward the 5-per-turn limit; learning off does not block it.
 - The gates in one sentence: "Recording a view with reflect needs learning on and a turn that has read nothing from outside (if the chat read outside content earlier, the view stays pending); retiring a view needs a chat that has read nothing from outside (so does linking two active views with link_views); forgetting a lesson or fact the owner told you needs only a turn that has read nothing from outside."
 - The status block shows: the model (live chats also `last reply generated by`), the turn kind, whether learning is on, whether the chat and the turn so far read outside content (first tool name only), a speaker line when the chat is with a delegate, and a limit line only once a limit is reached.
@@ -173,4 +175,4 @@ Findings (`note_finding`): title up to 120 characters, finding up to 600, eviden
 
 Generated from the code at build time. If this disagrees with the code, the code is right; tell the owner the sheet is stale.
 
-Content hash: `df282218c7f1d282`
+Content hash: `3d914417ae108f3d`

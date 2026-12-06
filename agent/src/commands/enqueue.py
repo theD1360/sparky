@@ -113,3 +113,16 @@ async def dispatch_scheduled_run(run_id: str) -> bool:
             "Failed to dispatch scheduled run %s (the sweep will retry): %s", run_id, e
         )
         return False
+
+
+async def enqueue_outside_view(user_id: str) -> bool:
+    """Fire-and-forget OutsideViewCommand for one user. Never raises."""
+    try:
+        from commands.bus import dispatch_async
+        from commands.commands import OutsideViewCommand
+
+        await dispatch_async(OutsideViewCommand(user_id=user_id), wait=False)
+        return True
+    except Exception as e:
+        logger.warning("Failed to enqueue the outside view for a user: %s", type(e).__name__)
+        return False

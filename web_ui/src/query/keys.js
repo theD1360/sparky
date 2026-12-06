@@ -33,6 +33,8 @@ export const qk = {
   brain: (userId) => ['brain', userId],
   brainGraph: (userId, params) => ['brain', userId, 'graph', params],
   brainNode: (userId, id, includeEpisodes = false) => ['brain', userId, 'node', id, Boolean(includeEpisodes)],
+  /** The blind outside view of the assistant's habits (separate from the map). */
+  outsideView: (userId) => ['outside-view', userId],
   admin: {
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],

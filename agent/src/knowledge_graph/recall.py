@@ -118,7 +118,8 @@ MAX_TEXT = 600
 KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 # In-process only (no MCP prefix variants): matched by exact name.
 MEMORY_CONTROL_TOOL_NAMES = (
-    "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views"
+    "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views",
+    "outside_view",
 )
 
 
@@ -1280,6 +1281,36 @@ def _self_row_text(row: Dict[str, Any]) -> str:
     return _clip(body, LIST_SELF_TEXT_CHARS)
 
 
+async def outside_view_memory(
+    *,
+    user_id: Optional[str] = None,
+    store: Any = None,
+    embedder: Optional[Callable[[str], List[float]]] = None,
+) -> str:
+    """Read-only: the user's latest blind outside view (see ``knowledge_graph.outside_view``)
+    with its comparison against the active views. The text is model output derived from
+    transcripts, so ``outside_view`` is NOT in ``CONVERSATION_SAFE_TOOLS``: reading it
+    makes the turn not local. Only the caller's own run; there is no user argument."""
+    from knowledge_graph.outside_view import outside_view_text
+
+    if not user_id:
+        return (
+            "Error: this is an unattended run with no user, so I have no outside view "
+            "to read here. Ask me in a live chat."
+        )
+    if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
+        return (
+            f"Error: I cannot read the outside view here: {_run_refusal_reason()}. "
+            "Ask me in a live chat."
+        )
+    try:
+        batch = (lambda texts: [embedder(t) for t in texts]) if embedder else None
+        return await outside_view_text(store or _default_store(), user_id, batch)
+    except Exception as e:
+        logger.warning("outside_view failed: %s: %s", type(e).__name__, e, exc_info=True)
+        return "Error: could not read the outside view right now."
+
+
 async def list_self_model_view(
     kind: Optional[str] = None,
     *,
@@ -1917,6 +1948,17 @@ LIST_SELF_DESCRIPTION = (
     "the same one again."
 )
 
+OUTSIDE_VIEW_DESCRIPTION = (
+    "Read-only: a second opinion on how you behave, written by a separate reviewer "
+    "from this user's recent chats without seeing your self-model; it lists the "
+    "reviewer's observations as matched with one of your active views, unseen by you, "
+    "and unobserved (active views the reviewer did not see). Not a measurement and not "
+    "your views; nothing here changes anything. It is model text derived from "
+    "transcripts, so reading it counts as reading outside content: you cannot reflect, "
+    "link_views or retire in this turn, and a view recorded later in this chat stays "
+    "pending."
+)
+
 NOTE_FINDING_DESCRIPTION = (
     "Keep a root cause or diagnosis you established WITH TOOLS (reading files, running "
     "commands, git history) when you will probably need it again in a later chat, e.g. "
@@ -2022,6 +2064,11 @@ def build_memory_tools(
             kind or None, user_id=CURRENT_USER_ID.get(), store=store
         )
 
+    async def outside_view() -> str:
+        return await outside_view_memory(
+            user_id=CURRENT_USER_ID.get(), store=store, embedder=embedder
+        )
+
     async def forget_memory(query_or_id: str, about: str = "user", reason: str = "") -> str:
         return await forget_memory_items(
             query_or_id,
@@ -2083,6 +2130,13 @@ def build_memory_tools(
                 coroutine=list_self_model,
                 name="list_self_model",
                 description=LIST_SELF_DESCRIPTION,
+            )
+        )
+        tools.append(
+            StructuredTool.from_function(
+                coroutine=outside_view,
+                name="outside_view",
+                description=OUTSIDE_VIEW_DESCRIPTION,
             )
         )
     if findings:

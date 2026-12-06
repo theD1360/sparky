@@ -8,6 +8,11 @@ label, type, summary, date/verified flag, update time, evidence COUNT. Nobody
 gets provenance, thread ids, quotes, or another user's nodes.
 ``DELETE /api/self-model/{id}``: delete one of the caller's OWN nodes (anyone
 else's is a 404); emits a ``knowledge`` resource event for the caller.
+``GET /api/self-model/outside-view``: the caller's latest blind outside view (a
+reviewer's observations of the assistant's habits, kept apart from the self-model) with
+its three comparison lists. ``POST /api/self-model/outside-view``: queue a new run for
+the caller (one per ``SPARKY_OUTSIDE_VIEW_MIN_HOURS``, default 6, per user; 429 inside
+the window). The caller's own data only; no quotes, chat ids or thresholds are returned.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 from database.auth_models import User
@@ -85,6 +91,71 @@ async def get_self_model(
         "retired": [_public(r) for r in rows if r.get("retired")],
         "links": links,
     }
+
+
+@router.get("/outside-view")
+async def get_outside_view(
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    from knowledge_graph.outside_view import (
+        compare_for_user, min_interval_hours, public_run,
+    )
+
+    store = _store()
+    uid = str(current_user.id)
+    run = await store.get_outside_view(uid)
+    comparison = await compare_for_user(store, uid, run) if run else None
+    return {
+        "run": public_run(run, comparison),
+        "min_interval_hours": min_interval_hours(),
+    }
+
+
+@router.post("/outside-view", status_code=202)
+async def queue_outside_view(
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    from commands.enqueue import enqueue_outside_view
+    from knowledge_graph.outside_view import min_interval_hours
+
+    uid = str(current_user.id)
+    hours = min_interval_hours()
+    if hours > 0:
+        latest = await _store().get_outside_view(uid)
+        created = latest.get("created_at") if latest else None
+        if isinstance(created, datetime):
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            wait = hours * 3600 - (datetime.now(timezone.utc) - created).total_seconds()
+            if wait > 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail="The outside view was run recently; try again later.",
+                    headers={"Retry-After": str(int(wait) + 1)},
+                )
+        # Two quick clicks queue one run; an unreachable Redis does not block it.
+        try:
+            from commands.bus_config import get_redis_client
+
+            first = await asyncio.to_thread(
+                get_redis_client().set, f"sparky:outside-view:queued:{uid}", "1", nx=True, ex=900
+            )
+            if not first:
+                return {"queued": True, "already": True}
+        except Exception:
+            logger.warning("Outside view dedupe marker unavailable", exc_info=True)
+    if not await enqueue_outside_view(uid):
+        if hours > 0:  # let the owner retry at once
+            try:
+                from commands.bus_config import get_redis_client
+
+                await asyncio.to_thread(
+                    get_redis_client().delete, f"sparky:outside-view:queued:{uid}"
+                )
+            except Exception:
+                pass
+        raise HTTPException(status_code=503, detail="Could not queue the outside view.")
+    return {"queued": True, "already": False}
 
 
 @router.delete("/{node_id}")
