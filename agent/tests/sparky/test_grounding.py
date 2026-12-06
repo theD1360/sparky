@@ -986,10 +986,23 @@ def test_a_line_binds_to_the_nearest_preceding_path():
     ]
 
 
-def test_a_line_before_any_path_binds_to_the_only_path_in_the_reply():
-    assert lines_of("Around line 40 of the file (agent/src/a.py) it is set.") == [("agent/src/a.py:40", "line")]
-    assert lines_of("line 40 is in agent/src/a.py and line 2 too, agent/src/a.py:9") == [
-        ("agent/src/a.py:40", "line"), ("agent/src/a.py:2", "line")]
+def test_a_line_before_any_path_is_not_extracted():
+    assert lines_of("Around line 40 of the file (agent/src/a.py) it is set.") == []
+    assert lines_of("line 40 is in agent/src/a.py and line 2 too, agent/src/a.py:9") == [("agent/src/a.py:2", "line")]
+
+
+def test_a_line_far_from_or_in_another_sentence_than_its_path_is_not_extracted():
+    assert lines_of("I read agent/src/a.py. Separately, the loop is at line 40.") == []
+    assert lines_of("agent/src/a.py\n\nThe other file has it at line 40") == []
+    assert lines_of("agent/src/a.py " + "x" * 200 + " line 40") == []
+
+
+def test_a_long_reply_full_of_lines_and_paths_is_extracted_fast():
+    import time
+
+    start = time.monotonic()
+    extract_identifiers("a.py line 1 " * 16000)
+    assert time.monotonic() - start < 2
 
 
 def test_an_ambiguous_line_is_not_extracted():

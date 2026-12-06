@@ -35,6 +35,7 @@ API and the Brain read them through ``summarize``.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import functools
 import json
 import logging
@@ -267,22 +268,28 @@ def _symbols_in(masked: str) -> List[Tuple[int, str]]:
     return sorted(set(found))
 
 
-def _prose_lines(masked: str, paths: Sequence[Tuple[int, str]]) -> List[Tuple[int, str]]:
+PROSE_LINE_REACH = 160  # characters a path may sit before the "line N" it is bound to
+_SENTENCE_END_RE = re.compile(r"[.!?](?:\s|$)|\n\s*\n")
+
+
+def _prose_lines(masked: str, paths: Sequence[Tuple[int, str]], original: str) -> List[Tuple[int, str]]:
     """``(position, "path:N" or "path:A-B")`` for each prose line reference that can be bound to
-    a path: the nearest path that precedes it in the reply; if none precedes, the only path in the
-    reply when there is exactly one distinct path; otherwise it is ambiguous and not extracted."""
-    distinct = {p for _, p in paths}
+    a path: the nearest path that precedes it, in the same sentence and paragraph and within
+    ``PROSE_LINE_REACH`` characters. Anything else is ambiguous (it may mean another file) and is
+    not extracted."""
+    ordered = sorted(paths)
+    starts = [pos for pos, _ in ordered]
     out: List[Tuple[int, str]] = []
     for m in _PROSE_LINE_RE.finditer(masked):
         first, last = int(m.group(1)), (int(m.group(2)) if m.group(2) else None)
         if first < 1 or (last is not None and last < first):
             continue
-        before = [p for pos, p in paths if pos < m.start()]
-        if before:
-            path = before[-1]
-        elif len(distinct) == 1:
-            path = next(iter(distinct))
-        else:
+        i = bisect.bisect_left(starts, m.start()) - 1
+        if i < 0:
+            continue
+        pos, path = ordered[i]
+        gap = original[pos + len(path): m.start()]  # the unmasked text: a path's trailing full stop counts
+        if len(gap) > PROSE_LINE_REACH or _SENTENCE_END_RE.search(gap):
             continue
         out.append((m.start(), f"{path}:{first}" if last is None or last == first else f"{path}:{first}-{last}"))
     return out
@@ -340,7 +347,7 @@ def extract_identifiers(text: Optional[str]) -> List[Identifier]:
 
     found.sort(key=lambda t: t[0])
     ordered = [(ident, kind) for _, ident, kind in found]
-    ordered += [(ident, "line") for _, ident in sorted(_prose_lines(masked, path_positions))]
+    ordered += [(ident, "line") for _, ident in sorted(_prose_lines(masked, path_positions, text))]
     ordered += [(ident, "symbol") for _, ident in _symbols_in(masked)]
     out: List[Identifier] = []
     seen = set()
