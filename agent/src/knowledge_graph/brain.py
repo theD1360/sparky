@@ -291,6 +291,7 @@ def _self_node(r: Dict[str, Any]) -> Dict[str, Any]:
         "updated_at": r["updated_at"],
         "evidence": int(r.get("evidence_count") or 0),
         "active": bool(r["active"]),
+        "retired": bool(r.get("retired")),
         "degree": 0,
     }
 
@@ -669,6 +670,8 @@ def _public_node(n: Dict[str, Any], pos: Optional[List[float]]) -> Dict[str, Any
         out["origin"] = n["origin"]  # private: learned from a chat / found with tools
     if n.get("kind"):
         out["kind"] = n["kind"]  # entities: person, project, organisation, ...
+    if n.get("retired"):
+        out["retired"] = True  # a self view Sparky retired (shown like a pending one)
     return out
 
 

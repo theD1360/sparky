@@ -381,6 +381,7 @@ async def merge_self_duplicates(
     from knowledge_graph.entities import default_claim_judge
     from knowledge_graph.self_model import (
         SELF_DUP_JUDGE_FLOOR,
+        is_retired,
         same_view_guard,
         self_dup_threshold,
         self_text_hash,
@@ -413,6 +414,15 @@ async def merge_self_duplicates(
                     continue
                 theirs = " ".join(x for x in (older["label"], older["summary"]) if x)
                 if not same_view_guard(mine, theirs):
+                    continue
+                if is_retired(node.get("provenance")) != is_retired(older.get("provenance")):
+                    # a retired view never merges with a live one
+                    report["skipped_pairs"].append(
+                        {"user": uid, "node_type": node["node_type"],
+                         "kept": str(older["id"]), "removed": str(node["id"]),
+                         "reason": "retired"}
+                    )
+                    report["skipped"] += 1
                     continue
                 pool.append((older, sim))
             if not pool:

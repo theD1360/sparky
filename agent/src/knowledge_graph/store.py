@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import uuid
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
@@ -41,9 +42,14 @@ from knowledge_graph.self_model import (
     STATUS_ACTIVE,
     STATUS_HIDDEN,
     STATUS_PENDING,
+    STATUS_RETIRED,
+    can_retire,
     evaluate_gate,
     evidence_summary,
+    is_retired,
     is_safe_self_text,
+    retired_info,
+    sighting_dates,
     merge_self_provenance,
     origin_label,
     pending_reason,
@@ -405,9 +411,15 @@ class KGStore:
         replace_summary: bool = False,
         private: bool = False,
         merge_into: Optional[uuid.UUID] = None,
+        unretire: bool = False,
         session: Any = None,
     ) -> Tuple[uuid.UUID, bool]:
         """Insert a node, or merge into a near-duplicate. Returns (id, created).
+
+        A RETIRED self node (``provenance['self'].retired``) is left exactly as it is
+        unless ``unretire`` is set (a deliberate ``reflect`` in a clean chat) or the
+        sighting is a user's explicit statement: it then becomes live again with the
+        new wording and ``retired`` moves to ``retired_history``.
 
         ``merge_into`` is a node of the SAME scope the caller (the compiler's
         same-claim judge) decided is the same claim: the new sighting merges
@@ -451,12 +463,17 @@ class KGStore:
                 matches = await self._find_self_label(
                     user_id, node_type, label, session=s
                 )
-            if namespace == "self" and not matches:
+            if namespace == "self" and (
+                not matches or is_retired(matches[0].get("provenance"))
+            ):
                 # The same view in other words: one node per user and kind, however
-                # it is phrased (see ``find_self_near_duplicate``).
-                matches = await self.find_self_near_duplicate(
+                # it is phrased (see ``find_self_near_duplicate``). A live near-
+                # duplicate wins over a retired same-label match.
+                near = await self.find_self_near_duplicate(
                     user_id, node_type, label, summary, embedding, session=s
                 )
+                if near and (not matches or not is_retired(near[0].get("provenance"))):
+                    matches = near
             if not matches and namespace != "self":
                 # Persona nodes only ever merge with the same type: a
                 # "goal" must never swallow a "fact".
@@ -485,6 +502,14 @@ class KGStore:
                     # is kept in the provenance), and never over text a user stated
                     # explicitly; an inferred sighting cannot rewrite a lesson.
                     old_prov = match.get("provenance") or {}
+                    revive = False
+                    if is_retired(old_prov):
+                        new_contribs = (provenance.get("self") or {}).get("contribs") or []
+                        revive = bool(unretire) or any(
+                            isinstance(c, dict) and c.get("explicit") for c in new_contribs
+                        )
+                        if not revive:
+                            return match["id"], False
                     replaced = bool(
                         (label or "").strip()
                         and (summary or "").strip()
@@ -513,6 +538,7 @@ class KGStore:
                             provenance.get("self"),
                             replace_text=replaced,
                             previous=previous,
+                            unretire=revive,
                         ),
                     }
                     if replaced:
@@ -2953,7 +2979,8 @@ class KGStore:
     # -- self namespace (Sparky's model of itself, one per user) -------------------
 
     async def count_self_nodes(self, user_id: str, *, session: Any = None) -> int:
-        """Self nodes ``user_id`` holds (the per-user cap counts these)."""
+        """Self nodes ``user_id`` holds (the per-user cap counts these); retired
+        ones are not counted."""
         async with self.session(session) as s:
             return int(
                 (
@@ -2961,7 +2988,8 @@ class KGStore:
                         text(
                             "SELECT count(*) FROM kg_nodes "
                             "WHERE namespace = CAST('self' AS kg_namespace) "
-                            "AND user_id = :user_id"
+                            "AND user_id = :user_id "
+                            "AND (provenance->'self'->'retired') IS NULL"
                         ),
                         {"user_id": user_id},
                     )
@@ -2973,7 +3001,8 @@ class KGStore:
         self, user_id: str, hours: int = 24, *, session: Any = None
     ) -> int:
         """Reflections (opinion, interest, trait, value) ``user_id`` created in the
-        last ``hours`` hours (by ``created_at``): the rolling per-user limit."""
+        last ``hours`` hours (by ``created_at``): the rolling per-user limit. Retired
+        ones count too (retiring a view must not free a slot)."""
         async with self.session(session) as s:
             return int(
                 (
@@ -3010,7 +3039,7 @@ class KGStore:
             WHERE namespace = CAST('self' AS kg_namespace)
               AND user_id = :user_id AND node_type = :node_type
               AND lower(regexp_replace(btrim(label), '\\s+', ' ', 'g')) = :key
-            ORDER BY created_at LIMIT 1
+            ORDER BY ((provenance->'self'->'retired') IS NOT NULL), created_at LIMIT 1
             """
         )
         async with self.session(session) as s:
@@ -3045,11 +3074,35 @@ class KGStore:
             session=session,
         )
         mine = " ".join(x for x in (label, summary) if x)
+        retired_hit = None
         for row in found:
             theirs = " ".join(x for x in (row.get("label"), row.get("summary")) if x)
             if same_view_guard(mine, theirs):
-                return [row]
-        return []
+                if not is_retired(row.get("provenance")):
+                    return [row]  # a live match always wins over a retired one
+                retired_hit = retired_hit or row
+        return [retired_hit] if retired_hit else []
+
+    async def find_self_existing(
+        self,
+        user_id: str,
+        node_type: str,
+        label: str,
+        summary: str,
+        embedding: Sequence[float],
+        *,
+        session: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        """The self node ``upsert_node`` would merge a view into (same wording, else
+        a near-duplicate of the same kind), with its provenance; None for a new view."""
+        found = await self._find_self_label(user_id, node_type, label, session=session)
+        if not found or is_retired(found[0].get("provenance")):
+            near = await self.find_self_near_duplicate(
+                user_id, node_type, label, summary, embedding, session=session
+            )
+            if near and (not found or not is_retired(near[0].get("provenance"))):
+                found = near
+        return found[0] if found else None
 
     async def list_self(
         self,
@@ -3115,6 +3168,16 @@ class KGStore:
                 prov, row.get("node_type"), min_evidence=need
             )
             row["origin"] = origin_label(prov)
+            row["sightings"] = sighting_dates(prov)
+            row["retired"] = retired_info(prov)
+            if row["retired"]:
+                # Never active again until restated; ``was_active`` (the gate as it
+                # stands: a retired node's evidence no longer changes) decides
+                # whether its text may still be shown.
+                row["was_active"] = row["active"]
+                row["active"] = False
+                row["reason"] = ""
+                continue
             if not row["safe"]:
                 row["reason"] = REASON_SCREEN
             elif not row["active"]:
@@ -3123,11 +3186,16 @@ class KGStore:
                 row["reason"] = ""
         active = sort_active([r for r in rows if r["active"]])
         pending = sorted(
-            [r for r in rows if not r["active"]],
+            [r for r in rows if not r["active"] and not r.get("retired")],
             key=lambda r: r["updated_at"],
             reverse=True,
         )
-        return active + pending
+        retired = sorted(
+            [r for r in rows if r.get("retired")],
+            key=lambda r: (str(r["retired"].get("at") or ""), r["updated_at"]),
+            reverse=True,
+        )
+        return active + pending + retired
 
     async def active_self(
         self,
@@ -3183,7 +3251,8 @@ class KGStore:
         session: Any = None,
     ) -> List[Dict[str, Any]]:
         """EVERY self node of ``user_id`` (nobody else's) with a display ``status``:
-        ``active`` (in the prompt), ``pending`` (not activated yet) or ``hidden``
+        ``active`` (in the prompt), ``pending`` (not activated yet), ``retired``
+        (Sparky retired the view; never in the prompt) or ``hidden``
         (failed the read-time safety screen, or active but left out by the caps), and
         the ``reason`` when it is not active. Active first (as the prompt orders
         them), then the capped ones, pending ones by recency, hidden ones last.
@@ -3196,13 +3265,16 @@ class KGStore:
         for r in over:
             out.append({**r, "status": STATUS_HIDDEN, "reason": REASON_CAP})
         for r in rows:
-            if r["active"]:
+            if r["active"] or r.get("retired"):
                 continue
             if not r["safe"]:
                 continue
             out.append({**r, "status": STATUS_PENDING})
         for r in rows:
-            if not r["safe"]:
+            if r.get("retired"):
+                out.append({**r, "status": STATUS_RETIRED, "reason": ""})
+        for r in rows:
+            if not r["safe"] and not r.get("retired"):
                 out.append({**r, "status": STATUS_HIDDEN, "reason": REASON_SCREEN})
         return out
 
@@ -3270,7 +3342,8 @@ class KGStore:
 
         ``expect`` maps a node id to its ``self_text_hash`` when the pair was judged;
         a node that changed since is left alone. Returns ``"merged"``, ``"gone"``,
-        ``"changed"`` or ``"skipped"`` (no safe text)."""
+        ``"changed"``, ``"retired"`` (one side retired, the other not) or
+        ``"skipped"`` (no safe text)."""
         async with self.session(session) as s:
             fresh = {
                 r["id"]: dict(r)
@@ -3301,6 +3374,8 @@ class KGStore:
             ):
                 raise ValueError("self nodes merge only within one user and one type")
             kprov, dprov = dict(keep.get("provenance") or {}), dict(dup.get("provenance") or {})
+            if is_retired(kprov) != is_retired(dprov):
+                return "retired"  # a retired view never merges with a live one
             ksec, dsec = kprov.get("self") or {}, dprov.get("self") or {}
             k_exp = evidence_summary(kprov)["explicit"]
             d_exp = evidence_summary(dprov)["explicit"]
@@ -3412,6 +3487,81 @@ class KGStore:
             )
         return dict(row) if row else None
 
+    async def retire_self_node(
+        self,
+        user_id: str,
+        node_id: uuid.UUID,
+        reason: Optional[str] = None,
+        *,
+        max_retired: int = 100,
+        session: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Retire one of ``user_id``'s own views: ``provenance['self'].retired =
+        {at, reason?}``. The row, its embedding and its evidence stay; it is never
+        active until deliberately restated. Only reflection nodes whose text is not
+        explicit from a user are retirable. Keeps at most ``max_retired`` retired
+        nodes per user (the oldest are deleted). The caller holds
+        ``lock_scope("self", user_id)``.
+
+        Returns None (no such node of this user), or ``{"status": "retired" |
+        "already" | "not_retirable", "row": {...}, "dropped": n}``."""
+        if not user_id:
+            return None
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT id, node_type, label, summary, provenance FROM kg_nodes "
+                        "WHERE namespace = CAST('self' AS kg_namespace) "
+                        "AND user_id = :user_id AND id = :id AND node_type = ANY(:types) "
+                        "FOR UPDATE"
+                    ),
+                    {"user_id": user_id, "id": node_id, "types": list(SELF_NODE_TYPES)},
+                )
+            ).mappings().first()
+            if not row:
+                return None
+            row = dict(row)
+            prov = dict(row.get("provenance") or {})
+            if is_retired(prov):
+                return {"status": "already", "row": row, "dropped": 0}
+            if not can_retire(row["node_type"], prov):
+                return {"status": "not_retirable", "row": row, "dropped": 0}
+            section = dict(prov.get("self") or {})
+            entry: Dict[str, Any] = {
+                "at": datetime.now(timezone.utc).date().isoformat()
+            }
+            if reason:
+                entry["reason"] = reason
+            section["retired"] = entry
+            prov["self"] = section
+            await s.execute(
+                text(
+                    "UPDATE kg_nodes SET provenance = CAST(:prov AS jsonb), "
+                    "updated_at = now() WHERE id = :id"
+                ),
+                {"prov": json.dumps(prov), "id": node_id},
+            )
+            old = (
+                await s.execute(
+                    text(
+                        "SELECT id FROM kg_nodes "
+                        "WHERE namespace = CAST('self' AS kg_namespace) "
+                        "AND user_id = :user_id "
+                        "AND (provenance->'self'->'retired') IS NOT NULL "
+                        "ORDER BY provenance->'self'->'retired'->>'at', updated_at, id"
+                    ),
+                    {"user_id": user_id},
+                )
+            ).all()
+            excess = [r[0] for r in old[: max(0, len(old) - max(1, max_retired))]]
+            if excess:
+                await s.execute(
+                    text("DELETE FROM kg_nodes WHERE id = ANY(:ids)"), {"ids": excess}
+                )
+            row["provenance"] = prov
+            return {"status": "retired", "row": row, "dropped": len(excess)}
+
     async def delete_self(self, user_id: str, *, session: Any = None) -> int:
         """Delete every self node of ``user_id`` (user deletion). Edges go with
         their nodes by FK cascade; other users' nodes are never touched."""
@@ -3468,15 +3618,17 @@ class KGStore:
         user_id: str,
         *,
         node_id: Optional[uuid.UUID] = None,
+        id_prefix: Optional[str] = None,
         embedding: Optional[Sequence[float]] = None,
         query: Optional[str] = None,
         k: int = 5,
         min_similarity: float = 0.6,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """``user_id``'s own self nodes by id, or matching ``query`` by meaning or
-        by words (all of them, active or pending: for removing and showing what is
-        stored). Another user's nodes are never found."""
+        """``user_id``'s own self nodes by id, by id prefix (hex digits, dashes
+        ignored), or matching ``query`` by meaning or by words (all of them, active,
+        pending or retired: for removing and showing what is stored). Another user's
+        nodes are never found."""
         if not user_id:
             return []
         params: Dict[str, Any] = {
@@ -3484,7 +3636,7 @@ class KGStore:
             "k": max(1, k),
             "user_id": user_id,
         }
-        select = "SELECT id, node_type, label, summary, updated_at"
+        select = "SELECT id, node_type, label, summary, provenance, updated_at"
         base = """
             FROM kg_nodes
             WHERE namespace = CAST('self' AS kg_namespace)
@@ -3493,6 +3645,17 @@ class KGStore:
         if node_id is not None:
             params["id"] = node_id
             sql = text(select + base + " AND id = :id")
+        elif id_prefix is not None:
+            hexs = (id_prefix or "").strip().lower().replace("-", "")
+            if not hexs or any(c not in "0123456789abcdef" for c in hexs):
+                return []
+            params["prefix"] = hexs + "%"
+            params["k"] = 10
+            sql = text(
+                select + base
+                + " AND replace(CAST(id AS text), '-', '') LIKE :prefix "
+                "ORDER BY id LIMIT :k"
+            )
         else:
             conds = []
             sim = "NULL::double precision"
@@ -3544,6 +3707,6 @@ class KGStore:
         out = []
         for row in found:
             full = by_id.get(row["id"])
-            if full:
+            if full and not full.get("retired"):
                 out.append({**full, "similarity": row.get("similarity")})
         return out

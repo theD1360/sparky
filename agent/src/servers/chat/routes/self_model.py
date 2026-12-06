@@ -1,7 +1,8 @@
 """Sparky's learned self-model (the ``self`` knowledge namespace), per user.
 
 ``GET /api/self-model``: the calling user's own self nodes only, split into the
-ACTIVE ones (already part of their chats' prompts) and the PENDING ones: id,
+ACTIVE ones (already part of their chats' prompts), the PENDING ones and the RETIRED
+ones (views Sparky retired; ``retired_at`` / ``retired_reason`` added): id,
 label, type, summary, date/verified flag, update time, evidence COUNT. Nobody
 gets provenance, thread ids, quotes, or another user's nodes.
 ``DELETE /api/self-model/{id}``: delete one of the caller's OWN nodes (anyone
@@ -37,7 +38,7 @@ def _store() -> KGStore:
 def _public(row: Dict[str, Any]) -> Dict[str, Any]:
     updated = row.get("updated_at")
     is_fact = row.get("node_type") == "self_fact"
-    return {
+    out = {
         "id": str(row["id"]),
         "label": row.get("label"),
         "type": row.get("node_type"),
@@ -50,6 +51,11 @@ def _public(row: Dict[str, Any]) -> Dict[str, Any]:
         "origin": row.get("origin"),
         "reason": row.get("reason") or None,
     }
+    retired = row.get("retired")
+    if retired:
+        out["retired_at"] = retired.get("at")
+        out["retired_reason"] = retired.get("reason") or None
+    return out
 
 
 @router.get("")
@@ -59,7 +65,8 @@ async def get_self_model(
     rows = await _store().list_self(str(current_user.id))
     return {
         "active": [_public(r) for r in rows if r["active"]],
-        "pending": [_public(r) for r in rows if not r["active"]],
+        "pending": [_public(r) for r in rows if not r["active"] and not r.get("retired")],
+        "retired": [_public(r) for r in rows if r.get("retired")],
     }
 
 

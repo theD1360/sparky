@@ -59,6 +59,8 @@ DEFAULT_SELF_MIN_EVIDENCE = 2
 DEFAULT_SELF_MAX_ITEMS = 12
 DEFAULT_SELF_MAX_VIEWS = 10
 DEFAULT_SELF_MAX_NODES = 300
+DEFAULT_SELF_MAX_RETIRED = 100
+MAX_RETIRE_REASON_CHARS = 200
 # Cosine from which a new view of the same kind is the SAME view as an existing one
 # (see ``self_dup_threshold``) and one a judge may be asked about (the CLI cleanup).
 DEFAULT_SELF_DUP_THRESHOLD = 0.90
@@ -68,6 +70,7 @@ MAX_SELF_SUMMARY_CHARS = 400
 MAX_REFLECTION_CHARS = 300
 MAX_SELF_NODES_PER_COMPILE = 5
 MAX_CONTRIBS = 100
+MAX_RETIRED_HISTORY = 5
 
 SELF_CACHE_KEY_PREFIX = "sparky:self:active:"
 # A thread that ever carried an MCP-sourced turn contributes no self evidence.
@@ -125,6 +128,12 @@ def self_dup_threshold() -> float:
 def self_max_nodes() -> int:
     """Self nodes one user may hold (``SPARKY_SELF_MAX_NODES``)."""
     return _env_pos_int("SPARKY_SELF_MAX_NODES", DEFAULT_SELF_MAX_NODES)
+
+
+def self_max_retired() -> int:
+    """Retired views one user keeps (``SPARKY_SELF_MAX_RETIRED``); the oldest go first.
+    Retired nodes do not count toward ``SPARKY_SELF_MAX_NODES``."""
+    return _env_pos_int("SPARKY_SELF_MAX_RETIRED", DEFAULT_SELF_MAX_RETIRED)
 
 
 def is_reflection_type(node_type: Any) -> bool:
@@ -581,6 +590,35 @@ def is_safe_self_text(*texts: Any, reflection: bool = False) -> bool:
 # -- provenance ---------------------------------------------------------------
 
 
+def _today() -> str:
+    import datetime as _dt
+
+    return _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+
+
+def self_section(provenance: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    section = (provenance or {}).get("self") if isinstance(provenance, dict) else None
+    return section if isinstance(section, dict) else {}
+
+
+def retired_info(provenance: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """``{at, reason?}`` when the node was retired (``provenance['self'].retired``),
+    else None."""
+    r = self_section(provenance).get("retired")
+    return r if isinstance(r, dict) and r else None
+
+
+def is_retired(provenance: Optional[Dict[str, Any]]) -> bool:
+    return retired_info(provenance) is not None
+
+
+def can_retire(node_type: Any, provenance: Optional[Dict[str, Any]]) -> bool:
+    """Only Sparky's OWN views (reflection types) whose text is not explicit from a
+    user are retired instead of deleted; lessons, facts and user-stated text are
+    removed for good."""
+    return is_reflection_type(node_type) and not evidence_summary(provenance)["explicit"]
+
+
 def self_sighting(
     thread_id: Optional[str],
     *,
@@ -589,10 +627,12 @@ def self_sighting(
     as_of: Optional[str] = None,
     verified: bool = False,
     clean: bool = True,
+    at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The ``provenance['self']`` section for ONE sighting of a self node.
     ``clean`` is False when the thread carried non-local tool output (web, MCP,
-    sub-agent, shell): such a sighting of a view never activates it."""
+    sub-agent, shell): such a sighting of a view never activates it. ``at`` is the
+    (UTC) date of the sighting, today by default."""
     out: Dict[str, Any] = {
         "contribs": [
             {
@@ -600,6 +640,7 @@ def self_sighting(
                 "explicit": bool(explicit),
                 "reflected": bool(reflected),
                 "clean": bool(clean),
+                "at": at or _today(),
             }
         ],
     }
@@ -667,8 +708,12 @@ def merge_self_provenance(
     *,
     replace_text: bool = True,
     previous: Optional[Dict[str, str]] = None,
+    unretire: bool = False,
 ) -> Dict[str, Any]:
     """Merge two ``provenance['self']`` sections.
+
+    ``retired`` (and ``retired_history``) of ``existing`` are kept; ``unretire``
+    moves ``retired`` into ``retired_history`` (the node is live again).
 
     Contributions are de-duplicated per thread; ``explicit`` and ``reflected`` are
     sticky. ``as_of`` / ``verified`` follow the newer sighting when it replaces
@@ -695,6 +740,9 @@ def merge_self_provenance(
             # a sighting made when the thread was clean stays clean evidence
             "clean": bool(c.get("clean", True)) or bool(prev and prev.get("clean", True)),
         }
+        at = c.get("at") or (prev or {}).get("at")
+        if at:
+            merged[key]["at"] = str(at)[:10]
     out: Dict[str, Any] = {"contribs": list(merged.values())[-MAX_CONTRIBS:]}
     source = new if (replace_text and new.get("contribs")) else existing
     if source.get("as_of"):
@@ -708,6 +756,15 @@ def merge_self_provenance(
             "label": str(kept_previous.get("label") or "")[:MAX_SELF_LABEL_CHARS],
             "summary": str(kept_previous.get("summary") or "")[:MAX_SELF_SUMMARY_CHARS],
         }
+    history = [h for h in existing.get("retired_history") or [] if isinstance(h, dict)]
+    retired = existing.get("retired")
+    if isinstance(retired, dict) and retired:
+        if unretire:
+            history.append({**retired, "restored_at": _today()})
+        else:
+            out["retired"] = retired
+    if history:
+        out["retired_history"] = history[-MAX_RETIRED_HISTORY:]
     return out
 
 
@@ -720,6 +777,7 @@ ORIGIN_NOTICED = "noticed in conversation"
 STATUS_ACTIVE = "active"
 STATUS_PENDING = "pending"
 STATUS_HIDDEN = "hidden"
+STATUS_RETIRED = "retired"
 
 REASON_SCREEN = "hidden by the safety screen"
 REASON_CAP = "over the display cap"
@@ -750,6 +808,44 @@ def pending_reason(
         return REASON_OUTSIDE
     more = max(1, need - int(ev["threads"]))
     return f"needs {more} more chat{'s' if more != 1 else ''}"
+
+
+def sighting_dates(provenance: Optional[Dict[str, Any]], shown: int = 3) -> Dict[str, Any]:
+    """The dates of the chats behind a node (the ones counted as evidence): the
+    ``shown`` most recent distinct dated sightings, how many dated chats are older
+    than those (``earlier``) and how many chats have no recorded date (``undated``).
+    Never a chat id."""
+    dated: Dict[str, str] = {}
+    undated = 0
+    for c in self_section(provenance).get("contribs") or []:
+        if not isinstance(c, dict) or not c.get("thread_id") or not c.get("clean", True):
+            continue
+        at = str(c.get("at") or "")[:10]
+        if at:
+            dated[c["thread_id"]] = at
+        else:
+            undated += 1
+    dates = sorted(set(dated.values()), reverse=True)[:shown]
+    earlier = sum(1 for d in dated.values() if d not in dates)
+    return {"dates": dates, "earlier": earlier, "undated": undated}
+
+
+def confirm_line(
+    provenance: Optional[Dict[str, Any]],
+    node_type: Optional[str] = None,
+    *,
+    min_evidence: Optional[int] = None,
+) -> str:
+    """What would confirm a pending node, in plain words."""
+    need = min_evidence if min_evidence is not None else self_min_evidence()
+    ev = evidence_summary(provenance)
+    if ev["reflected"] and not ev["reflected_clean"] and is_reflection_type(node_type):
+        return (
+            "confirms when: you express it again in your own words in a chat that has "
+            "read nothing from outside"
+        )
+    more = max(1, need - int(ev["threads"]))
+    return f"confirms when: seen in {more} more chat{'s' if more != 1 else ''}"
 
 
 # -- near-duplicate guard ------------------------------------------------------------

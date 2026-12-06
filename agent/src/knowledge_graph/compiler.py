@@ -64,10 +64,12 @@ from knowledge_graph.self_model import (
     MAX_REFLECTION_CHARS,
     SELF_TAINT_KEY_PREFIX,
     is_reflection_type,
+    is_retired,
     is_safe_self_quote,
     is_safe_self_text,
     self_cache_key,
     self_max_nodes,
+    self_max_retired,
     self_sighting,
 )
 from knowledge_graph.store import KGStore, persona_min_evidence
@@ -2482,13 +2484,40 @@ class GraphCompiler:
         source: Optional[str] = None,
         reflected: Optional[bool] = None,
         clean: bool = True,
+        deliberate: bool = False,
     ) -> Optional[Any]:
         """Write one self sighting for ``user_id`` inside the caller's transaction
         (that user's self scope lock is held). Returns the node id, or None when
-        the per-user cap stops a NEW node. ``reflected`` (default: the extractor's
-        verdict, ``node.speaker == "assistant"``) marks text the assistant authored
-        himself."""
-        if await self.store.count_self_nodes(user_id, session=session) >= self_max_nodes():
+        the per-user cap stops a NEW node, or when the view matches a RETIRED node
+        and may not touch it. ``reflected`` (default: the extractor's verdict,
+        ``node.speaker == "assistant"``) marks text the assistant authored himself.
+
+        A view that matches a retired node of the same user and kind writes NOTHING
+        (no node, no evidence, no un-retire) unless ``deliberate`` (the ``reflect``
+        tool, not the compiler) AND the sighting is clean (or a user's explicit
+        statement): then the node comes back with the new wording."""
+        unretire = False
+        existing = await self.store.find_self_existing(
+            user_id, node.node_type, node.label, node.summary, vec, session=session
+        )
+        if existing and is_retired(existing.get("provenance")):
+            drops = stats.setdefault("drops", {})
+            if not (deliberate or node.explicit):
+                stats["self_dropped"] += 1
+                drops["retired_view"] = drops.get("retired_view", 0) + 1
+                return None
+            if not (clean or node.explicit):
+                stats["self_retired_untouched"] = existing["id"]
+                stats["self_dropped"] += 1
+                return None
+            if await self.store.count_self_nodes(user_id, session=session) >= self_max_nodes():
+                stats["self_dropped"] += 1
+                return None
+            unretire = True
+            stats["self_unretired"] = True
+        if (not unretire) and await self.store.count_self_nodes(
+            user_id, session=session
+        ) >= self_max_nodes():
             if not await self.store.find_self_near_duplicate(
                 user_id, node.node_type, node.label, node.summary, vec,
                 session=session,
@@ -2499,7 +2528,7 @@ class GraphCompiler:
             reflected = bool(
                 is_reflection_type(node.node_type) and node.speaker == "assistant"
             )
-        if is_reflection_type(node.node_type):
+        if is_reflection_type(node.node_type) and not unretire:
             # Limits on NEW views (a merge into an existing one is not new): per
             # compile and per user per rolling 24 hours, across the tool and the
             # compiler. Anything beyond is dropped with a reason.
@@ -2545,6 +2574,7 @@ class GraphCompiler:
             vec,
             prov,
             user_id=user_id,
+            unretire=unretire,
             session=session,
         )
         stats["nodes_created" if created else "nodes_merged"] += 1
@@ -2663,6 +2693,111 @@ class GraphCompiler:
             "active": active,
         }
 
+    async def _self_turn_checks(
+        self, thread_id: str, doing: str, *, learning: bool = True
+    ) -> bool:
+        """The checks every self-model write by the assistant passes (``reflect``,
+        retiring a view): the thread is not MCP-sourced (or unreadable), learning is
+        on, and this turn used no tool that brings in outside content. Raises
+        ``CompileError`` (``doing`` finishes "so ...") otherwise. Returns whether the
+        whole thread is clean (a sighting then counts as clean evidence)."""
+        if await self._self_thread_tainted(self._get_redis(), thread_id):
+            raise CompileError(
+                f"this chat is MCP-sourced or its state cannot be verified, so {doing}"
+            )
+        if learning:
+            try:
+                if not await self._learning_enabled(thread_id):
+                    raise CompileError(f"learning is off for this chat, so {doing}")
+            except CompileError:
+                raise
+            except Exception as e:
+                raise CompileError("I cannot tell whether learning is on for this chat") from e
+        # Untrusted content must not become a view: this turn may have used only
+        # local read and knowledge tools, and the thread's history decides whether
+        # the sighting counts as clean evidence.
+        try:
+            messages = list(await self._state_loader(thread_id, None))
+            last_ai = max(
+                (i for i, m in enumerate(messages) if _message_role(m) == "ai"), default=None
+            )
+            turn_local = last_ai is not None and _assistant_turn_is_local(messages, last_ai)
+            thread_clean = _messages_all_local(messages)
+        except Exception as e:
+            logger.warning("self write: could not read the thread's messages", exc_info=True)
+            raise CompileError(f"I cannot verify this turn, so {doing}") from e
+        if not turn_local:
+            raise CompileError(
+                "this turn used tools that bring in outside content (web, MCP, "
+                f"sub-agents, shell), so {doing}; I can do it in a later turn of "
+                "plain conversation"
+            )
+        return thread_clean
+
+    async def check_self_removal(self, thread_id: Optional[str]) -> None:
+        """Gate for hard-deleting one of the assistant's own self items: only the
+        CURRENT turn must be local-only (it read no outside content), the same turn
+        check as ``reflect``. Learning being off and earlier turns of the thread do
+        not matter. Raises ``CompileError`` (nothing deleted) otherwise."""
+        if not thread_id:
+            raise CompileError(
+                "I cannot tell which chat this is, so I remove nothing from my self-model; "
+                "ask me again in a turn that reads nothing from outside"
+            )
+        try:
+            messages = list(await self._state_loader(thread_id, None))
+            last_ai = max(
+                (i for i, m in enumerate(messages) if _message_role(m) == "ai"), default=None
+            )
+            turn_local = last_ai is not None and _assistant_turn_is_local(messages, last_ai)
+        except Exception as e:
+            logger.warning("self removal: could not read the thread's messages", exc_info=True)
+            raise CompileError(
+                "I cannot verify this turn, so I remove nothing from my self-model; ask "
+                "me again in a turn that reads nothing from outside"
+            ) from e
+        if not turn_local:
+            raise CompileError(
+                "this turn read content from outside (web, MCP, sub-agents, shell), so I "
+                "remove nothing from my self-model; ask me again in a turn that reads "
+                "nothing from outside"
+            )
+
+    async def retire_self(
+        self,
+        user_id: str,
+        node_id: Any,
+        *,
+        thread_id: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Retire one of the user's own views (``forget_memory(about="self")``): it
+        keeps its row, embedding and evidence, is never active until restated, and
+        is dated. Same source rules as ``reflect`` (tainted / unknown thread, a turn
+        or thread with outside content: ``CompileError``, nothing changed), except
+        that learning being off does not block it. Returns the store result (see ``KGStore.retire_self_node``)."""
+        if not user_id:
+            raise CompileError("retiring a view requires a user")
+        if not thread_id:
+            raise CompileError("I cannot tell which chat this is, so I retire nothing from it")
+        # Forgetting is not learning: learning being off does not block retiring. But
+        # retiring (and its stored reason) needs a thread that read nothing from outside.
+        if not await self._self_turn_checks(
+            thread_id, "I retire no view from it", learning=False
+        ):
+            raise CompileError(
+                "this chat has read content from outside earlier, so I retire no view "
+                "from it; ask me again in a chat that has read nothing from outside"
+            )
+        async with self.store.session() as session:
+            await self.store.lock_scope("self", user_id, session=session)
+            res = await self.store.retire_self_node(
+                user_id, node_id, reason, max_retired=self_max_retired(), session=session
+            )
+        if res and res.get("status") == "retired":
+            await self.self_changed(user_id)
+        return res
+
     async def reflect_self(
         self,
         user_id: str,
@@ -2694,37 +2829,7 @@ class GraphCompiler:
         }.get(kind)
         if node_type is None:
             raise CompileError("kind must be opinion, interest, trait or value")
-        if await self._self_thread_tainted(self._get_redis(), thread_id):
-            raise CompileError(
-                "this chat is MCP-sourced or its state cannot be verified, so I "
-                "record no view from it"
-            )
-        try:
-            if not await self._learning_enabled(thread_id):
-                raise CompileError("learning is off for this chat, so I record no view from it")
-        except CompileError:
-            raise
-        except Exception as e:
-            raise CompileError("I cannot tell whether learning is on for this chat") from e
-        # Untrusted content must not become a view: this turn may have used only
-        # local read and knowledge tools, and the thread's history decides whether
-        # the sighting counts as clean evidence.
-        try:
-            messages = list(await self._state_loader(thread_id, None))
-            last_ai = max(
-                (i for i, m in enumerate(messages) if _message_role(m) == "ai"), default=None
-            )
-            turn_local = last_ai is not None and _assistant_turn_is_local(messages, last_ai)
-            thread_clean = _messages_all_local(messages)
-        except Exception as e:
-            logger.warning("reflect: could not read the thread's messages", exc_info=True)
-            raise CompileError("I cannot verify this turn, so I record no view from it") from e
-        if not turn_local:
-            raise CompileError(
-                "this turn used tools that bring in outside content (web, MCP, "
-                "sub-agents, shell), so I record no view from it; I can do it in a "
-                "later turn of plain conversation"
-            )
+        thread_clean = await self._self_turn_checks(thread_id, "I record no view from it")
         view = " ".join((text or "").split())
         if not view:
             raise CompileError("nothing to record")
@@ -2759,8 +2864,19 @@ class GraphCompiler:
             await self.store.lock_scope("self", user_id, session=session)
             node_id = await self._upsert_self_node(
                 node, vec, user_id, thread_id, None, session, stats,
-                source="reflect", reflected=True, clean=thread_clean,
+                source="reflect", reflected=True, clean=thread_clean, deliberate=True,
             )
+            if node_id is None and stats.get("self_retired_untouched"):
+                return {
+                    "id": stats["self_retired_untouched"],
+                    "node_type": node.node_type,
+                    "summary": node.summary,
+                    "retired_unchanged": True,
+                    "active": False,
+                    "linked": [],
+                    "created": False,
+                    "clean": thread_clean,
+                }
             if node_id is None and (stats.get("drops") or {}).get("reflection_daily_limit"):
                 raise CompileError(
                     f"I already recorded {MAX_NEW_REFLECTIONS_PER_DAY} new views in the "
@@ -2787,6 +2903,7 @@ class GraphCompiler:
             "active": active,
             "linked": linked,
             "created": bool(stats.get("self_new")),
+            "unretired": bool(stats.get("self_unretired")),
             "clean": thread_clean,
         }
 

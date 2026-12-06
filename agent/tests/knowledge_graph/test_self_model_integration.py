@@ -328,7 +328,9 @@ async def test_a_reflection_quoted_from_an_assistant_line_is_active_after_one_si
     (n,) = await store.active_self("bob")
     assert n["node_type"] == "interest" and n["evidence_count"] == 1
     prov = (await rows(db_manager, "SELECT provenance FROM kg_nodes WHERE namespace='self'"))[0]["provenance"]
-    assert prov["self"]["contribs"] == [{"thread_id": "t1", "explicit": False, "reflected": True, "clean": True}]
+    assert [{k: v for k, v in c.items() if k != "at"} for c in prov["self"]["contribs"]] == [
+        {"thread_id": "t1", "explicit": False, "reflected": True, "clean": True}
+    ]
 
 
 async def test_a_reflection_must_quote_the_assistant_or_the_user(store, users, db_manager):
@@ -667,7 +669,9 @@ async def test_a_view_from_a_thread_with_outside_content_is_pending_until_seen_i
     assert n["active"] is False and n["evidence_count"] == 0  # no clean thread yet
     assert await store.active_self("bob") == []  # not injected
     sec = (await rows(db_manager, "SELECT provenance FROM kg_nodes WHERE namespace='self'"))[0]["provenance"]["self"]
-    assert sec["contribs"] == [{"thread_id": "dirty", "explicit": False, "reflected": True, "clean": False}]
+    assert [{k: v for k, v in c.items() if k != "at"} for c in sec["contribs"]] == [
+        {"thread_id": "dirty", "explicit": False, "reflected": True, "clean": False}
+    ]
     # seen again in the SAME unclean thread: still pending
     await compile_as(store, redis, "bob", "dirty", self_delta(view()), messages=unclean_thread())
     assert (await by_label(store, "bob", "I find the Brain map fascinating"))["active"] is False

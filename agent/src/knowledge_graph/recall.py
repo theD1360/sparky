@@ -26,7 +26,16 @@ from langchain_core.tools import BaseTool, StructuredTool
 
 from knowledge_graph import findings as _findings
 from knowledge_graph.schema import conversation_text_is_safe, is_conversation_provenance
-from knowledge_graph.self_model import MAX_REFLECTION_CHARS, REFLECTION_TYPES, is_safe_self_text
+from knowledge_graph.self_model import (
+    MAX_REFLECTION_CHARS,
+    MAX_RETIRE_REASON_CHARS,
+    REFLECTION_TYPES,
+    can_retire,
+    confirm_line,
+    is_retired,
+    is_safe_self_text,
+    retired_info,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -624,10 +633,14 @@ async def get_memory_node(
                 row = next(
                     (r for r in await store.list_self(user_id) if r["id"] == parsed), None
                 )
+                if row and row.get("retired"):
+                    return f"Error: node '{node_id}' not found."
                 if row:
                     status = _self_status(row)
             except Exception:
+                # Fail closed: the retired check could not be made.
                 logger.debug("self status unavailable", exc_info=True)
+                return f"Error: node '{node_id}' not found."
             return "\n".join(
                 [
                     f"{node.get('label')} [self/{node.get('node_type')}"
@@ -872,10 +885,18 @@ async def reflect_memory(
             )
         except CompileError as e:
             return f"Error: {e}."
+        if saved.get("retired_unchanged"):
+            return (
+                "That view is one I retired (it is kept with its date); nothing was "
+                "changed. Restating it in my own words in a later chat that has read "
+                "nothing from outside brings it back."
+            )
         linked = saved.get("linked") or []
         tail = f" It is linked to {', '.join(linked)}." if linked else ""
-        if saved.get("created") and counter is not None:
+        if (saved.get("created") or saved.get("unretired")) and counter is not None:
             counter["new"] = counter.get("new", 0) + 1
+        if saved.get("unretired"):
+            return f"Brought back my retired {kind}, in its new wording: {saved['summary']}{tail}"
         if saved.get("active"):
             return f"Recorded as my own {kind}: {saved['summary']}{tail}"
         return (
@@ -926,8 +947,8 @@ async def list_self_model_view(
     text can never be repeated in a clean chat and so confirm what outside content
     planted. Only the caller's nodes: there is no user argument."""
     from knowledge_graph.self_model import (
-        STATUS_ACTIVE, STATUS_HIDDEN, STATUS_PENDING, REASON_CAP, REASON_SCREEN,
-        self_max_items, self_max_views,
+        STATUS_ACTIVE, STATUS_HIDDEN, STATUS_PENDING, STATUS_RETIRED, REASON_CAP,
+        REASON_SCREEN, self_max_items, self_max_views, self_min_evidence,
     )
 
     if not user_id:
@@ -950,37 +971,133 @@ async def list_self_model_view(
     except Exception as e:
         logger.warning("list_self_model failed: %s: %s", type(e).__name__, e, exc_info=True)
         return "Error: could not read my self-model right now."
-    counts = {STATUS_ACTIVE: 0, STATUS_PENDING: 0, STATUS_HIDDEN: 0}
+    counts = {STATUS_ACTIVE: 0, STATUS_PENDING: 0, STATUS_HIDDEN: 0, STATUS_RETIRED: 0}
     n_screen = n_cap = 0
     for r in rows:
         counts[r["status"]] += 1
         n_screen += r.get("reason") == REASON_SCREEN
         n_cap += r.get("reason") == REASON_CAP
+    handles = self_handles(r["id"] for r in rows)
     if wanted:
         rows = [r for r in rows if r.get("node_type") == wanted]
+    need = self_min_evidence()
     lines = [
         f"My self-model with this user: {counts[STATUS_ACTIVE]} active, "
         f"{counts[STATUS_PENDING]} pending, {counts[STATUS_HIDDEN]} hidden "
-        f"({n_screen} by the safety screen, {n_cap} over the display cap). The prompt "
+        f"({n_screen} by the safety screen, {n_cap} over the display cap), "
+        f"{counts[STATUS_RETIRED]} retired. The prompt "
         f"carries at most {self_max_items()} lessons/facts and {self_max_views()} views. "
-        "Text of pending nodes and of nodes the safety screen hides is withheld until confirmed."
+        "Text of pending nodes and of nodes the safety screen hides is withheld until "
+        "confirmed; a retired view shows text only if it was active. Each line starts "
+        "with a handle: pass it to forget_memory (about='self') to act on that one item."
     ]
-    for r in rows[:LIST_SELF_MAX_LINES]:
+    if wanted:
+        lines.append(
+            f"Totals above are for everything; showing only {kind.strip().lower()}: "
+            f"{len(rows)} row(s)."
+        )
+
+    def row_line(r: Dict[str, Any]) -> str:
         status = r["status"]
+        retired = r.get("retired") or {}
+        if status == STATUS_RETIRED:
+            status = f"retired {str(retired.get('at') or 'undated')[:10]}"
         parts = [
+            handles[r["id"]],
             _KIND_SHOWN.get(r["node_type"], r["node_type"]),
             status + (f" ({r['reason']})" if r.get("reason") else ""),
+        ]
+        if r["status"] == STATUS_RETIRED:
+            why = _retire_reason_text(retired)
+            if why:
+                parts.append(f"reason: {why}")
+        seen = int(r.get("evidence_count") or 0)
+        parts += [
             r.get("origin") or "",
-            f"{int(r.get('evidence_count') or 0)} chat(s)",
+            f"seen in {seen} of {need} chats needed"
+            if r["status"] == STATUS_PENDING
+            else f"{seen} chat(s)",
+            _dates_part(r.get("sightings")),
             f"as of {str(r.get('as_of') or 'undated')[:10]}",
         ]
-        # Text only for what is active or merely over the cap AND passes the screen.
-        show = r.get("safe") and r.get("active")
-        text_ = _self_row_text(r) if show else WITHHELD
-        lines.append("- " + " | ".join(p for p in parts if p) + " | " + text_)
-    if len(rows) > LIST_SELF_MAX_LINES:
-        lines.append(f"... and {len(rows) - LIST_SELF_MAX_LINES} more not shown.")
+        # Text only for what is active (or was, when retired) or merely over the cap
+        # AND passes the screen.
+        if r["status"] == STATUS_RETIRED:
+            show = bool(r.get("was_active"))
+        else:
+            show = r.get("safe") and r.get("active")
+        parts.append(_self_row_text(r) if show else WITHHELD)
+        if r["status"] == STATUS_PENDING:
+            parts.append(confirm_line(r.get("provenance"), r.get("node_type")))
+        return "- " + " | ".join(p for p in parts if p)
+
+    lesson_fact = {"lesson", "fact"}
+    active = [r for r in rows if r["status"] == STATUS_ACTIVE]
+    n_lf = sum(1 for r in active if r.get("node_type") in lesson_fact)
+    groups = [
+        (
+            f"Active lessons and facts ({n_lf} of {self_max_items()} shown in your prompt)",
+            [r for r in active if r.get("node_type") in lesson_fact],
+        ),
+        (
+            f"Active views ({len(active) - n_lf} of {self_max_views()} shown in your prompt)",
+            [r for r in active if r.get("node_type") not in lesson_fact],
+        ),
+        ("Pending", [r for r in rows if r["status"] == STATUS_PENDING]),
+        ("Hidden", [r for r in rows if r["status"] == STATUS_HIDDEN]),
+        ("Retired", [r for r in rows if r["status"] == STATUS_RETIRED]),
+    ]
+    budget = LIST_SELF_MAX_LINES
+    skipped = 0
+    for title, members in groups:
+        if not members and title != "Retired":
+            continue
+        lines.append(f"{title}:")
+        if not members:
+            lines.append("(none)")
+        for r in members:
+            if budget > 0:
+                lines.append(row_line(r))
+                budget -= 1
+            else:
+                skipped += 1
+    if skipped:
+        lines.append(f"... {skipped} more not listed")
     return "\n".join(lines)
+
+
+def self_handles(ids: Any) -> Dict[Any, str]:
+    """A short handle per node id: its first 8 hex digits, longer for as many
+    digits as it takes when two ids share them."""
+    full = {i: str(i).replace("-", "").lower() for i in ids}
+    out: Dict[Any, str] = {}
+    for i, h in full.items():
+        n = 8
+        while n < len(h) and any(o != i and oh[:n] == h[:n] for o, oh in full.items()):
+            n += 1
+        out[i] = h[:n]
+    return out
+
+
+def _dates_part(sightings: Optional[Dict[str, Any]]) -> str:
+    """"seen 2026-12-06, 2026-12-05; 2 earlier chat(s), date not recorded" (no chat ids)."""
+    sightings = sightings or {}
+    dates = sightings.get("dates") or []
+    older, undated = int(sightings.get("earlier") or 0), int(sightings.get("undated") or 0)
+    out = []
+    if dates:
+        out.append("seen " + ", ".join(dates) + (f" +{older} older" if older else ""))
+    if undated:
+        out.append(f"{undated} earlier chat(s), date not recorded")
+    return "; ".join(out)
+
+
+def _retire_reason_text(retired: Dict[str, Any]) -> str:
+    """The stored reason of a retirement, screened again at read time."""
+    reason = " ".join(str(retired.get("reason") or "").split())
+    if reason and is_safe_self_text(reason, reflection=True):
+        return _clip(reason, MAX_RETIRE_REASON_CHARS)
+    return ""
 
 
 def _score(node: Dict[str, Any]) -> float:
@@ -1014,6 +1131,23 @@ async def _is_self_node(store: Any, node_id: uuid.UUID) -> bool:
     return bool(node) and str(node.get("namespace")) == "self"
 
 
+_HEX_PREFIX = re.compile(r"^[0-9a-f-]{8,36}$", re.IGNORECASE)
+
+
+def _row_line(handle: str, row: Optional[Dict[str, Any]], n: Dict[str, Any]) -> str:
+    """One candidate: handle, kind and status; text only for what is active."""
+    kind = _KIND_SHOWN.get(n.get("node_type"), n.get("node_type"))
+    if row is None:
+        return f"- {handle} | {kind} | {WITHHELD}"
+    if row.get("retired"):
+        status = f"retired {str((row['retired'] or {}).get('at') or 'undated')[:10]}"
+        shown = bool(row.get("was_active"))
+    else:
+        status = "active" if row.get("active") else "pending"
+        shown = bool(row.get("safe") and row.get("active"))
+    return f"- {handle} | {kind} | {status} | " + (_self_row_text(row) if shown else WITHHELD)
+
+
 async def _forget_self_items(
     query: str,
     node_id: Optional[uuid.UUID],
@@ -1022,48 +1156,146 @@ async def _forget_self_items(
     store: Any,
     compiler: Any,
     embedder: Optional[Callable[[str], List[float]]],
+    reason: str = "",
+    thread_id: Optional[str] = None,
 ) -> str:
-    """Remove the caller's OWN self-model nodes (by id or description)."""
+    """Remove the caller's OWN self-model nodes, exactly ONE per call (by id, id
+    prefix of at least 8 hex digits, or description).
+
+    Sparky's own views (reflection types whose text a user did not state) are
+    RETIRED, not deleted: the row, embedding and evidence stay with a dated record,
+    so the compiler cannot re-create the view from an old chat. Lessons, facts and
+    user-stated text are deleted for good."""
+    reason = " ".join((reason or "").split())
+    if reason:
+        if len(reason) > MAX_RETIRE_REASON_CHARS:
+            return (
+                f"Error: the reason is too long; keep it under {MAX_RETIRE_REASON_CHARS} "
+                "characters. Nothing was changed."
+            )
+        if not is_safe_self_text(reason, reflection=True):
+            return (
+                "Error: that reason is not something I can keep (say it as a short "
+                "first-person description). Nothing was changed."
+            )
+    plain = query.strip()
     if node_id is not None:
         found = await store.find_self(user_id, node_id=node_id)
     else:
-        embedding = None
-        try:
-            embedder = embedder or _default_embedder()
-            embedding = await asyncio.wait_for(
-                asyncio.to_thread(embedder, query[:2000]), 30
+        found = []
+        if _HEX_PREFIX.match(plain) and len(plain.replace("-", "")) >= 8:
+            found = await store.find_self(user_id, id_prefix=plain)
+        if not found:
+            embedding = None
+            try:
+                embedder = embedder or _default_embedder()
+                embedding = await asyncio.wait_for(
+                    asyncio.to_thread(embedder, query[:2000]), 30
+                )
+                if not embedding or not any(embedding):
+                    embedding = None
+            except Exception:
+                logger.warning("forget_memory: embedding unavailable", exc_info=True)
+            found = _best_matches(
+                await store.find_self(
+                    user_id,
+                    embedding=embedding,
+                    query=query,
+                    k=10,
+                    min_similarity=_env_float(
+                        "SPARKY_FORGET_MIN_SIMILARITY", DEFAULT_FORGET_MIN_SIMILARITY
+                    ),
+                )
             )
-            if not embedding or not any(embedding):
-                embedding = None
-        except Exception:
-            logger.warning("forget_memory: embedding unavailable", exc_info=True)
-        found = _best_matches(
-            await store.find_self(
-                user_id,
-                embedding=embedding,
-                query=query,
-                k=10,
-                min_similarity=_env_float(
-                    "SPARKY_FORGET_MIN_SIMILARITY", DEFAULT_FORGET_MIN_SIMILARITY
-                ),
-            )
-        )
     if not found:
-        return f"Nothing in my self-model matches '{_clip(query, 80)}'; nothing was removed."
-    removed = []
-    for n in found:
+        return f"Nothing in my self-model matches '{_clip(query, 80)}'; nothing was changed."
+    if len(found) > 1:
+        by_id = {r["id"]: r for r in await store.list_self(user_id)}
+        handles = self_handles(by_id)
+        lines = [
+            f"Several items of my self-model match '{_clip(query, 80)}'; I changed none. "
+            "Say which one with its handle (see list_self_model):"
+        ]
+        for n in found:
+            lines.append(_row_line(handles.get(n["id"], str(n["id"])[:8]), by_id.get(n["id"]), n))
+        return "\n".join(lines)
+    n = found[0]
+    prov = n.get("provenance") or {}
+    from knowledge_graph.compiler import CompileError
+
+    compiler = compiler or _default_compiler(store, embedder)
+    counter = CURRENT_REFLECTIONS.get()
+    if not can_retire(n.get("node_type"), prov):
+        # Hard delete: not from unattended / research runs, not in a turn that read
+        # outside content, at most MAX_REFLECTIONS_PER_TURN removals per turn (shared
+        # with retiring). Learning off and an earlier page in the chat do not block it.
+        if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
+            return (
+                "Error: I cannot remove an item of my self-model from this run (it is "
+                "only allowed in a live chat with a user, never from an MCP client, a "
+                "research, scheduled or unattended run, a sub-agent or a flagged "
+                "thread). Ask me again in a live chat turn that reads nothing from "
+                "outside. Nothing was changed."
+            )
+        if counter is not None and counter.get("retired", 0) >= MAX_REFLECTIONS_PER_TURN:
+            return (
+                f"Error: I already removed or retired {MAX_REFLECTIONS_PER_TURN} items of "
+                "my self-model in this turn; that is the limit. Ask again in the next "
+                "turn. Nothing was changed."
+            )
+        try:
+            await compiler.check_self_removal(thread_id)
+        except CompileError as e:
+            return f"Error: {e}. Nothing was changed."
         row = await store.delete_self_node(user_id, n["id"])
-        if row:
-            removed.append(row)
-    if removed:
-        compiler = compiler or _default_compiler(store, embedder)
+        if not row:
+            return f"Nothing in my self-model matches '{_clip(query, 80)}'; nothing was changed."
+        if counter is not None:
+            counter["retired"] = counter.get("retired", 0) + 1
         await compiler.self_changed(user_id)
-    lines = [f"Removed {len(removed)} item(s) from my self-model:"]
-    lines += [
-        f"- {_clip(n.get('label'), 120)} [{n.get('node_type')}]: {_clip(n.get('summary'))}"
-        for n in removed
-    ]
-    return "\n".join(lines)
+        return "\n".join(
+            [
+                "Removed 1 item(s) from my self-model:",
+                f"- {_clip(row.get('label'), 120)} [{row.get('node_type')}]: "
+                f"{_clip(row.get('summary'))}",
+            ]
+        )
+    if is_retired(prov):
+        return (
+            f"That view is already retired (since {str(retired_info(prov).get('at'))[:10]}); "
+            "nothing was changed."
+        )
+    if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
+        return (
+            "Error: I cannot retire a view from this run (it is only allowed in a "
+            "live chat with a user, never from an MCP client, a research, scheduled "
+            "or unattended run, a sub-agent or a flagged thread). Nothing was changed."
+        )
+    if counter is not None and counter.get("retired", 0) >= MAX_REFLECTIONS_PER_TURN:
+        return (
+            f"Error: I already removed or retired {MAX_REFLECTIONS_PER_TURN} items of my "
+            "self-model in this turn; that is the limit. Nothing was changed."
+        )
+    try:
+        res = await compiler.retire_self(
+            user_id, n["id"], thread_id=thread_id, reason=reason or None
+        )
+    except CompileError as e:
+        return f"Error: {e}. Nothing was changed."
+    if not res or res.get("status") != "retired":
+        return f"Nothing in my self-model matches '{_clip(query, 80)}'; nothing was changed."
+    if counter is not None:
+        counter["retired"] = counter.get("retired", 0) + 1
+    rows = await store.list_self(user_id)
+    row = next((r for r in rows if r["id"] == n["id"]), None)
+    handle = self_handles(r["id"] for r in rows).get(n["id"], str(n["id"])[:8])
+    return "\n".join(
+        [
+            "Retired 1 view of my self-model (kept with today's date; it is no longer "
+            "applied, and restating it in a later clean chat brings it back):",
+            _row_line(handle, row, n) + (f" | reason: {reason}" if reason else ""),
+        ]
+    )
 
 
 async def forget_memory_items(
@@ -1075,14 +1307,17 @@ async def forget_memory_items(
     compiler: Any = None,
     embedder: Optional[Callable[[str], List[float]]] = None,
     include_findings: bool = True,
+    reason: str = "",
+    thread_id: Optional[str] = None,
 ) -> str:
     """Remove the caller's OWN persona facts, and the knowledge learned from
     their conversations, matching a description or id.
 
     Never touches shared (cited) domain knowledge, episodes, or another user's
     memory.
-    ``about="self"`` (or the id of a self node) removes items of the caller's own
-    self-model instead (never another user's).
+    ``about="self"`` (or the id of a self node) acts on ONE item of the caller's own
+    self-model instead (never another user's): Sparky's own views are retired (with
+    an optional short ``reason``), lessons and user-stated text are deleted.
     """
     about = (about or "user").strip().lower()
     query = " ".join((query_or_id or "").split())
@@ -1101,7 +1336,7 @@ async def forget_memory_items(
         ):
             return await _forget_self_items(
                 query, node_id, user_id=user_id, store=store, compiler=compiler,
-                embedder=embedder,
+                embedder=embedder, reason=reason, thread_id=thread_id,
             )
         conv_find = getattr(store, "conversation_find", None)
         finding_find = getattr(store, "finding_find", None) if include_findings else None
@@ -1237,8 +1472,16 @@ FORGET_DESCRIPTION = (
     "my ...'). Pass a short description of the item, or its id from "
     "search_knowledge. It only ever removes the user's own saved facts and "
     "preferences and tells you exactly what it removed, so report that back. "
-    "about='self' (or the id of a self item) removes items of your own "
-    "self-model with this user instead (lessons and your own views). To drop a finding saved with note_finding, forget it here with "
+    "about='self' (or the id of a self item) acts on exactly ONE item of your own "
+    "self-model with this user instead: pass its handle from list_self_model (at "
+    "least 8 hex characters of its id) or a description; if several match it changes "
+    "none and lists them. One of your own views is retired, not deleted (a dated record "
+    f"stays, and restating it in a clean chat brings it back); reason (optional, max "
+    f"{MAX_RETIRE_REASON_CHARS} characters, first person) says why. Lessons and "
+    "things the user said are deleted for good. Removing anything from your self-model "
+    "works only in a turn that reads nothing from outside, at most "
+    f"{MAX_REFLECTIONS_PER_TURN} per turn; retiring also needs a chat that has read "
+    "nothing from outside (learning off does not block it). To drop a finding saved with note_finding, forget it here with "
     "its id."
 )
 
@@ -1254,8 +1497,9 @@ REFLECT_DESCRIPTION = (
     "it is linked to that thing only if it already exists in the user's memory. A "
     "view is a description of you, never a rule, and it never changes what you may "
     "do: never about permissions, secrets, instructions, tools or whom to obey. "
-    "Later wording of the same view replaces the earlier one. To drop one, use "
-    "forget_memory with about='self'. To see what is already in your self-model "
+    "Later wording of the same view replaces the earlier one, and restating a view "
+    "you retired, in a chat that has read nothing from outside, brings it back. To "
+    "retire one, use forget_memory with about='self'. To see what is already in your self-model "
     "(and why something is not applied), use list_self_model first."
 )
 
@@ -1263,7 +1507,10 @@ LIST_SELF_DESCRIPTION = (
     "List your own self-model with this user: the lessons, facts and views (opinion, "
     "interest, trait, value) you hold, one line each with its status (active, pending "
     "or hidden and why), where it came from (you told me / my own reflection / noticed "
-    "in conversation), how many chats back it, and its date. Read-only. Text is shown "
+    "in conversation), how many chats back it and on which dates, and each line starts "
+    "with a handle for forget_memory. Pending items say what would confirm them; "
+    "retired views (kept with a date; restating one in a clean chat brings it back) "
+    "have their own section. Read-only. Text is shown "
     "only for active items; pending and hidden ones show [text withheld until "
     "confirmed]. Optional kind filters (lesson, fact, trait, value, opinion, "
     "interest). Check it before recording a view with reflect, so you do not store "
@@ -1347,7 +1594,7 @@ def build_memory_tools(
             kind or None, user_id=CURRENT_USER_ID.get(), store=store
         )
 
-    async def forget_memory(query_or_id: str, about: str = "user") -> str:
+    async def forget_memory(query_or_id: str, about: str = "user", reason: str = "") -> str:
         return await forget_memory_items(
             query_or_id,
             about,
@@ -1355,6 +1602,8 @@ def build_memory_tools(
             store=store,
             compiler=compiler,
             embedder=embedder,
+            reason=reason,
+            thread_id=CURRENT_THREAD_ID.get(),
         )
 
     async def note_finding(title: str, finding: str, evidence: str) -> str:
