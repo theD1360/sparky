@@ -65,6 +65,37 @@ DEFAULT_SELF_MAX_VIEWS_PER_DAY = 24
 DEFAULT_SELF_MAX_PER_TURN = 5
 DEFAULT_SELF_MAX_RETIRED = 100
 MAX_RETIRE_REASON_CHARS = 200
+# Typed links between the assistant's own views (kg_edges, namespace ``self``). Written
+# only by the assistant (``link_views`` / ``reflect``) in a clean chat; never by the
+# compiler. ``IN_TENSION_WITH`` is symmetric: one row, endpoints in canonical order.
+DEFAULT_SELF_MAX_LINKS = 200
+MAX_LINK_NOTE_CHARS = 200
+LINK_SUPPORTS = "SUPPORTS"
+LINK_TENSION = "IN_TENSION_WITH"
+LINK_REFINES = "REFINES"
+LINK_EXAMPLE = "EXAMPLE_OF"
+SELF_LINK_RELATIONS = (LINK_SUPPORTS, LINK_TENSION, LINK_REFINES, LINK_EXAMPLE)
+SYMMETRIC_LINK_RELATIONS = (LINK_TENSION,)
+# Words the model may use for each relation (``a`` is the source).
+LINK_MEANING = {
+    LINK_SUPPORTS: "a supports b",
+    LINK_TENSION: "a and b pull against each other",
+    LINK_REFINES: "a is the more specific or newer statement of b",
+    LINK_EXAMPLE: "a is an example of b",
+}
+# How a link reads from the source end and from the target end.
+LINK_PHRASE_OUT = {
+    LINK_SUPPORTS: "→ supports", LINK_TENSION: "↔ in tension with",
+    LINK_REFINES: "→ refines", LINK_EXAMPLE: "→ is an example of",
+}
+LINK_PHRASE_IN = {
+    LINK_SUPPORTS: "← supported by", LINK_TENSION: "↔ in tension with",
+    LINK_REFINES: "← refined by", LINK_EXAMPLE: "← has example",
+}
+LINK_REMOVE = "none"
+# Tension lines (IN_TENSION_WITH pairs among the shown views) the prompt carries.
+MAX_PROMPT_TENSIONS = 4
+LINK_SHORT_CHARS = 60
 # Cosine from which a new view of the same kind is the SAME view as an existing one
 # (see ``self_dup_threshold``) and one a judge may be asked about (the CLI cleanup).
 DEFAULT_SELF_DUP_THRESHOLD = 0.90
@@ -119,6 +150,43 @@ def self_max_views_per_day() -> int:
 def self_max_per_turn() -> int:
     """New views, and views removed or retired, in one turn (``SPARKY_SELF_MAX_PER_TURN``)."""
     return _env_pos_int("SPARKY_SELF_MAX_PER_TURN", DEFAULT_SELF_MAX_PER_TURN)
+
+
+DEFAULT_SELF_MAX_LINKS_PER_TURN = 12
+
+
+def self_max_links_per_turn() -> int:
+    """Links one turn may write (``SPARKY_SELF_MAX_LINKS_PER_TURN``); separate from
+    new views and from removals."""
+    return _env_pos_int("SPARKY_SELF_MAX_LINKS_PER_TURN", DEFAULT_SELF_MAX_LINKS_PER_TURN)
+
+
+def self_max_links() -> int:
+    """Links between views one user may hold (``SPARKY_SELF_MAX_LINKS``)."""
+    return _env_pos_int("SPARKY_SELF_MAX_LINKS", DEFAULT_SELF_MAX_LINKS)
+
+
+def parse_link_relation(value: Any) -> Optional[str]:
+    """The relation named by ``value`` (case, spaces and dashes ignored), or None."""
+    name = re.sub(r"[\s\-]+", "_", str(value or "").strip()).upper()
+    return name if name in SELF_LINK_RELATIONS else None
+
+
+def canonical_link_ends(a: Any, b: Any, relation: str) -> tuple:
+    """``(source, target)`` as stored: a symmetric relation puts the smaller id
+    (as text) first, so one pair has one row."""
+    if relation in SYMMETRIC_LINK_RELATIONS and str(b) < str(a):
+        return b, a
+    return a, b
+
+
+def live_links(links: List[Dict[str, Any]], active_ids: Set[str]) -> List[Dict[str, Any]]:
+    """The links whose two ends are both in ``active_ids`` (ids as text): a link to a
+    pending, hidden, retired or deleted view is not shown and does not count."""
+    return [
+        l for l in links
+        if str(l.get("source_id")) in active_ids and str(l.get("target_id")) in active_ids
+    ]
 
 
 def self_dup_threshold() -> float:
@@ -597,6 +665,18 @@ def is_safe_self_text(*texts: Any, reflection: bool = False) -> bool:
         if not cleaned or not _FIRST_PERSON_RE.search(" ".join(cleaned)):
             return False
         if any(_starts_imperative(t) for t in cleaned):
+            return False
+    return True
+
+
+def is_safe_note_text(text: Any) -> bool:
+    """The deny rules of the reflection screen (injection, instructions, outside
+    content, mixed scripts) WITHOUT its first-person / view-shape requirement: for a
+    short free-text reason (a link note), which is not a view."""
+    if not text:
+        return True
+    for form in _screen_candidates([text]):
+        if _content_unsafe(form) or _DIRECTIVE_RE.search(form) or _reflection_unsafe(form):
             return False
     return True
 

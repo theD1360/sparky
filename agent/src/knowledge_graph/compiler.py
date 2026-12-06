@@ -67,7 +67,10 @@ from knowledge_graph.schema import (
     subject_provenance,
 )
 from knowledge_graph.self_model import (
+    MAX_LINK_NOTE_CHARS,
     MAX_REFLECTION_CHARS,
+    is_safe_note_text,
+    self_max_links,
     SELF_TAINT_KEY_PREFIX,
     is_reflection_type,
     is_retired,
@@ -593,6 +596,9 @@ CONVERSATION_SAFE_TOOLS = frozenset(
         "ls", "read_file", "grep", "glob",
         "search_knowledge", "get_knowledge_node", "remember", "forget_memory",
         "reflect",
+        # Typed links between the assistant's own active views (and removing them):
+        # no outside content in or out, gated like ``reflect``.
+        "link_views",
         # Read-only: returns only text that is ALREADY active (it passed the gate and
         # the read-time screen, so it is in the prompt anyway); text of pending or
         # hidden nodes is withheld, so it cannot confirm anything outside content planted.
@@ -3024,6 +3030,104 @@ class GraphCompiler:
             await self.self_changed(user_id)
         return res
 
+    async def _write_self_link(
+        self,
+        session: Any,
+        user_id: str,
+        a_id: Any,
+        b_id: Any,
+        relation: str,
+        note: Optional[str],
+        thread_id: str,
+        by: str,
+        clean: bool = True,
+    ) -> Dict[str, Any]:
+        """Write one link between two of the user's views when BOTH are active (they
+        passed the gate and the read-time screen) now. The caller holds the self
+        scope lock. Returns ``{"status": "created" | "updated" | "inactive" | "full"
+        | "same" | "missing"}``."""
+        if a_id == b_id:
+            return {"status": "same"}
+        rows = {r["id"]: r for r in await self.store.list_self(user_id, session=session)}
+        if a_id not in rows or b_id not in rows:
+            return {"status": "missing"}
+        inactive = [
+            n for n in ("a", "b")
+            if not (rows[a_id if n == "a" else b_id]["active"]
+                    and rows[a_id if n == "a" else b_id]["safe"])
+        ]
+        if inactive:
+            return {"status": "inactive", "ends": inactive}
+        if not clean:
+            return {"status": "unclean"}
+        prov: Dict[str, Any] = {
+            "by": by,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "thread_id": thread_id,
+        }
+        if note:
+            prov["note"] = note
+        return await self.store.link_self_views(
+            user_id, a_id, b_id, relation, prov, max_links=self_max_links(), session=session
+        )
+
+    async def link_self_views(
+        self,
+        user_id: str,
+        a_id: Any,
+        b_id: Any,
+        relation: str,
+        *,
+        note: Optional[str] = None,
+        thread_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Link two of the user's own views (the ``link_views`` tool). Same source
+        rules as ``reflect`` (tainted / unknown thread, learning off, a turn that read
+        outside content: ``CompileError``) and, as for retiring, a chat that has read
+        nothing from outside. Both views must be active. Returns the store result
+        (see ``_write_self_link``)."""
+        if not user_id:
+            raise CompileError("linking views requires a user")
+        if not thread_id:
+            raise CompileError("I cannot tell which chat this is, so I link no views from it")
+        note_dropped = False
+        if note and len(note) > MAX_LINK_NOTE_CHARS:
+            raise CompileError(f"the note is too long; keep it under {MAX_LINK_NOTE_CHARS} characters")
+        if note and not is_safe_note_text(note):
+            note = None  # the link is written without it
+            note_dropped = True
+        if not await self._self_turn_checks(thread_id, "I link no views from it"):
+            raise CompileError(
+                "this chat has read content from outside earlier, so I link no views "
+                "from it; ask me again in a chat that has read nothing from outside"
+            )
+        async with self.store.session() as session:
+            await self.store.lock_scope("self", user_id, session=session)
+            res = await self._write_self_link(
+                session, user_id, a_id, b_id, relation, note, thread_id, "link_views"
+            )
+        if res.get("status") in ("created", "updated"):
+            await self.self_changed(user_id)
+            res = {**res, "note_dropped": note_dropped}
+        return res
+
+    async def unlink_self_views(
+        self, user_id: str, a_id: Any, b_id: Any, relation: Optional[str] = None
+    ) -> int:
+        """Remove the links between two of the user's views (all, or only
+        ``relation``; ``link_views`` with ``remove``). The caller has run
+        ``check_self_removal``."""
+        if not user_id:
+            raise CompileError("removing links requires a user")
+        async with self.store.session() as session:
+            await self.store.lock_scope("self", user_id, session=session)
+            n = await self.store.unlink_self_views(
+                user_id, a_id, b_id, relation=relation, session=session
+            )
+        if n:
+            await self.self_changed(user_id)
+        return n
+
     async def reflect_self(
         self,
         user_id: str,
@@ -3032,6 +3136,8 @@ class GraphCompiler:
         *,
         about: Optional[str] = None,
         thread_id: Optional[str] = None,
+        relates_to: Any = None,
+        relation: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Record one view the assistant formed itself (the ``reflect`` tool) for
         ``user_id``: an opinion, interest, trait or value in the first person.
@@ -3082,6 +3188,7 @@ class GraphCompiler:
         mention_vec = {texts[1]: vectors[1]} if len(vectors) > 1 else {}
         stats = _stats()
         linked: List[str] = []
+        link: Optional[Dict[str, Any]] = None
         async with self.store.session() as session:
             await self.store.lock_scope("self", user_id, session=session)
             node_id = await self._upsert_self_node(
@@ -3103,6 +3210,15 @@ class GraphCompiler:
                 raise CompileError(
                     f"I already recorded {MAX_NEW_REFLECTIONS_PER_DAY} new views in the "
                     "last 24 hours; that is the daily limit, so try again tomorrow"
+                )
+            if node_id is not None and relates_to is not None and relation:
+                # Linked in the same call, only when the new view is active now (a
+                # pending view has no link until it is confirmed) and, as for
+                # link_views, only in a chat that has read nothing from outside (a
+                # restated view can be active in a chat that has).
+                link = await self._write_self_link(
+                    session, user_id, node_id, relates_to, relation, None, thread_id,
+                    "reflect", clean=thread_clean,
                 )
             if node_id is not None and node.about:
                 n = await self._link_self_entities(
@@ -3130,6 +3246,7 @@ class GraphCompiler:
             "created": bool(stats.get("self_new")),
             "unretired": bool(stats.get("self_unretired")),
             "clean": thread_clean,
+            "link": link,
         }
 
     async def self_changed(self, user_id: str, *, emit: bool = True) -> None:

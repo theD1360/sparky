@@ -652,3 +652,19 @@ async def test_conversation_nodes_are_owner_only_marked_and_forgettable(api, wor
     api.events.assert_awaited_once_with("knowledge", "deleted", user_id=A)
     assert await store.get_node(uuid.UUID(mine)) is None
     assert (await api.delete(f"/api/brain/node/{world.d1}")).status_code == 404
+
+
+async def test_links_between_self_views_show_only_between_active_views(store, world):
+    mine2 = await add_node(store, "self", "lesson", "Stay concrete", unit(110), user=A, prov=self_prov(A))
+    pend = await add_node(store, "self", "lesson", "Not confirmed yet", unit(111), user=A,
+                          prov=self_prov(A, explicit=False))
+    lo, hi = sorted((world.s_active, mine2))
+    await add_edge(store, lo, hi, "self", "IN_TENSION_WITH")
+    await add_edge(store, world.s_active, pend, "self", "SUPPORTS")
+    body = await graph(store, A)
+    rels = {(frozenset((l["source"], l["target"])), l["relation"]) for l in body["links"] if l["kind"] == "edge"}
+    assert (frozenset((world.s_active, mine2)), "IN_TENSION_WITH") in rels
+    assert (frozenset((world.s_active, pend)), "SUPPORTS") not in rels  # the other end is pending
+    detail = await brain.get_node_detail(store, A, False, world.s_active)
+    got = {(n["id"], n["relation"]) for n in detail["neighbors"] if n["kind"] == "edge"}
+    assert (mine2, "IN_TENSION_WITH") in got and (pend, "SUPPORTS") not in got

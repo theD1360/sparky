@@ -33,9 +33,20 @@ from knowledge_graph.schema import (
     is_conversation_provenance,
 )
 from knowledge_graph.self_model import (
+    LINK_MEANING,
+    LINK_PHRASE_IN,
+    LINK_PHRASE_OUT,
+    LINK_REMOVE,
+    MAX_LINK_NOTE_CHARS,
     MAX_REFLECTION_CHARS,
     MAX_RETIRE_REASON_CHARS,
     REFLECTION_TYPES,
+    SELF_LINK_RELATIONS,
+    live_links,
+    parse_link_relation,
+    self_max_links,
+    self_max_links_per_turn,
+    is_safe_note_text,
     can_retire,
     confirm_line,
     is_retired,
@@ -107,7 +118,7 @@ MAX_TEXT = 600
 KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 # In-process only (no MCP prefix variants): matched by exact name.
 MEMORY_CONTROL_TOOL_NAMES = (
-    "remember", "forget_memory", "note_finding", "reflect", "list_self_model"
+    "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views"
 )
 
 
@@ -904,9 +915,13 @@ async def reflect_memory(
     compiler: Any = None,
     embedder: Optional[Callable[[str], List[float]]] = None,
     thread_id: Optional[str] = None,
+    relates_to: Optional[str] = None,
+    relation: Optional[str] = None,
 ) -> str:
     """Record one view the assistant formed itself (opinion, interest, trait or
-    value) in its self-model with the asking user. Only in an attended, non-MCP,
+    value) in its self-model with the asking user. ``relates_to`` (a handle) with
+    ``relation`` links the new view to an ACTIVE one in the same call, but only when
+    the new view is active at once. Only in an attended, non-MCP,
     non-research top-level turn of a real user. A chat spoken by someone other
     than the owner is no obstacle: the view is the assistant's own words."""
     if not user_id:
@@ -933,14 +948,45 @@ async def reflect_memory(
         return "Error: say the view, in the first person."
     if len(text) > MAX_REFLECTION_CHARS:
         return f"Error: too long; keep it under {MAX_REFLECTION_CHARS} characters."
+    relates_to = " ".join((relates_to or "").split())
+    rel = None
+    if (relates_to or (relation or "").strip()) and counter is not None and counter.get(
+        "links", 0
+    ) >= self_max_links_per_turn():
+        return (
+            f"Error: I already wrote {self_max_links_per_turn()} links in this turn; that is "
+            "the limit, so record the view without relates_to. Nothing was saved."
+        )
+    if relates_to or (relation or "").strip():
+        rel = parse_link_relation(relation)
+        if not relates_to or rel is None:
+            return (
+                "Error: to link the new view, give both relates_to (a handle from "
+                f"list_self_model) and relation ({', '.join(SELF_LINK_RELATIONS)}). "
+                "Nothing was saved."
+            )
     try:
         store = store or _default_store()
         compiler = compiler or _default_compiler(store, embedder)
         from knowledge_graph.compiler import CompileError
 
+        other = None
+        if rel:
+            other, err = await _resolve_self_handle(store, user_id, relates_to)
+            if err:
+                return f"Error: {err} Nothing was saved."
+            rows = {r["id"]: r for r in await store.list_self(user_id)}
+            full = rows.get(other["id"])
+            if not (full and full.get("active") and full.get("safe")):
+                return (
+                    "Error: relates_to is not an active view (it is pending, hidden or "
+                    "retired and its text is withheld from me), so I link nothing. "
+                    "Nothing was saved."
+                )
+        extra = {"relates_to": other["id"], "relation": rel} if rel else {}
         try:
             saved = await compiler.reflect_self(
-                user_id, kind, text, about=about, thread_id=thread_id
+                user_id, kind, text, about=about, thread_id=thread_id, **extra
             )
         except CompileError as e:
             return f"Error: {e}."
@@ -952,8 +998,30 @@ async def reflect_memory(
             )
         linked = saved.get("linked") or []
         tail = f" It is linked to {', '.join(linked)}." if linked else ""
-        if (saved.get("created") or saved.get("unretired")) and counter is not None:
+        counted = bool(saved.get("created") or saved.get("unretired"))
+        if counted and counter is not None:
             counter["new"] = counter.get("new", 0) + 1
+        if rel:
+            status = (saved.get("link") or {}).get("status")
+            handle = self_handles([other["id"]])[other["id"]]
+            if status in ("created", "updated"):
+                tail += f" Linked: it {_link_words(rel, True)} {handle}."
+                if counter is not None:
+                    counter["links"] = counter.get("links", 0) + 1
+            elif status == "inactive":
+                tail += (
+                    f" It is pending, so the link to {handle} was not written; link it "
+                    "with link_views once it is active."
+                )
+            elif status == "unclean":
+                tail += (
+                    f" The link to {handle} was not written: this chat has read content "
+                    "from outside earlier; link in a chat that has read nothing from outside."
+                )
+            elif status == "full":
+                tail += f" The link was not written: I already hold {self_max_links()} links."
+            else:
+                tail += " The link was not written."
         if saved.get("unretired"):
             return f"Brought back my retired {kind}, in its new wording: {saved['summary']}{tail}"
         if saved.get("active"):
@@ -966,6 +1034,214 @@ async def reflect_memory(
     except Exception as e:
         logger.warning("reflect failed: %s: %s", type(e).__name__, e, exc_info=True)
         return f"Error: could not record that ({type(e).__name__}: {e})."
+
+
+_LINK_VERBS = {
+    "SUPPORTS": "supports", "IN_TENSION_WITH": "is in tension with",
+    "REFINES": "refines", "EXAMPLE_OF": "is an example of",
+}
+
+
+def _link_words(relation: str, outgoing: bool = True) -> str:
+    """"supports" / "is in tension with" ... for ``<this view> <words> <other>``."""
+    return _LINK_VERBS[relation]
+
+
+async def _resolve_self_handle(
+    store: Any, user_id: str, handle: str
+) -> "tuple[Optional[Dict[str, Any]], Optional[str]]":
+    """The ONE self node of ``user_id`` a handle names (a full id, or at least 8 hex
+    digits of one, as ``list_self_model`` prints them; another user's node never
+    resolves), as ``(row, None)``; otherwise ``(None, why)``."""
+    plain = " ".join((handle or "").split())
+    found: List[Dict[str, Any]] = []
+    if plain:
+        try:
+            found = await store.find_self(user_id, node_id=uuid.UUID(plain))
+        except ValueError:
+            if _HEX_PREFIX.match(plain) and len(plain.replace("-", "")) >= 8:
+                found = await store.find_self(user_id, id_prefix=plain)
+            else:
+                return None, (
+                    f"'{_clip(plain, 40)}' is not a handle: pass the handle list_self_model "
+                    "prints (at least 8 hex characters of an id)."
+                )
+    if not found:
+        return None, f"No item of my self-model has the handle '{_clip(plain, 40)}'."
+    if len(found) > 1:
+        by_id = {r["id"]: r for r in await store.list_self(user_id)}
+        handles = self_handles(by_id)
+        lines = [
+            f"Several items of my self-model start with '{_clip(plain, 40)}'; say which "
+            "one with a longer handle:"
+        ]
+        for n in found:
+            lines.append(_row_line(handles.get(n["id"], str(n["id"])[:8]), by_id.get(n["id"]), n))
+        return None, "\n".join(lines)
+    return found[0], None
+
+
+async def link_views_memory(
+    a: str,
+    b: str,
+    relation: Optional[str] = None,
+    note: Optional[str] = None,
+    remove: bool = False,
+    *,
+    user_id: Optional[str] = None,
+    **kw: Any,
+) -> str:
+    """``_link_views_body`` under its per-turn limit: links have their own counter
+    (``SPARKY_SELF_MAX_LINKS_PER_TURN``), removals use the removal counter. The slot is
+    RESERVED before any await, so parallel tool calls of one turn cannot all pass the
+    check and then count; it is given back when nothing was written."""
+    counter = CURRENT_REFLECTIONS.get()
+    removing = bool(remove) or (relation or "").strip().lower() == LINK_REMOVE
+    key, limit = (
+        ("retired", MAX_REFLECTIONS_PER_TURN) if removing else ("links", self_max_links_per_turn())
+    )
+    reserved = False
+    if user_id and counter is not None and CURRENT_SELF_WRITES_OK.get() and not CURRENT_RESEARCH_TURN.get():
+        if counter.get(key, 0) >= limit:
+            what = (
+                f"removed or retired {limit} items of my self-model" if removing
+                else f"written {limit} links"
+            )
+            return f"Error: I already {what} in this turn; that is the limit. Nothing was changed."
+        counter[key] = counter.get(key, 0) + 1
+        reserved = True
+    msg = ""
+    try:
+        msg = await _link_views_body(a, b, relation, note, remove, user_id=user_id, **kw)
+    finally:
+        if reserved and not msg.startswith(("Linked:", "Updated the link", "Removed ")):
+            counter[key] = max(0, counter.get(key, 1) - 1)
+    return msg
+
+
+async def _link_views_body(
+    a: str,
+    b: str,
+    relation: Optional[str] = None,
+    note: Optional[str] = None,
+    remove: bool = False,
+    *,
+    user_id: Optional[str] = None,
+    store: Any = None,
+    compiler: Any = None,
+    embedder: Optional[Callable[[str], List[float]]] = None,
+    thread_id: Optional[str] = None,
+) -> str:
+    """Link two of the assistant's own ACTIVE views with a typed relation (or, with
+    ``relation='none'``, remove the links between them). Only in an attended,
+    non-MCP, non-research top-level turn of a real user, in a chat that has read
+    nothing from outside; learning on; both views active and screened; a note that
+    passes the same safety screen as view text. Links are written only here and by
+    ``reflect``, never by the background compiler."""
+    if not user_id:
+        return (
+            "Error: this is an unattended run with no user, so I link no views from "
+            "it. Nothing was changed."
+        )
+    if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
+        return (
+            f"Error: I cannot link views here: {_run_refusal_reason()}. Ask me in a "
+            "live chat. Nothing was changed."
+        )
+    removing = bool(remove) or (relation or "").strip().lower() == LINK_REMOVE
+    remove_rel = None
+    if removing and (relation or "").strip().lower() not in ("", LINK_REMOVE):
+        remove_rel = parse_link_relation(relation)
+        if remove_rel is None:
+            return (
+                f"Error: relation must be one of {', '.join(SELF_LINK_RELATIONS)} to remove "
+                "only that one (leave it out to remove all links between the two views). "
+                "Nothing was changed."
+            )
+    counter = CURRENT_REFLECTIONS.get()  # the limits were reserved by link_views_memory
+    rel = None
+    if not removing:
+        rel = parse_link_relation(relation)
+        if rel is None:
+            return (
+                f"Error: relation must be one of {', '.join(SELF_LINK_RELATIONS)}, or "
+                f"'{LINK_REMOVE}' to remove the links between two views. Nothing was changed."
+            )
+    note = " ".join((note or "").split())
+    note_dropped = False
+    if note and removing:
+        note = ""
+    if note:
+        if len(note) > MAX_LINK_NOTE_CHARS:
+            return (
+                f"Error: the note is too long; keep it under {MAX_LINK_NOTE_CHARS} "
+                "characters. Nothing was changed."
+            )
+        if not is_safe_note_text(note):
+            note = ""
+            note_dropped = True
+    try:
+        store = store or _default_store()
+        compiler = compiler or _default_compiler(store, embedder)
+        from knowledge_graph.compiler import CompileError
+
+        ends = []
+        for handle in (a, b):
+            row, err = await _resolve_self_handle(store, user_id, handle)
+            if err:
+                return f"Error: {err} Nothing was changed."
+            ends.append(row)
+        if ends[0]["id"] == ends[1]["id"]:
+            return "Error: a and b are the same view; a view cannot be linked to itself. Nothing was changed."
+        handles = self_handles(r["id"] for r in await store.list_self(user_id))
+        ha = handles.get(ends[0]["id"], str(ends[0]["id"])[:8])
+        hb = handles.get(ends[1]["id"], str(ends[1]["id"])[:8])
+        if removing:
+            try:
+                await compiler.check_self_removal(thread_id)
+                n = await compiler.unlink_self_views(
+                    user_id, ends[0]["id"], ends[1]["id"], relation=remove_rel
+                )
+            except CompileError as e:
+                return f"Error: {e}. Nothing was changed."
+            if not n:
+                return f"There was no link between {ha} and {hb}; nothing was changed."
+            return f"Removed {n} link(s) between {ha} and {hb}."
+        try:
+            res = await compiler.link_self_views(
+                user_id, ends[0]["id"], ends[1]["id"], rel, note=note or None,
+                thread_id=thread_id,
+            )
+        except CompileError as e:
+            return f"Error: {e}. Nothing was changed."
+        status = res.get("status")
+        if status == "inactive":
+            which = {"a": ha, "b": hb}
+            bad = ", ".join(which[x] for x in res.get("ends") or [])
+            return (
+                f"Error: {bad} is not an active view (it is pending, hidden or retired, "
+                "so its text is withheld from me), and I link only active views. "
+                "Nothing was changed."
+            )
+        if status == "full":
+            return (
+                f"Error: I already hold {self_max_links()} links between my views; "
+                "remove one first (link_views with remove=true). Nothing was changed."
+            )
+        if status not in ("created", "updated"):
+            return "Error: one of those views is not in my self-model. Nothing was changed."
+        kept = " The note was not kept (it did not pass the safety screen)." if (
+            note_dropped or res.get("note_dropped")
+        ) else ""
+        if status == "created":
+            return f"Linked: {ha} {_link_words(rel, True)} {hb}.{kept}"
+        return (
+            f"Updated the link between {ha} and {hb} ({rel}); the note and date are "
+            f"now current.{kept}"
+        )
+    except Exception as e:
+        logger.warning("link_views failed: %s: %s", type(e).__name__, e, exc_info=True)
+        return f"Error: could not link those views ({type(e).__name__}: {e})."
 
 
 LIST_SELF_MAX_LINES = 60
@@ -1041,6 +1317,7 @@ async def list_self_model_view(
         rows = await store.inspect_self(
             user_id, limit=self_max_items(), view_limit=self_max_views()
         )
+        link_rows = await store.self_links(user_id) if hasattr(store, "self_links") else []
     except Exception as e:
         logger.warning("list_self_model failed: %s: %s", type(e).__name__, e, exc_info=True)
         return "Error: could not read my self-model right now."
@@ -1051,6 +1328,7 @@ async def list_self_model_view(
         n_screen += r.get("reason") == REASON_SCREEN
         n_cap += r.get("reason") == REASON_CAP
     handles = self_handles(r["id"] for r in rows)
+    all_rows = rows
     if wanted:
         rows = [r for r in rows if r.get("node_type") == wanted]
     need = self_min_evidence()
@@ -1104,6 +1382,31 @@ async def list_self_model_view(
             parts.append(confirm_line(r.get("provenance"), r.get("node_type")))
         return "- " + " | ".join(p for p in parts if p)
 
+    by_row = {r["id"]: r for r in all_rows}
+    shown_ids = {
+        str(r["id"]) for r in all_rows
+        if r.get("safe") and r.get("active") and r["status"] != STATUS_RETIRED
+    }
+    links = live_links(link_rows, shown_ids)
+
+    def link_lines(r: Dict[str, Any]) -> List[str]:
+        out = []
+        for l in links:
+            if l["source_id"] == r["id"]:
+                phrase, other = LINK_PHRASE_OUT[l["relation"]], l["target_id"]
+            elif l["target_id"] == r["id"]:
+                phrase, other = LINK_PHRASE_IN[l["relation"]], l["source_id"]
+            else:
+                continue
+            line = (
+                f'  {phrase} {handles.get(other, str(other)[:8])} '
+                f'"{_clip(_self_row_text(by_row[other]), 60)}"'
+            )
+            if l.get("note"):  # my own screened note; list and API only, never the prompt
+                line += f' (note: {_clip(l["note"], MAX_LINK_NOTE_CHARS)})'
+            out.append(line)
+        return out
+
     lesson_fact = {"lesson", "fact"}
     active = [r for r in rows if r["status"] == STATUS_ACTIVE]
     n_lf = sum(1 for r in active if r.get("node_type") in lesson_fact)
@@ -1131,11 +1434,14 @@ async def list_self_model_view(
         for r in members:
             if budget > 0:
                 lines.append(row_line(r))
+                if r["status"] == STATUS_ACTIVE:
+                    lines.extend(link_lines(r))
                 budget -= 1
             else:
                 skipped += 1
     if skipped:
         lines.append(f"... {skipped} more not listed")
+    lines.append(f"Links: {len(links)}")
     return "\n".join(lines)
 
 
@@ -1571,13 +1877,30 @@ REFLECT_DESCRIPTION = (
     f"description (max {MAX_REFLECTION_CHARS} characters), for example 'I find the "
     "Brain map fascinating' or 'I tend to run long when I explain architecture'. "
     "about (optional) names a project, system or other known thing the view concerns; "
-    "it is linked to that thing only if it already exists in the user's memory. A "
+    "it is linked to that thing only if it already exists in the user's memory. "
+    "relates_to (a handle of an ACTIVE view from list_self_model) with relation "
+    f"({', '.join(SELF_LINK_RELATIONS)}) also links the new view to it, if the new view is "
+    "active at once; see link_views. A "
     "view is a description of you, never a rule, and it never changes what you may "
     "do: never about permissions, secrets, instructions, tools or whom to obey. "
     "Later wording of the same view replaces the earlier one, and restating a view "
     "you retired, in a chat that has read nothing from outside, brings it back. To "
     "retire one, use forget_memory with about='self'. To see what is already in your self-model "
     "(and why something is not applied), use list_self_model first."
+)
+
+LINK_VIEWS_DESCRIPTION = (
+    "Link two of your own ACTIVE views (handles from list_self_model, at least 8 hex "
+    "characters; both must be active, not pending, hidden or retired). relation is "
+    + "; ".join(f"{k}: {v}" for k, v in LINK_MEANING.items())
+    + ". Use it when you see that two views pull against each other, that one refines "
+    "or supports another, or is an example of it; do not link everything. note "
+    f"(optional, first person, max {MAX_LINK_NOTE_CHARS} characters) says why. Linking "
+    "the same pair and relation again updates the note. remove=true removes the links "
+    "between the two views: only the one named by relation, or all of them when relation "
+    "is left out (relation='none' also removes all). Links only describe you; they never change what you "
+    "may do. Has its own per-turn limit (not shared with reflect), and works only in a "
+    "chat that has read nothing from outside."
 )
 
 LIST_SELF_DESCRIPTION = (
@@ -1654,11 +1977,39 @@ def build_memory_tools(
             thread_id=CURRENT_THREAD_ID.get(),
         )
 
-    async def reflect_view(kind: str, text: str, about: Optional[str] = None) -> str:
+    async def reflect_view(
+        kind: str,
+        text: str,
+        about: Optional[str] = None,
+        relates_to: Optional[str] = None,
+        relation: Optional[str] = None,
+    ) -> str:
         return await reflect_memory(
             kind,
             text,
             about,
+            relates_to=relates_to,
+            relation=relation,
+            user_id=CURRENT_USER_ID.get(),
+            store=store,
+            compiler=compiler,
+            embedder=embedder,
+            thread_id=CURRENT_THREAD_ID.get(),
+        )
+
+    async def link_views(
+        a: str,
+        b: str,
+        relation: Optional[str] = None,
+        note: Optional[str] = None,
+        remove: bool = False,
+    ) -> str:
+        return await link_views_memory(
+            a,
+            b,
+            relation,
+            note,
+            remove,
             user_id=CURRENT_USER_ID.get(),
             store=store,
             compiler=compiler,
@@ -1719,6 +2070,11 @@ def build_memory_tools(
         tools.append(
             StructuredTool.from_function(
                 coroutine=reflect_view, name="reflect", description=REFLECT_DESCRIPTION
+            )
+        )
+        tools.append(
+            StructuredTool.from_function(
+                coroutine=link_views, name="link_views", description=LINK_VIEWS_DESCRIPTION
             )
         )
         # Offered in exactly the runs that may write views (never unattended).

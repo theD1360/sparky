@@ -1134,6 +1134,9 @@ class ApiStore:
     async def list_self(self, user_id):
         return [r for r in (self.mine, self.pending, self.theirs) if r["user_id"] == user_id]
 
+    async def self_links(self, user_id):
+        return []
+
     async def delete_self_node(self, user_id, node_id):
         self.deleted.append((user_id, node_id))
         for r in (self.mine, self.pending, self.theirs):

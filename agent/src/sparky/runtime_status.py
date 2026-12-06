@@ -42,7 +42,8 @@ STATUS_HEADER = "## Your status this turn (computed by the code just now; not re
 GATES_SENTENCE = (
     "Recording a view with reflect needs learning on and a turn that has read nothing "
     "from outside (if the chat read outside content earlier, the view stays pending); "
-    "retiring a view needs a chat that has read nothing from outside; forgetting a "
+    "retiring a view needs a chat that has read nothing from outside (so does linking "
+    "two active views with link_views); forgetting a "
     "lesson or fact the owner told you needs only a turn that has read nothing from "
     "outside."
 )
@@ -256,6 +257,10 @@ class TurnStatus:
             removals = max(0, MAX_REFLECTIONS_PER_TURN - int(counter.get("retired", 0)))
             if removals == 0:
                 allow.append("self removals: this turn's limit is reached")
+            from knowledge_graph.self_model import self_max_links_per_turn
+
+            if int(counter.get("links", 0)) >= self_max_links_per_turn():
+                allow.append("linking views: this turn's limit is reached")
         if allow:
             joined = "; ".join(allow)
             lines.append("- " + joined[0].upper() + joined[1:])

@@ -60,6 +60,9 @@ from knowledge_graph.schema import (
     is_conversation_provenance,
 )
 from knowledge_graph.self_model import (
+    LINK_SHORT_CHARS,
+    LINK_TENSION,
+    MAX_PROMPT_TENSIONS,
     ORIGIN_DELEGATE,
     ORIGIN_NOTICED,
     ORIGIN_REFLECTION,
@@ -721,8 +724,13 @@ class ContextAssembler:
         items = await self._self_items(user_id)
         lessons: List[str] = []
         views: List[str] = []
+        shown: Dict[str, str] = {}  # id -> short text of each view in the block
+        links: List[Dict[str, Any]] = []
         seen = set()
         for item in items:
+            if isinstance(item, dict) and item.get("link"):
+                links.append(item)
+                continue
             if not isinstance(item, dict):
                 continue
             ntype = item.get("node_type")
@@ -740,6 +748,21 @@ class ContextAssembler:
             target, cap = (views, self_max_views()) if reflection else (lessons, self_max_items())
             if len(target) < cap:
                 target.append(line)
+                if reflection:
+                    short = self._self_text(item.get("summary") or item.get("label"), LINK_SHORT_CHARS)
+                    if short and item.get("id"):
+                        shown[str(item["id"])] = short
+        # What he most needs to see: views of his own that pull against each other
+        # (other link kinds stay out of the prompt). Only pairs whose two views are
+        # both in the block above.
+        tension = 0
+        for link in links:
+            if tension >= MAX_PROMPT_TENSIONS:
+                break
+            a, b = shown.get(str(link.get("a"))), shown.get(str(link.get("b")))
+            if link.get("link") == LINK_TENSION and a and b:
+                views.append(f'Tension: "{a}" vs "{b}"')
+                tension += 1
         return (
             Section(SELF_HEADER, lessons, SELF_TAG) if lessons else None,
             Section(VIEWS_HEADER, views, VIEWS_TAG) if views else None,
@@ -773,6 +796,19 @@ class ContextAssembler:
         rows = await store.active_self(
             user_id, limit=self_max_items(), view_limit=self_max_views()
         )
+        link_items: List[Dict[str, Any]] = []
+        if rows and hasattr(store, "self_links"):
+            try:
+                from knowledge_graph.self_model import live_links
+
+                active_ids = {str(r.get("id")) for r in rows}
+                link_items = [
+                    {"link": l["relation"], "a": str(l["source_id"]), "b": str(l["target_id"])}
+                    for l in live_links(await store.self_links(user_id), active_ids)
+                    if l["relation"] == LINK_TENSION
+                ]
+            except Exception as exc:  # links are optional context
+                logger.warning("Could not read self links (%s: %s)", type(exc).__name__, exc)
         items = [
             {
                 "id": str(r.get("id")),
@@ -785,7 +821,7 @@ class ContextAssembler:
                 "told_by": r.get("told_by"),
             }
             for r in (rows or [])
-        ]
+        ] + link_items
         ttl = max(
             1, _env_int("SPARKY_SELF_CACHE_TTL_SECONDS", DEFAULT_SELF_TTL_SECONDS)
         )
