@@ -238,10 +238,12 @@ def test_tool_results_and_call_arguments_ground_but_the_assistants_own_words_do_
     ]
     rec = record("abc1234 agent/src/res.py agent/src/arg.py agent/src/own.py", turn)
     assert [(i["text"], i["class"]) for i in rec["items"]] == [
-        ("abc1234", "tool"), ("agent/src/res.py", "tool"), ("agent/src/arg.py", "tool"),
+        ("abc1234", "tool_read"), ("agent/src/res.py", "tool_other"), ("agent/src/arg.py", "tool_read"),
         ("agent/src/own.py", "none"),
     ]
-    assert rec["counts"] == {"tool": 3, "user": 0, "earlier": 0, "prompt": 0, "none": 1}
+    assert rec["counts"] == {
+        "tool_read": 2, "tool_search": 0, "tool_other": 1, "user": 0, "earlier": 0, "prompt": 0, "none": 1,
+    }
     assert rec["identifiers"] == 4 and rec["tool_calls"] == 1
 
 
@@ -261,8 +263,12 @@ def test_earlier_messages_of_every_role_count_as_earlier():
 def test_zero_identifier_turns_give_counts_only():
     rec = record("All good, nothing to cite.", [ai("x")], user="hi")
     assert rec == {
-        "tool_calls": 0, "local_turn": True, "clean_chat": False, "partial": False, "identifiers": 0,
-        "counts": {"tool": 0, "user": 0, "earlier": 0, "prompt": 0, "none": 0}, "items": [],
+        "tool_calls": 0, "local_turn": True, "clean_chat": False, "partial": False, "delegate_chat": False,
+        "identifiers": 0,
+        "counts": {
+            "tool_read": 0, "tool_search": 0, "tool_other": 0, "user": 0, "earlier": 0, "prompt": 0, "none": 0,
+        },
+        "items": [],
     }
 
 
@@ -504,7 +510,7 @@ async def test_the_orchestrator_writes_the_row_after_the_reply(monkeypatch):
     assert row_["user_id"] == "alice" and row_["chat_id"] == "chat-1" and row_["turn_kind"] == "live"
     rec = row_["record"]
     assert {i["text"]: i["class"] for i in rec["items"]} == {
-        "abc1234": "tool", "agent/src/a.py": "tool", "def5678": "earlier",
+        "abc1234": "tool_read", "agent/src/a.py": "tool_read", "def5678": "earlier",
         "agent/src/b.py": "none", "a1111111": "user", "1b2c3d4": "prompt",
     }
     assert rec["tool_calls"] == 1 and rec["local_turn"] is True and row_["turn_index"] == 2
@@ -632,7 +638,7 @@ def test_real_directories_still_count():
 def test_a_hash_only_in_the_models_own_call_arguments_is_not_grounded():
     turn = [ai("", [("execute", {"command": "git show abc1234 -- agent/src/arg.py"})]), tool("fatal: bad object")]
     rec = record("abc1234 agent/src/arg.py", turn)
-    assert [(i["text"], i["class"]) for i in rec["items"]] == [("abc1234", "none"), ("agent/src/arg.py", "tool")]
+    assert [(i["text"], i["class"]) for i in rec["items"]] == [("abc1234", "none"), ("agent/src/arg.py", "tool_other")]
 
 
 def test_the_assistants_own_final_text_is_in_no_source():
@@ -710,3 +716,194 @@ def test_oversized_text_is_bounded():
     big = "x" * (g.MAX_SOURCE_CHARS + 10)
     assert len(g._bounded(big, g.MAX_SOURCE_CHARS)) == g.MAX_SOURCE_CHARS
     assert g._bounded(None, 5) == "" and g._bounded(7, 5) == ""
+
+
+# -- read versus search -----------------------------------------------------------------------
+
+
+def named(text, name, call_id):
+    return ToolMessage(content=text, tool_call_id=call_id, name=name)
+
+
+def split_of(final, turn):
+    rec = record(final, turn)
+    return {i["text"]: i["class"] for i in rec["items"]}, rec
+
+
+def test_the_tool_name_sets_are_fixed():
+    assert g.READ_TOOLS == {"read_file", "get_knowledge_node"}
+    assert g.SEARCH_TOOLS == {"grep", "glob", "ls", "search_knowledge", "list_self_model"}
+    assert g.tool_bucket("fetch") == g.tool_bucket(None) == g.tool_bucket("srv_read_file") == "other"
+
+
+def test_a_path_only_seen_in_grep_output_is_search_only():
+    turn = [
+        ai("", [("grep", {"pattern": "def f", "path": "agent/src"})]),
+        named("agent/src/x.py:12: def f(a):", "grep", "c0"),
+    ]
+    got, rec = split_of("agent/src/x.py and agent/src/x.py:12", turn)
+    assert got == {"agent/src/x.py": "tool_search", "agent/src/x.py:12": "tool_search"}
+    assert rec["counts"]["tool_search"] == 2 and rec["counts"]["tool_read"] == 0
+
+
+def test_reading_the_file_makes_it_read_and_read_beats_search():
+    turn = [
+        ai("", [("grep", {"pattern": "f"}), ("read_file", {"file_path": "/app/agent/src/x.py"})]),
+        named("agent/src/x.py:12: def f(a): abc1234", "grep", "c0"),
+        named("     1\tdef f(a): abc1234", "read_file", "c1"),
+    ]
+    got, _ = split_of("agent/src/x.py abc1234", turn)
+    assert got == {"agent/src/x.py": "tool_read", "abc1234": "tool_read"}
+
+
+def test_reading_path_a_does_not_make_path_b_read():
+    turn = [
+        ai("", [("read_file", {"file_path": "agent/src/a.py"}), ("grep", {"pattern": "b"})]),
+        named("     1\timport b  # agent/src/b.py", "read_file", "c0"),
+        named("agent/src/b.py:3: x", "grep", "c1"),
+    ]
+    got, _ = split_of("agent/src/a.py agent/src/b.py", turn)
+    assert got == {"agent/src/a.py": "tool_read", "agent/src/b.py": "tool_search"}
+
+
+def test_a_path_in_read_output_only_is_other_never_read():
+    turn = [ai("", [("read_file", {"file_path": "agent/src/a.py"})]), named("import agent/src/b.py", "read_file", "c0")]
+    got, _ = split_of("agent/src/b.py", turn)
+    assert got == {"agent/src/b.py": "tool_other"}
+
+
+@pytest.mark.parametrize(
+    "args, line, expected",
+    [
+        ({"file_path": "agent/src/x.py"}, 500, "tool_read"),  # no offset or limit: path level
+        ({"file_path": "agent/src/x.py", "offset": 0, "limit": 100}, 100, "tool_read"),
+        ({"file_path": "agent/src/x.py", "offset": 0, "limit": 100}, 101, "none"),
+        ({"file_path": "agent/src/x.py", "offset": 200, "limit": 50}, 200, "none"),  # 0-based offset
+        ({"file_path": "agent/src/x.py", "offset": 200, "limit": 50}, 201, "tool_read"),
+        ({"file_path": "agent/src/x.py", "offset": 200, "limit": 50}, 250, "tool_read"),
+        ({"file_path": "agent/src/x.py", "offset": 200}, 900, "tool_read"),  # no limit: open ended
+        ({"file_path": "agent/src/x.py", "limit": 10}, 11, "none"),
+    ],
+)
+def test_a_line_is_read_only_when_the_read_covered_it(args, line, expected):
+    # outside the range nothing showed that line, so it is ungrounded ("none"), never read
+    turn = [ai("", [("read_file", args)]), named("body", "read_file", "c0")]
+    got, _ = split_of(f"agent/src/x.py:{line}", turn)
+    assert got == {f"agent/src/x.py:{line}": expected}
+
+
+def test_a_line_outside_the_read_range_is_search_when_grep_showed_it():
+    turn = [
+        ai("", [("read_file", {"file_path": "agent/src/x.py", "offset": 0, "limit": 10}), ("grep", {"pattern": "f"})]),
+        named("body", "read_file", "c0"),
+        named("agent/src/x.py:300: def f()", "grep", "c1"),
+    ]
+    got, _ = split_of("agent/src/x.py:300", turn)
+    assert got == {"agent/src/x.py:300": "tool_search"}
+
+
+def test_hashes_follow_the_tool_that_returned_them():
+    turn = [
+        ai("", [("glob", {"pattern": "*"}), ("fetch", {"url": "https://a.b/c"}), ("get_knowledge_node", {"id": "n"}),
+                ("search_knowledge", {"query": "q"})]),
+        named("note a1b2c3d", "glob", "c0"),
+        named("page e4f5a6b", "fetch", "c1"),
+        named("node 1234abc9f", "get_knowledge_node", "c2"),
+        named("also e4f5a6b and 9a8b7c6", "search_knowledge", "c3"),
+    ]
+    got, rec = split_of("a1b2c3d e4f5a6b 1234abc9f 9a8b7c6", turn)
+    assert got == {"a1b2c3d": "tool_search", "e4f5a6b": "tool_search", "1234abc9f": "tool_read", "9a8b7c6": "tool_search"}
+    other = [ai("", [("fetch", {"url": "https://a.b/c"})]), named("page e4f5a6b", "fetch", "c0")]
+    assert split_of("e4f5a6b", other)[0] == {"e4f5a6b": "tool_other"}
+
+
+def test_an_unknown_or_unnamed_tool_is_other_never_read():
+    turn = [ai("", [("srv_read_file", {"path": "x"})]), named("commit abc1234", "srv_read_file", "c0")]
+    assert split_of("abc1234", turn)[0] == {"abc1234": "tool_other"}
+    unnamed = [AIMessage(content=""), ToolMessage(content="commit abc1234", tool_call_id="zz")]
+    assert split_of("abc1234", unnamed)[0] == {"abc1234": "tool_other"}
+
+
+def test_a_result_takes_the_name_of_its_call_when_it_carries_none():
+    turn = [ai("", [("read_file", {"file_path": "x.py"})]), ToolMessage(content="abc1234", tool_call_id="c0")]
+    assert split_of("abc1234", turn)[0] == {"abc1234": "tool_read"}
+
+
+def test_the_split_sums_to_the_old_tool_total():
+    turn = [
+        ai("", [("read_file", {"file_path": "agent/src/a.py"}), ("grep", {"pattern": "z"})]),
+        named("abc1234", "read_file", "c0"), named("def5678 agent/src/z.py:1", "grep", "c1"),
+    ]
+    _, rec = split_of("abc1234 def5678 agent/src/a.py agent/src/z.py:1 beef0000", turn)
+    c = rec["counts"]
+    assert (c["tool_read"], c["tool_search"], c["tool_other"], c["none"]) == (2, 2, 0, 1)
+    assert "tool" not in c and rec["delegate_chat"] is False
+
+
+def test_the_legacy_classify_still_gives_the_single_tool_class():
+    assert [x["class"] for x in classify([Identifier("abc1234", "hex")], tool_text="abc1234")] == ["tool"]
+
+
+@pytest.mark.asyncio
+async def test_record_turn_flags_a_delegate_chat_and_fails_closed():
+    async def run(chat_delegate):
+        store = FakeStore()
+        if chat_delegate is not None:
+            store.chat_delegate = chat_delegate
+        await g.record_turn(
+            store, user_id="u", chat_id="chat-1:task:t", turn_kind="live", final_text="abc1234",
+            turn_messages=[ai("x")], user_text="", prompt_text="", load_history=AsyncMock(return_value=[HumanMessage(content="hi")]),
+        )
+        return store.rows[0]["record"]["delegate_chat"]
+
+    seen = []
+
+    async def yes(chat):
+        seen.append(chat)
+        return {"name": None}
+
+    async def no(chat):
+        return None
+
+    async def boom(chat):
+        raise RuntimeError("x")
+
+    assert await run(yes) is True and seen == ["chat-1:task:t"]
+    assert await run(no) is False and await run(boom) is False and await run(None) is False
+
+
+SPLIT_AGG = dict(AGG, n_tool=6, n_tool_read=1, n_tool_search=3, n_tool_other=1, n_tool_unsplit=1)
+
+
+def test_the_report_prints_the_split_twice_and_the_fixed_sentence():
+    non = dict(SPLIT_AGG, turns=8, identifiers=9, n_tool=4, n_tool_read=1, n_tool_search=2, n_tool_other=1, n_tool_unsplit=0)
+    out = g.report_text(g.summarize(SPLIT_AGG, [], days=7, for_model=True, agg_non_delegate=non))
+    assert out.index("All chats:") < out.index("Excluding delegate chats (2 turns in delegate chats left out; 8 turns")
+    assert out.count("Identifiers: ") == 2
+    assert "Of the 6 tool identifiers: read 1 (20%), search only 3 (60%), other tool 1 (20%); 1 not split" in out
+    assert "Of the 4 tool identifiers: read 1 (25%), search only 2 (50%), other tool 1 (25%)." in out
+    assert out.count(g.SEARCH_ONLY_NOTE) == 1
+    assert g.SEARCH_ONLY_NOTE == (
+        '"search only" means the identifier appeared in search or listing output but the content was not '
+        "read in that turn."
+    )
+
+
+def test_old_rows_are_reported_as_not_recorded():
+    old = dict(AGG, n_tool=6)  # no split columns summed: every tool identifier is from an old row
+    data = g.summarize(dict(old, n_tool_unsplit=6), [], days=7, for_model=True)
+    assert data["tool_split"] == {"read": 0, "search": 0, "other": 0, "not_recorded": 6}
+    assert data["excluding_delegate_chats"] is None
+    out = g.report_text(data)
+    assert "Of the 6 tool identifiers: not recorded before this version" in out
+    assert "Excluding delegate chats" not in out
+
+
+def test_the_summary_json_shape_has_the_split_and_the_delegate_totals():
+    non = dict(SPLIT_AGG, turns=8)
+    data = g.summarize(SPLIT_AGG, [], days=7, for_model=False, agg_non_delegate=non)
+    assert data["classes"]["tool"] == 6
+    assert data["tool_split"] == {"read": 1, "search": 3, "other": 1, "not_recorded": 1}
+    assert data["delegate_turns"] == 2
+    assert data["excluding_delegate_chats"]["turns"] == 8
+    assert set(data["excluding_delegate_chats"]) >= {"classes", "tool_split", "none_rate", "with_tool_calls"}

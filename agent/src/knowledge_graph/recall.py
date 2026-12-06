@@ -1036,6 +1036,14 @@ async def reflect_memory(
             )
         if saved.get("unretired"):
             return f"Brought back my retired {kind}, in its new wording: {saved['summary']}{tail}"
+        if saved.get("active") and saved.get("created") is False and saved.get("id"):
+            # Merged into an existing view by the ordinary similarity path (nothing new stored).
+            handle = self_handles([saved["id"]])[saved["id"]]
+            return (
+                f"That matches a view I already recorded ({handle}); "
+                f"I merged into it instead of storing it again. It reads: "
+                f"{saved.get('current') or saved['summary']}{tail}"
+            )
         if saved.get("active"):
             return f"Recorded as my own {kind}: {saved['summary']}{tail}"
         return (
@@ -1372,9 +1380,12 @@ async def grounding_report_memory(
         st = store or _default_store()
         since = datetime.now(timezone.utc) - timedelta(days=window)
         agg = await st.grounding_aggregate(user_id, since)
+        agg_non_delegate = await st.grounding_aggregate(user_id, since, exclude_delegate=True)
         recent = await st.grounding_recent_none(user_id, since)
         return grounding.report_text(
-            grounding.summarize(agg, recent, days=window, for_model=True)
+            grounding.summarize(
+                agg, recent, days=window, for_model=True, agg_non_delegate=agg_non_delegate
+            )
         )
     except Exception as e:
         logger.warning("grounding_report failed: %s: %s", type(e).__name__, e, exc_info=True)
@@ -2035,7 +2046,9 @@ GROUNDING_REPORT_DESCRIPTION = (
     "Read-only: the runtime's record of whether the checkable identifiers in your own final "
     "replies (commit-like hashes, file paths with an optional line, UUIDs, URLs) were found in a "
     "tool result or tool call of that turn, in the user's message, earlier in the chat, or in "
-    "your per-turn context, or nowhere ('none'). Counts, the share of 'none', the split for turns "
+    "your per-turn context, or nowhere ('none'); the tool-found ones are split into 'read' (a reading "
+    "tool returned the content), 'search only' (seen in grep/glob/ls/search output, content not read "
+    "in that turn) and 'other tool'. Counts for all chats and again without delegate chats, the share of 'none', the split for turns "
     "with and without tool calls, and up to 10 recent 'none' identifiers (hash, UUID and "
     "repo-relative path shapes only; paths only from chats that never read outside content). Written by code from string matching, not by you; an "
     "identifier can be correct and still ungrounded. Optional days (default 7). Local: it holds "
