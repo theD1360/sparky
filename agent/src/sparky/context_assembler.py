@@ -55,6 +55,9 @@ logger = logging.getLogger(__name__)
 
 from knowledge_graph.schema import conversation_text_is_safe, is_conversation_provenance
 from knowledge_graph.self_model import (
+    ORIGIN_NOTICED,
+    ORIGIN_REFLECTION,
+    ORIGIN_TOLD,
     REFLECTION_TYPES,
     is_safe_self_text,
     self_cache_key,
@@ -647,6 +650,21 @@ class ContextAssembler:
         text = clean_text(strip_invisible(value), limit)
         return text.replace("<", "&lt;").replace(">", "&gt;")
 
+    _ORIGINS = frozenset({ORIGIN_TOLD, ORIGIN_REFLECTION, ORIGIN_NOTICED})
+    _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+    @classmethod
+    def _origin_suffix(cls, item: Dict[str, Any], *, with_date: bool = True) -> str:
+        """`` (you told me, 2026-12-01)``: where the item came from and when it was last
+        confirmed. Only fixed origin words and an ISO date can appear, whatever is
+        stored; a part that is missing (an older cached item) is left out."""
+        origin = item.get("origin")
+        parts: List[str] = [origin] if origin in cls._ORIGINS else []
+        as_of = str(item.get("as_of") or "")[:10]
+        if with_date and cls._ISO_DATE.match(as_of):
+            parts.append(as_of)
+        return f" ({', '.join(parts)})" if parts else ""
+
     @classmethod
     def _self_line(cls, item: Dict[str, Any]) -> str:
         label = cls._self_text(item.get("label"), MAX_LABEL_CHARS)
@@ -664,7 +682,8 @@ class ContextAssembler:
             line = f"- {label}{tag}"
         if summary and summary.lower() != label.lower():
             line += f": {summary}"
-        return line
+        # a fact already carries its date in the tag
+        return line + cls._origin_suffix(item, with_date=item.get("node_type") != "self_fact")
 
     @classmethod
     def _view_line(cls, item: Dict[str, Any]) -> str:
@@ -675,7 +694,7 @@ class ContextAssembler:
         if not body:
             return ""
         tag = {"self_trait": "trait"}.get(item.get("node_type"), item.get("node_type"))
-        return f"- [{tag}] {body}"
+        return f"- [{tag}] {body}{cls._origin_suffix(item)}"
 
     async def _self_sections(
         self, user_id: Optional[str]
@@ -748,6 +767,7 @@ class ContextAssembler:
                 "summary": r.get("summary"),
                 "as_of": r.get("as_of"),
                 "verified": bool(r.get("verified")),
+                "origin": r.get("origin"),
             }
             for r in (rows or [])
         ]

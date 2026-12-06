@@ -59,6 +59,10 @@ DEFAULT_SELF_MIN_EVIDENCE = 2
 DEFAULT_SELF_MAX_ITEMS = 12
 DEFAULT_SELF_MAX_VIEWS = 10
 DEFAULT_SELF_MAX_NODES = 300
+# Cosine from which a new view of the same kind is the SAME view as an existing one
+# (see ``self_dup_threshold``) and one a judge may be asked about (the CLI cleanup).
+DEFAULT_SELF_DUP_THRESHOLD = 0.90
+SELF_DUP_JUDGE_FLOOR = 0.78
 MAX_SELF_LABEL_CHARS = 120
 MAX_SELF_SUMMARY_CHARS = 400
 MAX_REFLECTION_CHARS = 300
@@ -98,6 +102,24 @@ def self_max_items() -> int:
 def self_max_views() -> int:
     """Active reflections injected per turn (``SPARKY_SELF_MAX_VIEWS``)."""
     return _env_pos_int("SPARKY_SELF_MAX_VIEWS", DEFAULT_SELF_MAX_VIEWS)
+
+
+def self_dup_threshold() -> float:
+    """Cosine from which a new self node of the same kind and user reinforces an
+    existing one instead of being stored again (``SPARKY_SELF_DUP_THRESHOLD``).
+
+    Measured with the production embedder on first-person paraphrases: the same view
+    in other words scores 0.83-0.95, different views of one theme 0.82-0.90, so no
+    cut-off separates them. The write-time default is therefore high (0.90): a false
+    merge silently drops a distinct view, while a missed merge only leaves a duplicate
+    that ``sparky db merge-self-duplicates`` can clean (it asks the same-claim judge
+    about the 0.78-0.90 band). The guards in ``same_view_guard`` stop negations,
+    number changes and opposite words at any similarity."""
+    try:
+        value = float(os.getenv("SPARKY_SELF_DUP_THRESHOLD") or DEFAULT_SELF_DUP_THRESHOLD)
+    except ValueError:
+        return DEFAULT_SELF_DUP_THRESHOLD
+    return value if 0.0 < value <= 1.0 else DEFAULT_SELF_DUP_THRESHOLD
 
 
 def self_max_nodes() -> int:
@@ -587,19 +609,56 @@ def self_sighting(
     return out
 
 
+def sighting_is_clean(section: Optional[Dict[str, Any]]) -> bool:
+    """Was a ``provenance['self']`` section seen in at least one CLEAN chat (no
+    non-local tool output)? Sections without contributions count as clean."""
+    contribs = [c for c in (section or {}).get("contribs") or [] if isinstance(c, dict)]
+    return not contribs or any(c.get("clean", True) for c in contribs)
+
+
+def text_is_entitled(section: Optional[Dict[str, Any]]) -> bool:
+    """May the wording of a node with this ``self`` section be ACTIVE? Only when a
+    user stated it or a clean sighting backs it; text first seen only in chats with
+    outside content is never entitled."""
+    contribs = [c for c in (section or {}).get("contribs") or [] if isinstance(c, dict)]
+    return any(c.get("explicit") or c.get("clean", True) for c in contribs)
+
+
+def self_text_hash(node: Dict[str, Any]) -> str:
+    """A fingerprint of a self node's wording and evidence, to notice that it changed
+    between judging a pair and merging it."""
+    import hashlib
+    import json
+
+    raw = json.dumps(
+        [node.get("label"), node.get("summary"), node.get("provenance")],
+        sort_keys=True, default=str,
+    )
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
 def text_may_be_replaced(
     existing: Optional[Dict[str, Any]],
     new: Optional[Dict[str, Any]],
     node_type: Optional[str] = None,
 ) -> bool:
     """Latest wording wins ONLY for reflection types, and never over text a user
-    stated explicitly; an explicit sighting always replaces. An inferred sighting
-    cannot rewrite a lesson or a fact."""
+    stated explicitly; an explicit sighting always replaces. A sighting that is not
+    clean (outside content in the chat) never changes wording: it only adds evidence.
+    An inferred clean sighting cannot rewrite a lesson or a fact, except text that
+    was only ever seen in not-clean chats (the first clean sighting's wording then
+    replaces it, so no outside wording becomes active)."""
     existing = existing if isinstance(existing, dict) else {}
     new = new if isinstance(new, dict) else {}
     was = any(isinstance(c, dict) and c.get("explicit") for c in existing.get("contribs") or [])
     now = any(isinstance(c, dict) and c.get("explicit") for c in new.get("contribs") or [])
-    return now or (is_reflection_type(node_type) and not was)
+    if now:
+        return True
+    if was or not sighting_is_clean(new):
+        return False
+    return is_reflection_type(node_type) or bool(
+        existing.get("contribs") and not text_is_entitled(existing)
+    )
 
 
 def merge_self_provenance(
@@ -652,6 +711,80 @@ def merge_self_provenance(
     return out
 
 
+# -- origin, status and display ----------------------------------------------------
+
+ORIGIN_TOLD = "you told me"
+ORIGIN_REFLECTION = "my own reflection"
+ORIGIN_NOTICED = "noticed in conversation"
+
+STATUS_ACTIVE = "active"
+STATUS_PENDING = "pending"
+STATUS_HIDDEN = "hidden"
+
+REASON_SCREEN = "hidden by the safety screen"
+REASON_CAP = "over the display cap"
+REASON_OUTSIDE = "first seen in a chat that read outside content"
+
+
+def origin_label(provenance: Optional[Dict[str, Any]]) -> str:
+    """Where a self node's text comes from: the user's own words, the assistant's
+    own reflection, or something he noticed in conversation."""
+    ev = evidence_summary(provenance)
+    if ev["explicit"]:
+        return ORIGIN_TOLD
+    if ev["reflected"]:
+        return ORIGIN_REFLECTION
+    return ORIGIN_NOTICED
+
+
+def pending_reason(
+    provenance: Optional[Dict[str, Any]],
+    node_type: Optional[str] = None,
+    *,
+    min_evidence: Optional[int] = None,
+) -> str:
+    """Why a (screen-passing) node is not active yet."""
+    need = min_evidence if min_evidence is not None else self_min_evidence()
+    ev = evidence_summary(provenance)
+    if ev["reflected"] and not ev["reflected_clean"] and is_reflection_type(node_type):
+        return REASON_OUTSIDE
+    more = max(1, need - int(ev["threads"]))
+    return f"needs {more} more chat{'s' if more != 1 else ''}"
+
+
+# -- near-duplicate guard ------------------------------------------------------------
+
+# Words that turn a claim round without being a negation; checked like negators.
+_CONTRARY = frozenset(
+    "dislike dislikes disliked hate hates hated avoid avoids avoided distrust mistrust "
+    "bad poor poorly worse worst weak weakness lack lacks lacking unable fail fails "
+    "struggle struggles never".split()
+)
+
+
+def _guard_words(text: str) -> Set[str]:
+    raw = (text or "").lower().replace("\u2019", "'")
+    words = set(re.findall(r"[a-z0-9][a-z0-9.']*", raw))
+    if any(w.endswith("n't") for w in words):
+        words.add("not")
+    return words
+
+
+def same_view_guard(a: str, b: str) -> bool:
+    """True when two wordings may be the same view: they agree on negation (the
+    ``summaries`` negators), on every number and on contrary words (so "good at X"
+    never merges with "bad at X" and "I like 3 ..." never with "I like 4 ...")."""
+    from knowledge_graph.summaries import _NEGATORS
+
+    wa, wb = _guard_words(a), _guard_words(b)
+    if (wa & _NEGATORS) != (wb & _NEGATORS):
+        return False
+    digits = lambda ws: {w.strip(".") for w in ws if any(c.isdigit() for c in w)}  # noqa: E731
+    if digits(wa) != digits(wb):
+        return False
+    return (wa & _CONTRARY) == (wb & _CONTRARY)
+
+
 # -- gate ---------------------------------------------------------------------
 
 
@@ -666,9 +799,9 @@ def evidence_summary(provenance: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         if not isinstance(c, dict):
             continue
         sightings += 1
-        # A thread with outside content (web, MCP, sub-agent, shell) is not
-        # evidence for a view the assistant wrote himself.
-        if c.get("thread_id") and (c.get("clean", True) or not c.get("reflected")):
+        # A thread with outside content (web, MCP, sub-agent, shell) is recorded
+        # but does not count toward activation: only clean sightings do.
+        if c.get("thread_id") and c.get("clean", True):
             threads.add(c["thread_id"])
         explicit = explicit or bool(c.get("explicit"))
         reflected = reflected or bool(c.get("reflected"))

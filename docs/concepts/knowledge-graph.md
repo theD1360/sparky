@@ -287,6 +287,17 @@ thread was free of outside content (see below).
   one-off task instructions or anything about permissions.
 - `reflect(kind, text, about=None)` records one view deliberately (`kind` is
   `opinion`, `interest`, `trait` or `value`; `text` at most 300 characters).
+- `list_self_model(kind=None)` is read-only: one line per self node of the CURRENT
+  user (never another's, at most 60, active first): kind, status (`active`,
+  `pending` or `hidden`, with the reason: `needs N more chats`, `first seen in a chat
+  that read outside content`, `hidden by the safety screen`, `over the display cap`),
+  origin (`you told me`, `my own reflection`, `noticed in conversation`), the number
+  of chats behind it, `as of` date and text. **The text is shown only for nodes that
+  are active and pass the read-time screen** (the ones in the prompt, or over its cap).
+  Pending and hidden nodes show `[text withheld until confirmed]`: showing it would let
+  Sparky repeat unconfirmed text in a clean chat and so confirm what outside content
+  planted. It is offered in the same turns as `reflect` (not unattended or scheduled
+  runs, sub-agents or the MCP server) and is in the conversation-safe tool set.
 - `remember(fact, about="self")` still records a lesson the user stated: every
   content word of it must be in the user's own typed message of the turn. It is
   explicit, so it is active at once.
@@ -319,6 +330,17 @@ an existing view is not new). Beyond that the tool says so and the compiler drop
 view (drop reasons `reflection_compile_limit`, `reflection_daily_limit`). The rendered
 views are ordered user-explicit first, then most evidence threads, then most recent, so
 a new view never displaces one the user stated.
+
+**Near-duplicates reinforce, they are not stored again.** At write time a new self
+node merges into the same user's node of the SAME type when its label is the same or
+its embedding is within `SPARKY_SELF_DUP_THRESHOLD` (default 0.90) and the two agree
+on negation, numbers and contrary words ("good at" never merges with "bad at", "do
+not" never with "do"). A chat counts once toward the evidence however often it sees
+the view. Measured with the production embedder, paraphrases of one view score
+0.83-0.95 and different views of one theme 0.82-0.90, so the cut-off keeps nearly
+all different views apart and leaves the lowest paraphrases to
+`sparky db merge-self-duplicates` (see the [CLI reference](../reference/cli.md)),
+which also asks the same-claim judge about pairs from 0.78 up.
 
 **Latest wording wins, for views only.** A later sighting of the same view (same type
 and label, or a near-duplicate by embedding) replaces its label and summary and keeps
@@ -395,7 +417,7 @@ lessons and facts (at most `SPARKY_SELF_MAX_ITEMS`, 12) and adds a separate grou
 permitted to do)", for opinions, interests, traits and values (at most
 `SPARKY_SELF_MAX_VIEWS`, 10, strongest and most recent first). Rendering strips
 invisible characters, collapses all newlines and escapes `<` / `>`, so a node cannot
-close `<learned_self_model>` or `<own_views>` or forge a heading. Views are ordered (explicit first, evidence, recency) before the cap. Labels are capped at
+close `<learned_self_model>` or `<own_views>` or forge a heading. Each line ends with its origin and date, e.g. `(you told me, 2026-12-01)` or `(my own reflection, 2026-12-04)` (a fact already shows its date in its tag); only the three fixed origin words and an ISO date can appear there. Views are ordered (explicit first, evidence, recency) before the cap. Labels are capped at
 120 characters and summaries at 400, at most 5 nodes are taken per compile and at most
 `SPARKY_SELF_MAX_NODES` (default 300) are stored per user: at the cap new nodes are
 refused and merges continue. Each user's active set is cached in Redis under

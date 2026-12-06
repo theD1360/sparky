@@ -67,7 +67,7 @@ def test_the_memory_tools_are_exposed_and_recognised():
     tools, _, _ = build()
     assert set(tools) == {
         "search_knowledge", "get_knowledge_node", "remember", "forget_memory", "note_finding",
-        "reflect",
+        "reflect", "list_self_model",
     }
     assert all(is_knowledge_tool_name(n) for n in tools)
     assert is_knowledge_tool_name("knowledge_search_knowledge")

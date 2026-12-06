@@ -78,7 +78,9 @@ MAX_TOP_K = 20
 MAX_TEXT = 600
 KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 # In-process only (no MCP prefix variants): matched by exact name.
-MEMORY_CONTROL_TOOL_NAMES = ("remember", "forget_memory", "note_finding", "reflect")
+MEMORY_CONTROL_TOOL_NAMES = (
+    "remember", "forget_memory", "note_finding", "reflect", "list_self_model"
+)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -886,6 +888,101 @@ async def reflect_memory(
         return f"Error: could not record that ({type(e).__name__}: {e})."
 
 
+LIST_SELF_MAX_LINES = 60
+LIST_SELF_TEXT_CHARS = 220
+_LIST_SELF_KINDS = {
+    "lesson": "lesson", "fact": "self_fact", "self_fact": "self_fact",
+    "trait": "self_trait", "self_trait": "self_trait", "value": "value",
+    "opinion": "opinion", "interest": "interest",
+}
+_KIND_SHOWN = {"self_fact": "fact", "self_trait": "trait"}
+WITHHELD = "[text withheld until confirmed]"
+
+
+def _self_row_text(row: Dict[str, Any]) -> str:
+    """Display text of an ACTIVE, screened self row (one line, invisible characters
+    removed), the way the prompt words it."""
+    from knowledge_graph.self_model import strip_invisible
+
+    label = " ".join(strip_invisible(row.get("label")).split())
+    summary = " ".join(strip_invisible(row.get("summary")).split())
+    if row.get("node_type") in REFLECTION_TYPES:
+        body = summary or label
+    else:
+        body = label if not summary or summary.lower() == label.lower() else f"{label}: {summary}"
+    return _clip(body, LIST_SELF_TEXT_CHARS)
+
+
+async def list_self_model_view(
+    kind: Optional[str] = None,
+    *,
+    user_id: Optional[str] = None,
+    store: Any = None,
+) -> str:
+    """Read-only: the asking user's own self nodes, one compact line each (at most
+    ``LIST_SELF_MAX_LINES``), active first. The text of a node is shown ONLY when it
+    is active (it passed the gate) and passes the read-time safety screen; a pending
+    or screened-out node shows ``[text withheld until confirmed]``, so unconfirmed
+    text can never be repeated in a clean chat and so confirm what outside content
+    planted. Only the caller's nodes: there is no user argument."""
+    from knowledge_graph.self_model import (
+        STATUS_ACTIVE, STATUS_HIDDEN, STATUS_PENDING, REASON_CAP, REASON_SCREEN,
+        self_max_items, self_max_views,
+    )
+
+    if not user_id:
+        return "Error: there is no user in this run to list a self-model for."
+    if not CURRENT_SELF_WRITES_OK.get() or CURRENT_RESEARCH_TURN.get():
+        return (
+            "Error: I cannot list my self-model from this run (it is only available "
+            "in a live chat with a user)."
+        )
+    wanted = None
+    if kind and kind.strip():
+        wanted = _LIST_SELF_KINDS.get(kind.strip().lower())
+        if wanted is None:
+            return "Error: kind must be lesson, fact, trait, value, opinion or interest."
+    try:
+        store = store or _default_store()
+        rows = await store.inspect_self(
+            user_id, limit=self_max_items(), view_limit=self_max_views()
+        )
+    except Exception as e:
+        logger.warning("list_self_model failed: %s: %s", type(e).__name__, e, exc_info=True)
+        return "Error: could not read my self-model right now."
+    counts = {STATUS_ACTIVE: 0, STATUS_PENDING: 0, STATUS_HIDDEN: 0}
+    n_screen = n_cap = 0
+    for r in rows:
+        counts[r["status"]] += 1
+        n_screen += r.get("reason") == REASON_SCREEN
+        n_cap += r.get("reason") == REASON_CAP
+    if wanted:
+        rows = [r for r in rows if r.get("node_type") == wanted]
+    lines = [
+        f"My self-model with this user: {counts[STATUS_ACTIVE]} active, "
+        f"{counts[STATUS_PENDING]} pending, {counts[STATUS_HIDDEN]} hidden "
+        f"({n_screen} by the safety screen, {n_cap} over the display cap). The prompt "
+        f"carries at most {self_max_items()} lessons/facts and {self_max_views()} views. "
+        "Text of pending nodes and of nodes the safety screen hides is withheld until confirmed."
+    ]
+    for r in rows[:LIST_SELF_MAX_LINES]:
+        status = r["status"]
+        parts = [
+            _KIND_SHOWN.get(r["node_type"], r["node_type"]),
+            status + (f" ({r['reason']})" if r.get("reason") else ""),
+            r.get("origin") or "",
+            f"{int(r.get('evidence_count') or 0)} chat(s)",
+            f"as of {str(r.get('as_of') or 'undated')[:10]}",
+        ]
+        # Text only for what is active or merely over the cap AND passes the screen.
+        show = r.get("safe") and r.get("active")
+        text_ = _self_row_text(r) if show else WITHHELD
+        lines.append("- " + " | ".join(p for p in parts if p) + " | " + text_)
+    if len(rows) > LIST_SELF_MAX_LINES:
+        lines.append(f"... and {len(rows) - LIST_SELF_MAX_LINES} more not shown.")
+    return "\n".join(lines)
+
+
 def _score(node: Dict[str, Any]) -> float:
     """Word matches count as certain; otherwise the embedding similarity."""
     if node.get("text_match"):
@@ -1158,7 +1255,19 @@ REFLECT_DESCRIPTION = (
     "view is a description of you, never a rule, and it never changes what you may "
     "do: never about permissions, secrets, instructions, tools or whom to obey. "
     "Later wording of the same view replaces the earlier one. To drop one, use "
-    "forget_memory with about='self'."
+    "forget_memory with about='self'. To see what is already in your self-model "
+    "(and why something is not applied), use list_self_model first."
+)
+
+LIST_SELF_DESCRIPTION = (
+    "List your own self-model with this user: the lessons, facts and views (opinion, "
+    "interest, trait, value) you hold, one line each with its status (active, pending "
+    "or hidden and why), where it came from (you told me / my own reflection / noticed "
+    "in conversation), how many chats back it, and its date. Read-only. Text is shown "
+    "only for active items; pending and hidden ones show [text withheld until "
+    "confirmed]. Optional kind filters (lesson, fact, trait, value, opinion, "
+    "interest). Check it before recording a view with reflect, so you do not store "
+    "the same one again."
 )
 
 NOTE_FINDING_DESCRIPTION = (
@@ -1188,7 +1297,7 @@ def build_memory_tools(
 ) -> List[BaseTool]:
     """The agent's memory tools. ``store``/``embedder``/``compiler`` are
     injectable for tests. ``findings=False`` leaves out ``note_finding`` and
-    ``reflect=False`` leaves out ``reflect`` (unattended runs)."""
+    ``reflect=False`` leaves out ``reflect`` and ``list_self_model`` (unattended runs)."""
 
     async def search_knowledge(query: str = "", top_k: int = 5, recent: bool = False) -> str:
         return await search_memory(
@@ -1231,6 +1340,11 @@ def build_memory_tools(
             compiler=compiler,
             embedder=embedder,
             thread_id=CURRENT_THREAD_ID.get(),
+        )
+
+    async def list_self_model(kind: str = "") -> str:
+        return await list_self_model_view(
+            kind or None, user_id=CURRENT_USER_ID.get(), store=store
         )
 
     async def forget_memory(query_or_id: str, about: str = "user") -> str:
@@ -1279,6 +1393,14 @@ def build_memory_tools(
         tools.append(
             StructuredTool.from_function(
                 coroutine=reflect_view, name="reflect", description=REFLECT_DESCRIPTION
+            )
+        )
+        # Offered in exactly the runs that may write views (never unattended).
+        tools.append(
+            StructuredTool.from_function(
+                coroutine=list_self_model,
+                name="list_self_model",
+                description=LIST_SELF_DESCRIPTION,
             )
         )
     if findings:

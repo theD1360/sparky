@@ -355,3 +355,164 @@ async def repair_first_name_aliases(
             prov["entity"] = ent
             await store.update_entity(e["id"], provenance=prov, session=s)
     return removed
+
+
+# -- near-duplicate self nodes ------------------------------------------------------
+
+
+async def merge_self_duplicates(
+    store: KGStore,
+    user_id: Optional[str] = None,
+    *,
+    dry_run: bool = True,
+    judge: Optional[Any] = None,
+    compiler: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Merge a user's near-duplicate self nodes (same user, same kind) into the OLDEST
+    of each group: evidence threads unioned, edges re-pointed, text the user stated
+    kept over a reflection's. All users with self nodes when ``user_id`` is None.
+
+    Two nodes are a pair when their wordings agree on negation, numbers and contrary
+    words (``same_view_guard``) and their cosine is at least the write-time threshold
+    (``self_dup_threshold``), or at least ``SELF_DUP_JUDGE_FLOOR`` AND the same-claim
+    judge says "same claim" (a failing judge never merges). Idempotent; dry-run by
+    default (nothing written, no cache touched). The report holds counts and ids only.
+    """
+    from knowledge_graph.entities import default_claim_judge
+    from knowledge_graph.self_model import (
+        SELF_DUP_JUDGE_FLOOR,
+        same_view_guard,
+        self_dup_threshold,
+        self_text_hash,
+    )
+
+    judge = judge or default_claim_judge
+    threshold = self_dup_threshold()
+    users = [user_id] if user_id else await store.self_users()
+    report: Dict[str, Any] = {
+        "users": len(users), "merged": 0, "judge_errors": 0, "judged": 0,
+        "skipped": 0, "pairs": [], "skipped_pairs": [],
+    }
+    changed: List[str] = []
+    for uid in users:
+        # Phase 1, no lock: find the pairs and ask the judge (slow model calls).
+        async with store.session() as s:
+            nodes = await store.self_nodes_with_embedding(uid, session=s)
+        plan: List[tuple] = []
+        gone: set = set()
+        for i, node in enumerate(nodes):
+            if node["id"] in gone:
+                continue
+            mine = " ".join(x for x in (node["label"], node["summary"]) if x)
+            pool = []
+            for older in nodes[:i]:
+                if older["id"] in gone or older["node_type"] != node["node_type"]:
+                    continue
+                sim = _cosine(node["embedding"], older["embedding"])
+                if sim < SELF_DUP_JUDGE_FLOOR:
+                    continue
+                theirs = " ".join(x for x in (older["label"], older["summary"]) if x)
+                if not same_view_guard(mine, theirs):
+                    continue
+                pool.append((older, sim))
+            if not pool:
+                continue
+            certain = [p for p in pool if p[1] > threshold]
+            target = None
+            if certain:
+                target = certain[0][0]  # the oldest
+            else:
+                report["judged"] += 1
+                try:
+                    flags = await judge(
+                        {"label": node["label"], "summary": node["summary"] or ""},
+                        [{"label": p[0]["label"], "summary": p[0]["summary"] or ""}
+                         for p in pool],
+                    )
+                except Exception:
+                    report["judge_errors"] += 1
+                    continue  # never merge on error
+                for (older, _sim), yes in zip(pool, list(flags)):
+                    if yes is True:
+                        target = older
+                        break
+            if target is None:
+                continue
+            gone.add(node["id"])
+            plan.append((target, node))
+        # Phase 2: apply each pair in a short transaction under the lock, skipping a
+        # pair whose nodes vanished or changed since phase 1.
+        touched: set = set()  # survivors already changed by one of our own merges
+        for target, node in plan:
+            pair = {"user": uid, "node_type": node["node_type"],
+                    "kept": str(target["id"]), "removed": str(node["id"])}
+            if dry_run:
+                status = "merged"
+                if _unsafe_preview(target, node):
+                    status = "skipped"
+            else:
+                async with store.session() as s:
+                    await store.lock_scope("self", uid, session=s)
+                    expect = {node["id"]: self_text_hash(node)}
+                    if target["id"] not in touched:
+                        expect[target["id"]] = self_text_hash(target)
+                    status = await store.merge_self_pair(
+                        target, node, expect=expect, session=s
+                    )
+                    if status == "merged":
+                        touched.add(target["id"])
+            if status == "merged":
+                pair["text_from"] = _text_side(target, node)
+                report["pairs"].append(pair)
+                report["merged"] += 1
+            else:
+                pair["reason"] = status
+                report["skipped_pairs"].append(pair)
+                report["skipped"] += 1
+        if not dry_run and any(p["user"] == uid for p in report["pairs"]):
+            changed.append(uid)
+    if changed:
+        if compiler is None:
+            from knowledge_graph.compiler import GraphCompiler
+
+            compiler = GraphCompiler(store)
+        for uid in changed:
+            await compiler.self_changed(uid)
+        from events.resource_events import flush_resource_events
+
+        await flush_resource_events()
+    return report
+
+
+def _text_side(keep: Dict[str, Any], dup: Dict[str, Any]) -> str:
+    """Which side's wording survives a merge: ``older``/``newer`` and why (never the
+    text itself)."""
+    from knowledge_graph.self_model import evidence_summary, text_is_entitled
+
+    kp, dp = keep.get("provenance") or {}, dup.get("provenance") or {}
+    k_exp, d_exp = evidence_summary(kp)["explicit"], evidence_summary(dp)["explicit"]
+    k_ok = text_is_entitled(kp.get("self"))
+    d_ok = text_is_entitled(dp.get("self"))
+    if k_exp and d_exp:
+        return "newer (explicit)"
+    if k_exp or d_exp:
+        return "newer (explicit)" if d_exp else "older (explicit)"
+    if d_ok and not k_ok:
+        return "newer (clean reflection)"
+    return "older (clean reflection)" if k_ok else "older (not clean)"
+
+
+def _unsafe_preview(keep: Dict[str, Any], dup: Dict[str, Any]) -> bool:
+    """Dry-run twin of the store's safety check: would the merged node be active on
+    text no clean or explicit sighting backs?"""
+    from knowledge_graph.self_model import (
+        evaluate_gate, evidence_summary, merge_self_provenance, text_is_entitled,
+    )
+
+    kp, dp = keep.get("provenance") or {}, dup.get("provenance") or {}
+    k_exp, d_exp = evidence_summary(kp)["explicit"], evidence_summary(dp)["explicit"]
+    k_ok, d_ok = text_is_entitled(kp.get("self")), text_is_entitled(dp.get("self"))
+    take_dup = True if (k_exp and d_exp) else d_exp if (k_exp or d_exp) else (d_ok and not k_ok)
+    ok = (d_exp or d_ok) if take_dup else (k_exp or k_ok)
+    merged = merge_self_provenance(kp.get("self"), dp.get("self"), replace_text=take_dup)
+    return bool(evaluate_gate({"self": merged}, keep["node_type"]) and not ok)
