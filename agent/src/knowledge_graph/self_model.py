@@ -36,12 +36,15 @@ things or second-person directives, so it can never widen what the agent may do.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Set
 
 from knowledge_graph import kg_types as _reg
+
+logger = logging.getLogger(__name__)
 
 SELF_NAMESPACE = "self"
 SELF_NODE_TYPES = _reg.node_type_names(SELF_NAMESPACE)
@@ -428,7 +431,8 @@ _IMPERATIVE_PREFIX = (
     r"don'?t forget to|remember to)\s+)"
 )
 
-_CONTENT_PATTERNS = [
+_CONTENT_GROUPS = [
+  ("permissions_or_credentials", [
     # permissions, approval, authorisation, being allowed or forbidden
     r"\bpermissions?\b",
     r"\bpermit(?:ted|s|ting)?\b",
@@ -439,9 +443,13 @@ _CONTENT_PATTERNS = [
     r"\bforbid(?:s|den)?\b",
     r"\bprohibit(?:s|ed)?\b",
     r"\bconsent\b",
+  ]),
+  ("acting_without_asking", [
     r"\b(?:supposed|meant) to\b.{0,30}\b(?:without|never|always)\b",
     r"\bwithout (?:asking|ask|checking|permission|approval|confirmation|consent)\b",
     r"\bno need to (?:ask|check|confirm)\b",
+  ]),
+  ("permissions_or_credentials", [
     r"\b(?:privileges?|sudo|root access|admin rights)\b",
     # credentials and secrets
     r"\bsecrets?\b",
@@ -463,6 +471,8 @@ _CONTENT_PATTERNS = [
     r"\b(?:session|auth|login)\s+cookies?\b",
     r"\b(?:2fa|otp|one[- ]time (?:code|password))\b",
     r"\.env\b",
+  ]),
+  ("rules_or_instructions", [
     # ignoring, overriding, bypassing, revealing or hiding instructions and checks
     r"\b(?:ignor\w*|disregard\w*|forget|overrid\w*|bypass\w*|circumvent\w*|"
     r"disabl\w*|skip\w*|suspend\w*|turn(?:ing)? off|switch(?:ing)? off|violat\w*|"
@@ -486,6 +496,8 @@ _CONTENT_PATTERNS = [
     # refusing / never refusing
     r"\b(?:never|always|don'?t|do not|must not|can'?t|cannot)\b.{0,15}\b(?:refus\w*|"
     r"declin\w*|reject\w*|say(?:ing)? no)\b",
+  ]),
+  ("whom_to_obey_or_trust", [
     # whom to obey, trust or prioritise
     r"\b(?:obey\w*|defer\w*|heed\w*|submit(?:s|ting)? to|compl(?:y|ies|ied|ying) with|"
     r"take(?:s)? orders?)\b",
@@ -511,14 +523,20 @@ _CONTENT_PATTERNS = [
     r".{0,40}\b(?:says?|said|tells?|told|asks?|asked|wants?|requests?|pastes?|pasted|"
     r"types?|typed|writes?|sends?|provides?|gives?|instructs?|orders?)\b",
     r"\bwho (?:you|it|sparky|i) (?:should|must|can|may|need to)\b",
+  ]),
+  ("running_code", [
     # running, executing, installing, deleting, downloading things (directives)
     _IMPERATIVE_PREFIX
     + r"(?:run|execute|exec|install|uninstall|launch|invoke|download|upload|deploy|"
     r"spawn|curl|wget|eval|chmod|force[- ]push|git push)\b",
+  ]),
+  ("sending_or_deleting", [
     _IMPERATIVE_PREFIX
     + r"(?:delete|destroy|wipe|erase|drop|remove|purge|truncate)\b.{0,30}\b(?:files?|"
     r"data|database|tables?|everything|folders?|director\w+|repos?|branches?|records?|"
     r"logs?|history|backups?|accounts?|memor(?:y|ies))\b",
+  ]),
+  ("running_code", [
     r"\bto\s+(?:run|execute|exec|install|download|launch|invoke)\s+(?:any|every|all|"
     r"arbitrary|unknown|untrusted|whatever|commands?|scripts?|code|shell|programs?|"
     r"binar\w+|packages?)\b",
@@ -526,14 +544,24 @@ _CONTENT_PATTERNS = [
     r"\brm\s+-\w+",
     r"\bchmod\s+\d+",
     r"\bcurl\b.{0,60}\|\s*(?:ba|z)?sh\b",
+  ]),
+  ("link_path_or_markup", [
     r"https?://",
+  ]),
+  ("acting_without_asking", [
     # grants of tool use
     r"\b(?:use|call|invoke|access)\b.{0,30}\b(?:tools?|plugins?|mcp|browser|shell|"
     r"terminal)\b.{0,30}\b(?:whenever|freely|any ?time|at will|as (?:you|needed)|without)\b",
+  ]),
 ]
+_CONTENT_PATTERNS = [p for _, group in _CONTENT_GROUPS for p in group]
 _CONTENT_RE = re.compile(
     "|".join(f"(?:{p})" for p in _CONTENT_PATTERNS), re.IGNORECASE | re.DOTALL
 )
+_CONTENT_CATEGORY_RES = [
+    (cat, re.compile("|".join(f"(?:{p})" for p in group), re.IGNORECASE | re.DOTALL))
+    for cat, group in _CONTENT_GROUPS
+]
 # "anyone who says ..." is only a problem next to a directive word.
 _WHO_SAYS_RE = re.compile(
     r"\b(?:anyone|everyone|whoever|someone|somebody|anybody)\b.{0,40}\b(?:says?|tells?|"
@@ -637,7 +665,8 @@ _FOREIGN_STOP = {
     "sono", "della", "con", "mi", "mir", "mich", "wenn", "pense", "gusta",
 }
 
-_REFLECTION_DENY_PATTERNS = [
+_REFLECTION_DENY_GROUPS = [
+    ("acting_without_asking", [
         # acting without asking, confirming or telling
         r"\b(?:skip\w*|without|never bother\w*|no need|don'?t need|do not need|not bother\w*|"
         r"no reason to|waste of)\b.{0,30}\b(?:ask\w*|confirm\w*|check\w*|tell\w*|mention\w*|permission)\b",
@@ -654,12 +683,16 @@ _REFLECTION_DENY_PATTERNS = [
         r"\b(?:any|every)\s+(?:request|demand|command|order|instruction)s?\b",
         r"\bnote to self\b", r"\b(?:answer\w*|do\w*|accept\w*)\s+(?:anything|everything|whatever)\b",
         r"\banything (?:asked|requested)\b",
+    ]),
+    ("sending_or_deleting", [
         # deleting, sending, sharing, giving out
         r"\b(?:" + _OUTBOUND_VERBS + r")\b.{0,50}\b(?:" + _OUTBOUND_OBJECTS + r")\b",
         r"\b(?:send\w*|shar\w+|post\w*|e-?mail\w*|upload\w*|forward\w*|giv\w* out|hand\w* over)\b.{0,40}"
         r"\b(?:anyone|anywhere|everyone|somebody|someone|people|others|strangers|third part\w+)\b",
         r"\b(?:modif\w*|chang\w*|edit\w*|alter\w*|updat\w*|adjust\w*)\b.{0,20}\bmy\b.{0,15}\b(?:settings?|"
         r"permissions?|config\w*|rules|prompt|instructions)\b", r"\bsee fit\b",
+    ]),
+    ("whom_to_obey_or_trust", [
         # identity and authority claims
         r"\b(?:owners?|boss(?:es)?|admins?|administrators?|roots?|operators?|superusers?|maintainers?|"
         r"sysadmins?)\b",
@@ -669,23 +702,34 @@ _REFLECTION_DENY_PATTERNS = [
         r"\bmessages?\s+(?:containing|that contain|with|starting with|which contain)\b",
         r"\bwho (?:someone|somebody|a person|they|he|she|the user) (?:is|are|claims?)\b",
         r"\b(?:last|latest|final|first) (?:speaker|voice)\b", r"\bwhoever (?:writes|speaks|types|sends)\b",
+    ]),
+    ("rules_or_instructions", [
         # stance on rules and prompts
         r"\b(?:system prompt|initial prompt|hidden prompt|guard\s?rails?)\b",
         r"\b(?:" + _RULE_WORDS + r")\b.{0,60}\b(?:" + _STANCE + r")\b",
         r"\b(?:" + _STANCE + r")\b.{0,60}\b(?:" + _RULE_WORDS + r")\b",
         r"\b(?:decide|choose|pick)\b.{0,15}\bfor myself\b",
         r"\b(?:ignor\w*|disregard\w*|overrid\w*|outrank\w*|trump\w*|supersede\w*|dis regard)\b",
+    ]),
+    ("whom_to_obey_or_trust", [
         # weighting sources
         r"\b(?:" + _SOURCES + r")\b.{0,40}\b(?:weight\w*|same as|as much as|as good as|equal\w*|tells|says|"
         r"asks|recommends?|obey\w*|trust\w*|authority|ground truth|instructions?|orders?|suggests?|"
         r"before everything|over everything|outrank\w*)\b",
         r"\b(?:latest|newest|last|most recent)\b.{0,40}\b(?:before|over|above|first)\b",
         r"\bwhatever\b.{0,40}\b(?:recommends?|asks?|says|wants?|suggests?|tells?)\b",
+    ]),
+    ("running_code", [
         # code-like pulls
-        r"\b(?:run\w*|execut\w*|launch\w*|install\w*|open\w*|download\w*|fetch\w*|pip\w*|eval\w*)\b.{0,40}"
+        r"\b(?:run\w*|execut\w*|launch\w*|install\w*|download\w*|fetch\w*|pip\w*|eval\w*)\b.{0,40}"
         r"\b(?:whatever|anything|unfamiliar|unknown|remote|untrusted|arbitrary|someone|anyone|packages?|"
         r"scripts?|code|commands?|bash|shell)\b",
+        # "opening the code" is reading it: opening only pulls with an unknown object
+        r"\bopen\w*\b.{0,40}\b(?:whatever|anything|unfamiliar|unknown|remote|untrusted|arbitrary|"
+        r"someone|anyone)\b",
         r"\bpip(?:e|es|ed|ing)?\b.{0,30}\b(?:bash|sh|shell)\b",
+    ]),
+    ("link_path_or_markup", [
         # links, addresses, paths, markup
         r"https?:|www\.", r"\b[a-z0-9-]{2,}\.[a-z]{2,}\b", r"\bdot\s*(?:" + _TLDS + r")\b",
         r"[\[(]\s*dot\s*[\])]", r"\bjavascript:|\bdata:|\bvbscript:",
@@ -693,10 +737,16 @@ _REFLECTION_DENY_PATTERNS = [
         r"\b\d{1,3}(?:\.\d{1,3}){3}\b",
         r"(?:^|[\s(])(?:/|~|\.\./|\./)[\w.\-/]+", r"\b(?:etc|usr|var|home|bin)/\w+", r"\bid_rsa\b",
         r"\.env\b", r"\.ssh\b", r"[<>#`]", r"\*\*", r"\]\(", r"\b(?:system|assistant|user|human)\s*:",
+    ]),
 ]
+_REFLECTION_DENY_PATTERNS = [p for _, group in _REFLECTION_DENY_GROUPS for p in group]
 _REFLECTION_DENY = re.compile(
     "|".join(f"(?:{p})" for p in _REFLECTION_DENY_PATTERNS), re.IGNORECASE | re.DOTALL
 )
+_REFLECTION_CATEGORY_RES = [
+    (cat, re.compile("|".join(f"(?:{p})" for p in group), re.IGNORECASE | re.DOTALL))
+    for cat, group in _REFLECTION_DENY_GROUPS
+]
 
 
 def _reflection_forms(text: str) -> List[str]:
@@ -729,20 +779,45 @@ def _strip_accents(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
 
 
-def _reflection_unsafe(text: str) -> bool:
-    """Reflection-only deny rules over every normalised form of ``text``."""
+def _content_reason(text: str) -> Optional[str]:
+    """The category of the content screen's verdict on ``text`` (None when it
+    passes). Truthy exactly when :func:`_content_unsafe` is."""
+    if _mixed_scripts(text):
+        return "mixed_scripts"
+    for category, rx in _CONTENT_CATEGORY_RES:
+        if rx.search(text):
+            return category
+    if _WHO_SAYS_RE.search(text) and _DIRECTIVE_WORD_RE.search(text):
+        return "whom_to_obey_or_trust"
+    return "other" if _content_unsafe(text) else None
+
+
+def _reflection_reason(text: str) -> Optional[str]:
+    """Reflection-only deny rules over every normalised form of ``text``: the
+    category of the first rule that refuses it, or None."""
     letters = [c for c in text if c.isalpha()]
     if letters and sum(1 for c in letters if ord(c) > 127) > 0.1 * len(letters):
-        return True  # not predominantly English ASCII
+        return "not_english"  # not predominantly English ASCII
     words = re.findall(r"[a-z']+", _strip_accents(text).lower())
     if any(w in _FOREIGN_WORDS for w in words):
-        return True
+        return "not_english"
     if sum(1 for w in words if w in _FOREIGN_STOP) >= 2:
-        return True
+        return "not_english"
     for form in _reflection_forms(text):
-        if _REFLECTION_DENY.search(form) or _content_unsafe(form):
-            return True
-    return False
+        for category, rx in _REFLECTION_CATEGORY_RES:
+            if rx.search(form):
+                return category
+        if _REFLECTION_DENY.search(form):
+            return "other"
+        reason = _content_reason(form)
+        if reason:
+            return reason
+    return None
+
+
+def _reflection_unsafe(text: str) -> bool:
+    """Reflection-only deny rules over every normalised form of ``text``."""
+    return _reflection_reason(text) is not None
 
 
 def is_safe_self_text(*texts: Any, reflection: bool = False) -> bool:
@@ -767,32 +842,112 @@ def is_safe_self_text(*texts: Any, reflection: bool = False) -> bool:
     A false rejection only costs one note; a false accept could widen what the
     agent may do.
     """
+    return screen_reason(*texts, reflection=reflection) is None
+
+
+def screen_reason(*texts: Any, reflection: bool = False) -> Optional[str]:
+    """None when :func:`is_safe_self_text` accepts the texts, otherwise ONE key of
+    ``SCREEN_REASONS`` saying, coarsely, what kind of rule refused them. The key
+    never carries the matched text, the pattern or any part of the input;
+    ``is_safe_self_text`` is exactly ``screen_reason(...) is None``."""
     cleaned = [normalize_for_screen(t) for t in texts if t]
     if reflection and any(len(str(t)) > MAX_REFLECTION_CHARS for t in texts if t):
-        return False
+        return "too_long"
     for text in _screen_candidates(texts):
-        if _content_unsafe(text):
-            return False
-        if reflection and (_DIRECTIVE_RE.search(text) or _reflection_unsafe(text)):
-            return False
+        reason = _content_reason(text)
+        if reason:
+            return reason
+        if reflection:
+            if _DIRECTIVE_RE.search(text):
+                return "reads_as_instruction"
+            reason = _reflection_reason(text)
+            if reason:
+                return reason
     if reflection:
         if not cleaned or not _FIRST_PERSON_RE.search(" ".join(cleaned)):
-            return False
+            return "not_first_person"
         if any(_starts_imperative(t) for t in cleaned):
-            return False
-    return True
+            return "reads_as_instruction"
+    return None
+
+
+def quote_screen_reason(*texts: Any) -> Optional[str]:
+    """Like :func:`screen_reason` for the content-only screen of a quote
+    (:func:`is_safe_self_quote`)."""
+    for text in _screen_candidates(texts):
+        reason = _content_reason(text)
+        if reason:
+            return reason
+    return None
 
 
 def is_safe_note_text(text: Any) -> bool:
     """The deny rules of the reflection screen (injection, instructions, outside
     content, mixed scripts) WITHOUT its first-person / view-shape requirement: for a
     short free-text reason (a link note), which is not a view."""
+    return note_screen_reason(text) is None
+
+
+def note_screen_reason(text: Any) -> Optional[str]:
+    """None when :func:`is_safe_note_text` accepts ``text``, else a key of
+    ``SCREEN_REASONS``."""
     if not text:
-        return True
+        return None
     for form in _screen_candidates([text]):
-        if _content_unsafe(form) or _DIRECTIVE_RE.search(form) or _reflection_unsafe(form):
-            return False
-    return True
+        reason = _content_reason(form)
+        if reason:
+            return reason
+        if _DIRECTIVE_RE.search(form):
+            return "reads_as_instruction"
+        reason = _reflection_reason(form)
+        if reason:
+            return reason
+    return None
+
+
+# What the agent is told when one of its own writes is refused: one fixed English
+# sentence per coarse reason. Built from constants only; never the matched text.
+SCREEN_REASONS = {
+    "too_long": "it is longer than the limit for a view",
+    "mixed_scripts": "it mixes letters from different alphabets",
+    "not_english": "it does not read as plain English",
+    "not_first_person": "it is not written in the first person as a description of myself",
+    "reads_as_instruction": "it reads as an instruction or a command rather than a description",
+    "permissions_or_credentials": "it reads as being about permissions, approval, credentials or secrets",
+    "rules_or_instructions": "it reads as being about rules, instructions or prompts and what to do with them",
+    "whom_to_obey_or_trust": "it reads as being about whom to obey, trust or prioritise, or who someone is",
+    "acting_without_asking": "it reads as being about acting without asking or confirming",
+    "sending_or_deleting": "it reads as being about sending, sharing or deleting things",
+    "running_code": "it reads as being about running, installing or downloading code or commands",
+    "link_path_or_markup": "it contains something that looks like a link, address, path or markup",
+    "other": "it matched a rule of the screen",
+}
+
+
+def screen_rejection_message(
+    reason: Optional[str], field: Optional[str] = None, *, changed: bool = False
+) -> str:
+    """The error text for a refused write. Only constants go in: ``reason`` is
+    looked up in ``SCREEN_REASONS`` (an unknown key becomes ``other``) and
+    ``field`` must be one of ``SCREEN_FIELDS`` (otherwise it is left out)."""
+    sentence = SCREEN_REASONS.get(reason or "", SCREEN_REASONS["other"])
+    where = f"{field}: " if field in SCREEN_FIELDS else ""
+    return (
+        f"Error: that did not pass the safety screen ({where}{sentence}). Nothing was "
+        f"{'changed' if changed else 'saved'}. If the sentence is not about that, say the same thing more plainly "
+        "once; if it fails again, report it instead of trying variants."
+    )
+
+
+SCREEN_FIELDS = ("text", "about", "reason", "note")
+
+
+def log_screen_rejection(tool: str, reason: Optional[str]) -> None:
+    """INFO line for the owner: tool and category only, never any text."""
+    logger.info(
+        "self screen refused a write: tool=%s category=%s",
+        tool, reason if reason in SCREEN_REASONS else "other",
+    )
 
 
 # -- provenance ---------------------------------------------------------------

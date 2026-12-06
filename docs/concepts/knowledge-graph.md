@@ -318,6 +318,8 @@ himself (the `reflect` tool, or a view quoted from his own reply) in an attended
 `SPARKY_SELF_MIN_EVIDENCE` distinct threads (default 2). A node that fails the
 safety screen is never active, whatever is stored.
 
+**Why a write was refused.** When the screen refuses something Sparky wrote himself (`reflect`, `remember` about himself, a retire reason, a link note), the tool error names one coarse reason from a fixed set (`too_long`, `mixed_scripts`, `not_english`, `not_first_person`, `reads_as_instruction`, `permissions_or_credentials`, `rules_or_instructions`, `whom_to_obey_or_trust`, `acting_without_asking`, `sending_or_deleting`, `running_code`, `link_path_or_markup`, `other`) as a fixed English sentence, plus the field that failed (`text`, `reason`, `note`). It never repeats the text, the matched words or the rule, and it tells Sparky to say the same thing more plainly once and otherwise report the refusal. `screen_reason()` in `self_model.py` derives the key from the same rules as `is_safe_self_text` (which is exactly `screen_reason(...) is None`), so the verdict never depends on the category. Each such refusal is logged at INFO with the tool name and the category only (`self screen refused a write: tool=reflect category=running_code`), so false-positive rates can be read from the logs. The background compiler's silent drops, read-time hiding and anything shown to another user are unchanged and carry no reason.
+
 **Outside content never makes an active view.** Untrusted text (a fetched page, a
 search result, a user MCP tool, a sub-agent, shell output) must not be able to talk
 Sparky into a standing view of himself. So:

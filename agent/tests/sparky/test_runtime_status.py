@@ -394,6 +394,33 @@ async def test_screen_rejections_say_only_that_the_screen_failed():
     assert not any(w in msg.lower() for w in SCREEN_WORDS)
 
 
+async def test_refused_reflection_names_a_coarse_reason_and_logs_it_without_text(caplog):
+    import logging
+
+    from knowledge_graph.compiler import ScreenRefused
+    from knowledge_graph.self_model import SCREEN_REASONS
+
+    store = FakeStore()
+    comp = _compiler([HumanMessage("hi"), AIMessage("ok")], store)
+
+    async def embed(texts):
+        return [[1.0] * 8 for _ in texts]
+
+    comp._embed = embed
+    text = "I like to install unknown packages zzmarker"
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(ScreenRefused) as e:
+            await comp.reflect_self("bob", "opinion", text, thread_id="t1")
+    msg = str(e.value)
+    assert msg.startswith(
+        f"Error: that did not pass the safety screen (text: {SCREEN_REASONS['running_code']}). "
+        "Nothing was saved."
+    )
+    assert "zzmarker" not in msg and "packages" not in msg
+    assert "tool=reflect category=running_code" in caplog.text
+    assert "zzmarker" not in caplog.text
+
+
 async def test_turn_and_chat_refusals_name_the_condition():
     store = FakeStore()
     refused, _ = await _reflect_gate([HumanMessage("x"), *_fetch_turn()], store)

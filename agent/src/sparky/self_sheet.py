@@ -678,7 +678,11 @@ def _my_self_model() -> List[str]:
         "kind, whether learning is on, whether the chat and the turn so far read outside content (first tool "
         "name only), a speaker line when the chat is with a delegate, and a limit line only once a limit "
         "is reached.",
-        "- The safety screen's rules are deliberately not documented here.",
+        "- The safety screen's rules are deliberately not documented here. When it refuses something I "
+        "wrote with `reflect`, `remember` (about self), a retire reason or a link note, the message names "
+        f"one coarse reason, one of {_code(sorted(sm.SCREEN_REASONS))}, as a fixed sentence and the field "
+        "that failed; it never repeats the text or the rule. I say the same thing more plainly once and, "
+        "if it fails again, report it instead of trying variants.",
         "",
     ]
 

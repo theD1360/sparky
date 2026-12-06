@@ -46,7 +46,11 @@ from knowledge_graph.self_model import (
     parse_link_relation,
     self_max_links,
     self_max_links_per_turn,
-    is_safe_note_text,
+    log_screen_rejection,
+    note_screen_reason,
+    SCREEN_REASONS,
+    screen_reason,
+    screen_rejection_message,
     can_retire,
     confirm_line,
     is_retired,
@@ -828,7 +832,7 @@ async def remember_memory(
             try:
                 saved = await compiler.remember_self(user_id, fact, thread_id=thread_id)
             except CompileError as e:
-                return f"Error: {e}."
+                return _screen_text(e) or f"Error: {e}."
             who = saved.get("delegate")
             if who:
                 told = "a delegate" if who == DELEGATE_GENERIC_NAME else who
@@ -990,7 +994,7 @@ async def reflect_memory(
                 user_id, kind, text, about=about, thread_id=thread_id, **extra
             )
         except CompileError as e:
-            return f"Error: {e}."
+            return _screen_text(e) or f"Error: {e}."
         if saved.get("retired_unchanged"):
             return (
                 "That view is one I retired (it is kept with its date); nothing was "
@@ -1041,6 +1045,13 @@ _LINK_VERBS = {
     "SUPPORTS": "supports", "IN_TENSION_WITH": "is in tension with",
     "REFINES": "refines", "EXAMPLE_OF": "is an example of",
 }
+
+
+def _screen_text(error: Exception) -> Optional[str]:
+    """The complete tool error of a refused self write (constants only), else None."""
+    from knowledge_graph.compiler import ScreenRefused
+
+    return str(error) if isinstance(error, ScreenRefused) else None
 
 
 def _link_words(relation: str, outgoing: bool = True) -> str:
@@ -1169,6 +1180,8 @@ async def _link_views_body(
                 f"'{LINK_REMOVE}' to remove the links between two views. Nothing was changed."
             )
     note = " ".join((note or "").split())
+    raw_note = note
+    note_why = None
     note_dropped = False
     if note and removing:
         note = ""
@@ -1178,9 +1191,11 @@ async def _link_views_body(
                 f"Error: the note is too long; keep it under {MAX_LINK_NOTE_CHARS} "
                 "characters. Nothing was changed."
             )
-        if not is_safe_note_text(note):
+        note_why = note_screen_reason(note)
+        if note_why:
             note = ""
             note_dropped = True
+            log_screen_rejection("link_views", note_why)
     try:
         store = store or _default_store()
         compiler = compiler or _default_compiler(store, embedder)
@@ -1231,9 +1246,13 @@ async def _link_views_body(
             )
         if status not in ("created", "updated"):
             return "Error: one of those views is not in my self-model. Nothing was changed."
-        kept = " The note was not kept (it did not pass the safety screen)." if (
-            note_dropped or res.get("note_dropped")
-        ) else ""
+        kept = ""
+        if note_dropped or res.get("note_dropped"):
+            if not note_why:
+                note_why = note_screen_reason(raw_note)
+                log_screen_rejection("link_views", note_why)
+            sentence = SCREEN_REASONS.get(note_why or "", SCREEN_REASONS["other"])
+            kept = f" The note was not kept (note: it did not pass the safety screen; {sentence})."
         if status == "created":
             return f"Linked: {ha} {_link_words(rel, True)} {hb}.{kept}"
         return (
@@ -1630,11 +1649,10 @@ async def _forget_self_items(
                 f"Error: the reason is too long; keep it under {MAX_RETIRE_REASON_CHARS} "
                 "characters. Nothing was changed."
             )
-        if not is_safe_self_text(reason, reflection=True):
-            return (
-                "Error: that reason did not pass the safety screen. Nothing was "
-                "changed (retry with a different short reason, or none)."
-            )
+        why = screen_reason(reason, reflection=True)
+        if why:
+            log_screen_rejection("retire", why)
+            return screen_rejection_message(why, "reason", changed=True)
     plain = query.strip()
     if node_id is not None:
         found = await store.find_self(user_id, node_id=node_id)
