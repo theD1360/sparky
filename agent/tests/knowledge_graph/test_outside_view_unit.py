@@ -208,6 +208,25 @@ async def test_scheduled_speaker_delegate_and_learning_off_chats_are_left_out_an
 
 
 @pytest.mark.asyncio
+async def test_a_chat_opening_like_a_delegate_is_left_out_without_a_delegate_flag():
+    """A chat from before the delegate flag existed: its first user line decides."""
+    chats = [{"chat_id": "keep"}, {"chat_id": "old_delegate"}]
+    delegate_convo = [
+        HumanMessage("Claude here, working for the owner. A few questions."),
+        AIMessage("Sure, ask away. " + QUOTE),
+    ]
+    excluded = {}
+    got = await _load(
+        chats,
+        {"keep": convo(1), "old_delegate": delegate_convo},
+        store=FakeStore(delegates=set()),  # no flag stored for either chat
+        excluded=excluded,
+    )
+    assert [t.chat_id for t in got] == ["keep"]
+    assert excluded == {"delegate": 1}
+
+
+@pytest.mark.asyncio
 async def test_fewer_than_three_usable_chats_stores_nothing_and_says_so():
     calls = []
 

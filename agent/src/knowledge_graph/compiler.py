@@ -70,6 +70,10 @@ from knowledge_graph.self_model import (
     MAX_LINK_NOTE_CHARS,
     MAX_REFLECTION_CHARS,
     is_safe_note_text,
+    log_screen_rejection,
+    quote_screen_reason,
+    screen_reason,
+    screen_rejection_message,
     self_max_links,
     SELF_TAINT_KEY_PREFIX,
     is_reflection_type,
@@ -132,6 +136,17 @@ RememberClassifier = Callable[[str, str], Awaitable[Any]]
 
 class CompileError(Exception):
     """Raised when a checkpoint cannot be compiled."""
+
+
+class ScreenRefused(CompileError):
+    """A write the agent made for itself was refused by the self-model safety
+    screen. ``str(e)`` is the complete tool error (constants only, never any part
+    of the refused text); the category is logged at INFO with the tool name."""
+
+    def __init__(self, tool: str, reason: Optional[str], field: Optional[str] = None):
+        log_screen_rejection(tool, reason)
+        self.reason = reason
+        super().__init__(screen_rejection_message(reason, field))
 
 
 MAX_REMEMBER_CHARS = 700
@@ -2897,6 +2912,9 @@ class GraphCompiler:
             }
         ).normalized()
         if not delta.self_nodes:
+            reason = screen_reason(label, fact) or quote_screen_reason(fact[:300])
+            if reason:
+                raise ScreenRefused("remember", reason)
             raise CompileError("that did not pass the safety screen, so nothing was saved")
         node = delta.self_nodes[0]
         if delegate:
@@ -3181,6 +3199,9 @@ class GraphCompiler:
             raw["about"] = [{"name": about, "kind": "other"}]
         delta = GraphDelta.model_validate({"self_nodes": [raw]}).normalized()
         if not delta.self_nodes:
+            reason = screen_reason(label, view, reflection=True) or quote_screen_reason(view)
+            if reason:
+                raise ScreenRefused("reflect", reason, "text")
             raise CompileError("that did not pass the safety screen, so nothing was saved")
         node = delta.self_nodes[0]
         node.speaker = "assistant"
