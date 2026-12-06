@@ -45,6 +45,7 @@ from ..chat_models import (
     split_model_name,
 )
 from ..context_assembler import SAFETY_DIRECTIVES
+from ..runtime_status import CURRENT_TURN_STATUS
 from ..gemini_schema import (
     gemini_automatic_function_calling_kwarg,
     tools_with_gemini_safe_arg_schemas,
@@ -133,8 +134,10 @@ class TurnContextMiddleware(AgentMiddleware):
     """
 
     @staticmethod
-    def _with_context(request: ModelRequest) -> ModelRequest:
+    def _with_context(request: ModelRequest, status: str = "") -> ModelRequest:
         context = _TURN_SYSTEM_CONTEXT.get()
+        if status:
+            context = f"{context}\n\n{status}" if context else status
         if not context:
             return request
         existing = (
@@ -158,7 +161,14 @@ class TurnContextMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        return await handler(self._with_context(request))
+        # The status lines are rebuilt for every model call from the messages this
+        # call carries (so they see tool calls made earlier in the same turn). They
+        # live only in the request, like the rest of the context.
+        status = ""
+        source = CURRENT_TURN_STATUS.get()
+        if source is not None:
+            status = await source.render(request.messages)
+        return await handler(self._with_context(request, status))
 
 
 class TurnResponse:

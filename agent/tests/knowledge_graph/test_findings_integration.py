@@ -141,7 +141,7 @@ async def test_learning_off_for_the_chat_refuses(store, db_manager, turn):
     try:
         turn("alice", "nolearn")
         out = await tools_for(store, unit(0))["note_finding"].ainvoke(ARGS)
-        assert out.startswith("Error") and "learning is switched off" in out
+        assert out.startswith("Error") and "learning is off" in out
         assert await store.count_findings("alice") == 0
     finally:  # other tests count the chats of the test database
         async with db_manager.get_session() as s:

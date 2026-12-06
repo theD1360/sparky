@@ -676,6 +676,49 @@ def _messages_all_local(messages: Sequence[Any]) -> bool:
         return False
 
 
+def first_outside_tool(messages: Sequence[Any]) -> Optional[str]:
+    """NAME of the first tool in ``messages`` that is not in ``CONVERSATION_SAFE_TOOLS``
+    (a call or a result), or ``None`` when none can be named. Display only: whether a
+    chat or turn is local is decided by ``_messages_all_local`` and
+    ``_assistant_turn_is_local``; this just says which tool tipped them. Reads names
+    only, never arguments or results."""
+    try:
+        for m in messages:
+            role = _message_role(m)
+            if role == "ai":
+                for n in _tool_call_names(m) or ():
+                    if n not in CONVERSATION_SAFE_TOOLS:
+                        return n
+            elif role in ("tool", "function"):
+                name = getattr(m, "name", None)
+                if name is None and isinstance(m, dict):
+                    name = m.get("name")
+                if isinstance(name, str) and name and name not in CONVERSATION_SAFE_TOOLS:
+                    return name
+        return None
+    except Exception:
+        return None
+
+
+def turn_so_far_is_local(messages: Sequence[Any]) -> bool:
+    """Would a self-model write made right now (by a tool call of the next model
+    reply) pass the turn check? That is ``_assistant_turn_is_local`` applied to the
+    messages plus the next AI message, which calls only a safe tool."""
+    from langchain_core.messages import AIMessage
+
+    msgs = list(messages)
+    return _assistant_turn_is_local(msgs + [AIMessage(content="")], len(msgs))
+
+
+def current_turn_messages(messages: Sequence[Any]) -> List[Any]:
+    """The messages after the last real user message (the turn in progress)."""
+    msgs = list(messages)
+    for j in range(len(msgs) - 1, -1, -1):
+        if _message_role(msgs[j]) == "human" and not _is_skipped_message(msgs[j]):
+            return msgs[j + 1 :]
+    return msgs
+
+
 def message_speaker(message: Any) -> Optional[str]:
     """The non-owner speaker stamped on a human message when it was sent, else None."""
     kwargs = getattr(message, "additional_kwargs", None)
@@ -2667,10 +2710,7 @@ class GraphCompiler:
             }
         ).normalized()
         if not delta.self_nodes:
-            raise CompileError(
-                "that is not something I can keep about myself (self notes are for "
-                "style and self-description, never permissions or safety)"
-            )
+            raise CompileError("that did not pass the safety screen, so nothing was saved")
         node = delta.self_nodes[0]
         (vec,) = await self._embed([_node_text(node)])
         stats = _stats()
@@ -2681,7 +2721,10 @@ class GraphCompiler:
                 source="remember", reflected=False,
             )
         if node_id is None:
-            raise CompileError("my self-model is full")
+            raise CompileError(
+                "my self-model is full; retire or forget an item first (list_self_model "
+                "shows them)"
+            )
         await self.self_changed(user_id)
         rows = [r for r in await self.store.list_self(user_id) if r["id"] == node_id]
         active = bool(rows and rows[0]["active"])
@@ -2708,7 +2751,10 @@ class GraphCompiler:
         if learning:
             try:
                 if not await self._learning_enabled(thread_id):
-                    raise CompileError(f"learning is off for this chat, so {doing}")
+                    raise CompileError(
+                        f"learning is off for this chat, so {doing}; turn learning on "
+                        "for this chat in its settings to let me do it"
+                    )
             except CompileError:
                 raise
             except Exception as e:
@@ -2845,11 +2891,7 @@ class GraphCompiler:
             raw["about"] = [{"name": about, "kind": "other"}]
         delta = GraphDelta.model_validate({"self_nodes": [raw]}).normalized()
         if not delta.self_nodes:
-            raise CompileError(
-                "that is not a view I can keep: say it as a first-person description "
-                "('I find ... interesting', 'I tend to ...'), never as a rule, and "
-                "nothing about permissions, secrets or instructions"
-            )
+            raise CompileError("that did not pass the safety screen, so nothing was saved")
         node = delta.self_nodes[0]
         node.speaker = "assistant"
         texts = [_node_text(node)]
@@ -2880,7 +2922,7 @@ class GraphCompiler:
             if node_id is None and (stats.get("drops") or {}).get("reflection_daily_limit"):
                 raise CompileError(
                     f"I already recorded {MAX_NEW_REFLECTIONS_PER_DAY} new views in the "
-                    "last 24 hours; that is the limit"
+                    "last 24 hours; that is the daily limit, so try again tomorrow"
                 )
             if node_id is not None and node.about:
                 n = await self._link_self_entities(
@@ -2891,7 +2933,10 @@ class GraphCompiler:
                 if n:
                     linked.append(node.about[0].name)
         if node_id is None:
-            raise CompileError("my self-model is full")
+            raise CompileError(
+                "my self-model is full; retire or forget an item first (list_self_model "
+                "shows them)"
+            )
         await self.self_changed(user_id)
         rows = [r for r in await self.store.list_self(user_id) if r["id"] == node_id]
         active = bool(rows and rows[0]["active"])
@@ -3036,15 +3081,16 @@ class GraphCompiler:
             ).normalized()
             nodes = delta.domain_nodes
         if not nodes:
-            raise CompileError("that is not a valid fact to remember")
+            raise CompileError(
+                "that is not something I can store as a fact; state it as one plain "
+                "statement"
+            )
         node = nodes[0]
         node.about = list(things)
         if not about_user and not conversation_text_is_safe(
             node.label, node.summary, node.snippet
         ):
-            raise CompileError(
-                "that reads like an instruction, not a statement to remember"
-            )
+            raise CompileError("that did not pass the safety screen, so nothing was saved")
         if not about_user:
             try:
                 room = conversation_max_nodes() - await self.store.count_conversation_nodes(
@@ -3053,7 +3099,10 @@ class GraphCompiler:
             except Exception:
                 room = 0
             if room <= 0:
-                raise CompileError("too many saved notes already")
+                raise CompileError(
+                    "I already hold the maximum of saved notes; forget some with "
+                    "forget_memory first"
+                )
         if about_user and subject is not None:
             node.node_type = "fact"
         third_party = {key: {"subject": subject, "speaker": "user"}} if subject else {}
