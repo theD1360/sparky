@@ -128,4 +128,6 @@ nav:
       - Web UI server state: development/web-ui-server-state.md
       - Design system: development/design-system.md
       - Brain page internals: development/brain-internals.md
+      - "Planning (design proposal)": development/planning-design.md
+      - "Skills (design proposal)": development/skills-design.md
   - Glossary: glossary.md
