@@ -29,6 +29,9 @@ export const qk = {
     taskId === undefined ? ['scheduled-task-runs', userId] : ['scheduled-task-runs', userId, taskId],
   scheduledTaskRunFeed: (userId) => ['scheduled-task-feed', userId],
   scheduledTaskPreview: (schedule) => ['scheduled-task-preview', schedule],
+  /** The user's skills (built-in, server and their own). `skill` is one skill's text and file list. */
+  skills: (userId) => ['skills', userId],
+  skill: (userId, source, name) => ['skills', userId, 'item', source, name],
   /** The user's uploaded documents. */
   documents: (userId) => ['documents', userId],
   document: (userId, id) => ['documents', userId, 'item', id],

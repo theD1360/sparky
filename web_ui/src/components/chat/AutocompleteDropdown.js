@@ -64,6 +64,11 @@ const AutocompleteDropdown = React.memo(function AutocompleteDropdown({ id, item
         >
           <Box component="span" sx={{ fontFamily: 'var(--sp-font-mono)', fontSize: 13, color: 'text.primary' }}>
             {labelOf(item)}
+            {item.kind === 'skill' ? (
+              <Box component="span" sx={{ ml: 1, fontFamily: 'var(--sp-font-sans)', fontSize: 11, color: 'text.muted' }}>
+                skill
+              </Box>
+            ) : null}
           </Box>
           {item.description ? (
             <Box

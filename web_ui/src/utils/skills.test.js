@@ -1,0 +1,80 @@
+import { splitSkillMd, formatBytes, originLabel, skillNote, buildSlashItems } from './skills';
+
+describe('splitSkillMd', () => {
+  test('separates the frontmatter from the body', () => {
+    const { front, body } = splitSkillMd('---\nname: a\ndescription: b\n---\n\n# Title\ntext');
+    expect(front).toBe('name: a\ndescription: b');
+    expect(body).toBe('\n# Title\ntext');
+  });
+
+  test('a file without frontmatter is all body', () => {
+    expect(splitSkillMd('# Just text')).toEqual({ front: '', body: '# Just text' });
+    expect(splitSkillMd(undefined)).toEqual({ front: '', body: '' });
+  });
+
+  test('handles CRLF line endings', () => {
+    const { front, body } = splitSkillMd('---\r\nname: a\r\n---\r\nbody');
+    expect(front).toBe('name: a');
+    expect(body).toBe('body');
+  });
+});
+
+test('formatBytes', () => {
+  expect(formatBytes(0)).toBe('0 B');
+  expect(formatBytes(512)).toBe('512 B');
+  expect(formatBytes(1536)).toBe('1.5 KB');
+  expect(formatBytes(20 * 1024)).toBe('20 KB');
+  expect(formatBytes(3 * 1024 * 1024)).toBe('3.0 MB');
+});
+
+test('originLabel names where a skill came from', () => {
+  expect(originLabel({ source: 'built-in' })).toBe('Built-in');
+  expect(originLabel({ source: 'server' })).toBe('Server');
+  expect(originLabel({ source: 'user', origin: 'upload', source_ref: 'x.zip' })).toBe('Uploaded from x.zip');
+  expect(originLabel({ source: 'user', origin: 'editor' })).toBe('Written here');
+  expect(originLabel({ source: 'user', origin: 'sparky' })).toBe('Drafted by Sparky');
+});
+
+describe('skillNote', () => {
+  const builtIn = { source: 'built-in', name: 'deep-dive', enabled: true, in_prompt: false, overridden_by: 'user' };
+  const mine = { source: 'user', name: 'deep-dive', enabled: true, in_prompt: true, overridden_by: null };
+
+  test('says what replaces a skill and what a skill replaces', () => {
+    expect(skillNote(builtIn, [builtIn, mine])).toBe('Replaced by your own skill of the same name');
+    expect(skillNote(mine, [builtIn, mine])).toBe('Replaces the built-in skill of the same name for you');
+  });
+
+  test('says why an enabled skill is left out', () => {
+    expect(skillNote({ source: 'user', name: 'x', enabled: true, in_prompt: false, overridden_by: null })).toMatch(/too many/);
+    expect(skillNote({ source: 'user', name: 'x', enabled: true, refused: true })).toMatch(/admin/);
+  });
+
+  test('is empty when there is nothing to say', () => {
+    expect(skillNote({ source: 'built-in', name: 'a', enabled: true, in_prompt: true })).toBe('');
+    expect(skillNote({ source: 'user', name: 'a', enabled: false, in_prompt: false })).toBe('');
+  });
+});
+
+describe('buildSlashItems', () => {
+  const prompts = [
+    { name: 'ask', description: 'Ask' },
+    { name: 'deep_dive', description: 'Prompt version' },
+  ];
+
+  test('lists usable skills first, with descriptions, then prompts', () => {
+    const skills = [
+      { name: 'deep-dive', description: 'Explore a topic', enabled: true, in_prompt: true },
+      { name: 'off', description: 'Not on', enabled: false, in_prompt: false },
+      { name: 'too-many', description: 'Left out', enabled: true, in_prompt: false },
+    ];
+    expect(buildSlashItems(prompts, skills)).toEqual([
+      { name: 'deep-dive', description: 'Explore a topic', kind: 'skill' },
+      { name: 'ask', description: 'Ask' },
+    ]);
+  });
+
+  test('a prompt keeps its place when no skill has its name', () => {
+    expect(buildSlashItems(prompts, [])).toEqual(prompts);
+    expect(buildSlashItems(undefined, undefined)).toEqual([]);
+  });
+});

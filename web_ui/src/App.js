@@ -35,6 +35,8 @@ import { applyResourceEvent } from './query/resourceEvents';
 import { addOptimisticRow, chatSpeaker, isLearningEnabled, removeOptimisticRow, setModelInList } from './query/chatCache';
 import { useChats } from './query/hooks/useChats';
 import { useModels } from './query/hooks/useModels';
+import { useSkills } from './query/hooks/useSkills';
+import { buildSlashItems } from './utils/skills';
 import {
   useRenameChat,
   useArchiveChat,
@@ -151,6 +153,8 @@ function App({ onAppearanceChange }) {
   const [toolResults, setToolResults] = useState([]);
   const [showArchivedChats, setShowArchivedChats] = useState(false);
   const { active: userChats, archived: archivedChats } = useChats({ archivedOpen: showArchivedChats });
+  // Enabled skills join the MCP prompts in the slash menu (a skill wins over a prompt of the same name).
+  const { skills: userSkills } = useSkills();
   const [currentModel, setCurrentModel] = useState('');
   const [draftModel, setDraftModel] = useState(null); // model picked before the chat exists
   const [modelUpdating, setModelUpdating] = useState(false);
@@ -1473,7 +1477,7 @@ function App({ onAppearanceChange }) {
     
     if (text.startsWith('/')) {
       const query = text.substring(1).toLowerCase();
-      const filtered = (prompts || []).filter(p => 
+      const filtered = buildSlashItems(prompts, userSkills).filter(p => 
         p && p.name && (
           p.name.toLowerCase().includes(query) || 
           (p.description && p.description.toLowerCase().includes(query))
@@ -1503,7 +1507,7 @@ function App({ onAppearanceChange }) {
     
     setAutocompleteType(null);
     setAutocompleteItems([]);
-  }, [prompts, resources]);
+  }, [prompts, userSkills, resources]);
 
   const handleInputChange = (event) => {
     const value = event.target.value;
