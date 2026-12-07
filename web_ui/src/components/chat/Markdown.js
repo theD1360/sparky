@@ -6,6 +6,8 @@ import { Box, IconButton } from '@mui/material';
 import { ContentCopy as CopyIcon, Check as CheckIcon } from '@mui/icons-material';
 import { copyText } from './clipboard';
 import { announce } from './announce';
+import remarkCitations from './remarkCitations';
+import CitationChip from './CitationChip';
 
 const nodeText = (node) => {
   if (node === null || node === undefined || typeof node === 'boolean') return '';
@@ -61,6 +63,14 @@ const components = {
     </a>
   ),
 };
+
+const citationComponents = {
+  ...components,
+  'sparky-cite': ({ file, passage }) => <CitationChip file={file} passage={passage} />,
+};
+
+const plugins = [remarkGfm, remarkBreaks];
+const citationPlugins = [remarkGfm, remarkBreaks, remarkCitations];
 
 const proseSx = {
   fontSize: 15,
@@ -151,11 +161,12 @@ const proseSx = {
   '& img': { maxWidth: '100%' },
 };
 
-/** Styled markdown prose. Used for assistant answers only. */
-const Markdown = React.memo(function Markdown({ children, sx }) {
+/** Styled markdown prose. Used for assistant answers and reports; `citations` turns `[file.md §2]` into links (assistant text only). */
+const Markdown = React.memo(function Markdown({ children, sx, citations = false }) {
   return (
     <Box sx={{ ...proseSx, ...sx }}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={components}>
+      <ReactMarkdown remarkPlugins={citations ? citationPlugins : plugins}
+        components={citations ? citationComponents : components}>
         {children || ''}
       </ReactMarkdown>
     </Box>
