@@ -667,3 +667,15 @@ async def test_unreadable_taint_fallback_hides_private_notes(db_manager):
         {"thread_id": "t", "source_urls": ["https://x.test"], "snippet": ""})
     out = await s.domain_context(V, user_id=A)
     assert [n["id"] for n in out] == [shared]  # cited still served; private hidden
+
+
+async def test_private_note_re_emitted_under_its_exact_label_merges(store, db_manager):
+    await compile_as(store, A, delta(node(label="Stigmergy")))
+    await compile_as(  # a far-away vector: only the exact label can match
+        store, A, delta(node(label=" stigmergy ", summary="pheromone evaporation")),
+        thread="again", vec=unit(9))
+    mine = [r for r in await domain_rows(db_manager) if r["user_id"] == A]
+    assert len(mine) == 1
+    assert await store.find_mentioned_private_labels(
+        A, "how does this connect to the STIGMERGY lesson") == ["Stigmergy"]
+    assert await store.find_mentioned_private_labels(B, "stigmergy") == []
