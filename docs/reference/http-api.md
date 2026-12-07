@@ -85,6 +85,23 @@ The document library: files you upload for Sparky to search and cite. Every rout
 
 `source` is `uploaded` (from `POST /api/documents`), `generated` (written by Sparky with its `save_document` tool) or `chat_upload` (attached to a message). The API cannot set it. The size limit is checked from the `Content-Length` header before the body is read, so an oversized upload is a `413` without being parsed. A chunked request with no `Content-Length` is only caught after it is read, so put a body-size limit on any reverse proxy.
 
+## Skills `/api/skills`
+
+Agent Skills (see [Skills](../user-guide/skills.md)). Every route needs a token and sees only your own skills; someone else's skill, an unknown skill and an unknown source are all a `404`. `{source}` is `built-in`, `server` or `user`.
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/skills` | token | Every skill you can see, built-in, server and yours: `[{name, description, source, enabled, in_prompt, overridden_by, refused, files, bytes, ...}]`. `enabled` is your own switch. `in_prompt` says Sparky sees it in its skill list; `overridden_by` is the source of the skill that replaces it for you (or `null`); `refused` marks a skill of yours that an admin does not let replace a built-in or server skill. Your own skills also have `origin` (`upload`, `editor`), `source_ref` (the file name), `allow_unattended`, `version` and `updated_at`. |
+| `GET /api/skills/{source}/{name}` | token | The list item plus `skill_md` (the text of `SKILL.md`) and `file_list` (`[{path, size}]`). |
+| `GET /api/skills/{source}/{name}/files/{path}` | token | One file of the skill. Text is sent as `text/plain` and images with their type, with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. `404` for a path outside the skill. |
+| `POST /api/skills/import` | token | A preview; nothing is saved. Multipart, field `file` (`.zip`, `.skill` or `SKILL.md`, at most 10 MB), or JSON `{name, description, body, files?}` from the editor (`files` is `{path: text}`). Returns `{name, description, skill_md, files, warnings, source, source_ref, total_bytes, replaces, exists}`: `replaces` is the built-in or server skill the new one would replace for you, `exists` says you already have the name. `422` with the reason for an invalid skill (frontmatter, name, size or count limits, a symlink, an unsafe path, an encrypted or damaged archive, more than one skill), `413` over 10 MB. |
+| `POST /api/skills` | token | Save a reviewed skill, switched off. Send the same body as the import. Validated again. `201` with the list item; `409` when you already have the name, or an admin does not allow replacing a built-in or server skill; `422` and `413` as for the import. |
+| `PUT /api/skills/user/{name}` | token | Edit one of your skills (a new `version`). JSON `{skill_md}` (the whole file) or `{description, body}`, and optionally `files` (`{path: text}`; `null` deletes a supporting file). The name cannot change (`422`). Returns the item with its text. |
+| `PATCH /api/skills/{source}/{name}` | token | `{enabled?, allow_unattended?}` for you. For a built-in or server skill `enabled` is your own preference. `allow_unattended` is only for your own skills (`422` otherwise). `409` when turning a skill on would pass `SPARKY_SKILLS_MAX`. Returns the item. |
+| `DELETE /api/skills/user/{name}` | token | Delete one of your skills and its files. Returns `{deleted: true, name}`. |
+
+The agent re-reads skills at the start of every turn, so a change applies from your next message in every chat. Uploads are read in memory: symlinks, paths that leave the folder and archives that unpack to more than 5 MB are refused. As for documents, the upload size is checked from `Content-Length` before the body is parsed.
+
 ## Personal MCP servers `/api/user/{user_id}/mcp`
 
 | Method and path | Auth | Purpose |

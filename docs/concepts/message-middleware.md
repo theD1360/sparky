@@ -40,7 +40,11 @@ A read error is appended as `[Error fetching resource ...]`. An `@word` that mat
 
 ## CommandPromptMiddleware
 
-A message of the form `/<command> <input>` is looked up among the prompts of your MCP servers. The command name is letters, digits and `_`. If a prompt with that name exists, Sparky renders the prompt and sends the result to the model in place of your message.
+A message of the form `/<command> <input>` is looked up first among your enabled [skills](../user-guide/skills.md) and then among the prompts of your MCP servers.
+
+**Skills first.** If the command is the name of a skill that is on for you (lowercase letters, digits and hyphens), the skill is *pinned* for the turn: Sparky adds its `SKILL.md` to the conversation before the model call and your text after the command is sent as the message (with no text, the message is "Use the 'name' skill."). The turn's tool list shows **Used skill: name**. A skill wins over a prompt of the same name, and `/deep_dive` finds the skill `deep-dive`, so the built-in skills take over `deep_dive` and `solve_problem` and take plain text instead of `concept_name=...`. The prompts of the `knowledge` server are still there and still work for any name no skill claims. If a skill lookup fails, the message goes on as an ordinary command.
+
+If no skill matches, the command is looked up among the prompts of your MCP servers. The command name is letters, digits and `_`. If a prompt with that name exists, Sparky renders the prompt and sends the result to the model in place of your message.
 
 - **Arguments.** If the input contains `=`, each `key=value` token becomes a named argument. Otherwise the whole input is passed as a single argument named `input`.
 - **Unknown command.** The model receives a note that the command does not exist, with similar names or the list of available commands, followed by your text.
@@ -56,8 +60,8 @@ These come from the `knowledge` MCP server (`agent/src/tools/knowledge/server.py
 | Command | Arguments | What it asks the agent to do |
 |---------|-----------|------------------------------|
 | `ask` | `question` | Answer a question after searching the knowledge graph, and cite what it used. |
-| `deep_dive` | `concept_name` | Explore what the knowledge graph holds on a topic and where the gaps are. |
-| `solve_problem` | `problem_description` | Break a problem into parts, look for prior knowledge, solve step by step. |
+| `deep_dive` | `concept_name` | Explore what the knowledge graph holds on a topic and where the gaps are. Also a built-in skill (`deep-dive`), which a slash command prefers. |
+| `solve_problem` | `problem_description` | Break a problem into parts, look for prior knowledge, solve step by step. Also a built-in skill (`solve-problem`). |
 | `make_plan` | `problem_description` | Write a plan as a markdown file in `plans/` without executing it. |
 | `execute_plan` | `plan_name` | Carry out a plan from the `plans/` directory. |
 | `execute_workflow` | `workflow_name`, `context` (optional) | Run a stored workflow. |

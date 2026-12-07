@@ -8,6 +8,7 @@ sparky/
 │   ├── src/               Source (importable with PYTHONPATH=agent/src)
 │   ├── tests/             pytest suite
 │   ├── prompts/           LLM prompt files (identity, research, compiler prompts)
+│   ├── skills/            Built-in skills (one folder each, with a SKILL.md)
 │   ├── scripts/           init-sparky-db.sql and one-off maintenance scripts
 │   ├── mcp.example.json   Template for agent/mcp.json
 │   └── pyproject.toml     Dependencies and tool settings (Poetry)
@@ -23,7 +24,7 @@ sparky/
 
 | Folder | What is in it |
 |--------|---------------|
-| `servers/chat/` | The FastAPI app. `chat_server.py` holds the app, the WebSocket endpoint, file upload, and the `ConnectionManager`. `turns.py` is the `TurnRunner` (detached turns, stop, approvals). `routes/` has one module per area (auth, chats, user, admin, user_management, brain, self_model, scheduled_tasks, oauth_apps, models, prompts, resources, health, documents, attachments). `mcp/` is the remote MCP server and OAuth. |
+| `servers/chat/` | The FastAPI app. `chat_server.py` holds the app, the WebSocket endpoint, file upload, and the `ConnectionManager`. `turns.py` is the `TurnRunner` (detached turns, stop, approvals). `routes/` has one module per area (auth, chats, user, admin, user_management, brain, self_model, scheduled_tasks, oauth_apps, models, prompts, resources, health, documents, attachments, skills). `mcp/` is the remote MCP server and OAuth. |
 | `sparky/` | The agent. `agent_orchestrator.py` (a turn), `providers/langchain_provider.py` (the Deep Agents graph), `agent_runtime.py` (backend, permissions, approvals, call limits), `context_assembler.py`, `checkpointing.py`, `chat_models.py`, `langchain_toolchain.py` and `mcp_toolkit.py` (MCP tools), `middleware/` (message middleware), `task_queue.py`, `turn_notes.py`. |
 | `knowledge_graph/` | The memory system: `compiler.py`, `store.py`, `schema.py`, `kg_types.py` (the type registry), `recall.py` (the agent's memory tools), `self_model.py`, `relevance.py`, `brain.py`, `retention.py`, `backfill.py`, `maintenance.py`. Documents: `documents.py` (parse, chunk, ingest, search), `document_files.py` (originals on disk) and `attachments.py` (chat attachments). |
 | `commands/` | The command bus and the worker: `worker.py`, `commands.py`, `handlers/`, `idle_compile.py`, `scheduled_sweep.py`, `reconcile.py`, `enqueue.py`. |
@@ -49,6 +50,7 @@ The type registry in `knowledge_graph/kg_types.py` is the one place that defines
 | How a chat turn runs | `sparky/agent_orchestrator.py`, `servers/chat/turns.py` |
 | What Sparky learns | `knowledge_graph/compiler.py`, the extraction prompt, `kg_types.py` |
 | Uploaded documents and search | `knowledge_graph/documents.py`, `servers/chat/routes/documents.py`; the pages are `web_ui/src/pages/Documents.js` and `DocumentViewer.js` |
+| Skills (Agent Skills) | `sparky/skills/` (`spec.py` parses and validates, `store.py` is the SQL, `service.py` lists and decides what each user sees, `backends.py` and `wiring.py` plug them into Deep Agents), `servers/chat/routes/skills.py`, the built-in skills in `agent/skills/`; the slash pin is in `sparky/middleware/message_middlewares.py`; the pages are `web_ui/src/components/settings/SkillsPane.js` and `AddSkillDialog.js` |
 | An API route | `servers/chat/routes/<area>.py`, then register it in `chat_server.py` |
 | A remote MCP tool | `servers/chat/mcp/tools_<area>.py`, see [Remote MCP server](../reference/mcp-server.md#adding-a-tool) |
 | A CLI command | `cli/<group>.py`, register in `cli/__init__.py` |
