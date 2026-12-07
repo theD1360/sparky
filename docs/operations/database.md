@@ -6,9 +6,10 @@ This page explains what is stored in PostgreSQL and Redis, how to run and inspec
 
 | Store | Holds | Loss means |
 |-------|-------|------------|
-| PostgreSQL `sparky_db` | Accounts, chats and messages, scheduled tasks and runs, uploaded file records, the knowledge graph (`kg_nodes`, `kg_edges`), OAuth clients and tokens, the MCP audit log, and the chat checkpoints (the agent's saved state). | Everything. Back it up. |
+| PostgreSQL `sparky_db` | Accounts, chats and messages, scheduled tasks and runs, uploaded file records, the knowledge graph (`kg_nodes`, `kg_edges`), your documents and their passages (also `kg_nodes`, private to you), document collections (`document_collections`), OAuth clients and tokens, the MCP audit log, and the chat checkpoints (the agent's saved state). | Everything. Back it up. |
 | Redis | The command queue, caches (persona, self-model, Brain map), compile bookkeeping, pending approvals, run records. | Queued work and caches. Pending agent tasks are re-dispatched from PostgreSQL. Nothing durable is lost. |
-| `agent/uploads/` on the server's disk | Files you attached to chats. | The attachments. |
+| `agent/uploads/documents/` on the server's disk | The original files of uploaded documents and chat attachments, one folder per user (`SPARKY_DOCUMENT_STORE_DIR`). | The "open original" download. Search still works, because the text, passages and embeddings are in PostgreSQL. |
+| `agent/uploads/` on the server's disk | Files attached to chats before documents existed (`file:` ids). | Those attachments. |
 | OmniRoute volume | Provider connections and API keys of OmniRoute. | You reconnect your providers. |
 
 The knowledge graph needs the `vector` extension (pgvector). The `pgvector/pgvector:pg16` image and `agent/scripts/init-sparky-db.sql` set it up on the first start of an empty volume.
@@ -22,6 +23,8 @@ docker compose exec server sparky db migrate
 ```
 
 `sparky db migrate` applies all pending migrations and then creates or updates the tables LangGraph uses for checkpoints. Run it after your first start and after every pull that adds a migration. See the [CLI reference](../reference/cli.md#sparky-db) for the other commands (`status`, `current`, `history`, `downgrade`).
+
+Two migrations belong to [documents](../user-guide/documents.md). **023** adds a full-text index on passages and a lookup by content hash, used for search and to spot a file you already uploaded. **024** creates the `document_collections` table. Both are PostgreSQL only.
 
 Three migrations deserve care:
 
@@ -38,13 +41,13 @@ docker compose exec server sparky db current
 
 ## Back up
 
-PostgreSQL is the only store that matters. Use the standard PostgreSQL tools inside the container:
+PostgreSQL is the store that matters, plus the original files of documents. Use the standard PostgreSQL tools inside the container:
 
 ```bash
 docker compose exec postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc sparky_db' > sparky-backup.dump
 ```
 
-Copy `agent/uploads/` as well if you want attachments. Keep the dump somewhere other than the Docker host.
+Documents and their passages live in `kg_nodes`, and collections in `document_collections`, so the dump covers them and search keeps working after a restore. The original files are not in the database. Copy `agent/uploads/documents/` as well (or the directory in `SPARKY_DOCUMENT_STORE_DIR`) if you want to open or download the originals after a restore; copy the rest of `agent/uploads/` if you want older chat attachments. Keep the backups somewhere other than the Docker host.
 
 ## Restore
 

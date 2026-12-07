@@ -1420,15 +1420,18 @@ class LangChainProvider(LLMProvider):
         if self.model is None:
             raise ValueError("Model not initialized. Call initialize_model() first.")
 
-        # Decode base64 image
-        image_bytes = base64.b64decode(base64_image)
-
-        # Create message with image
-        # LangChain supports images via message parts
-
-        # For now, use a simple approach - LangChain may need different handling
-        # This is a placeholder - may need to adjust based on LangChain's image support
-        response = await self.model.ainvoke([HumanMessage(content=prompt)])
+        # The image goes to the model as an OpenAI-style ``image_url`` content block with a
+        # data URL, which LangChain's OpenAI-compatible and Google chat models both accept.
+        message = HumanMessage(
+            content=[
+                {"type": "text", "text": prompt},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime_type};base64,{base64_image}"},
+                },
+            ]
+        )
+        response = await self.model.ainvoke([message])
         return self.extract_text(response)
 
     def extract_text(self, response: Any) -> str:

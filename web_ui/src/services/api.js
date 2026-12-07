@@ -50,15 +50,16 @@ export const errorMessage = (body, fallback) => {
  * JSON request against the API with the current access token.
  * Resolves with the parsed body (null when empty); rejects with an ApiError on a non-2xx response.
  * @param {string} path - Absolute API path
- * @param {{method?: string, body?: any, fallback?: string, signal?: AbortSignal}} [options]
+ * @param {{method?: string, body?: any, form?: FormData, fallback?: string, signal?: AbortSignal}} [options]
  */
-export const apiRequest = async (path, { method = 'GET', body, fallback, signal } = {}) => {
+export const apiRequest = async (path, { method = 'GET', body, form, fallback, signal } = {}) => {
   const headers = { ...getAuthHeaders() };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(apiUrl(path), {
     method,
     headers,
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    // `form` is a FormData: the browser sets the multipart Content-Type (with its boundary) itself.
+    ...(form !== undefined ? { body: form } : body !== undefined ? { body: JSON.stringify(body) } : {}),
     ...(signal ? { signal } : {}),
   });
   const text = await response.text();
@@ -327,7 +328,7 @@ export const setChatRead = async (userId, chatId, unread = false) =>
 /**
  * List system + personal MCP servers for the user
  * @param {string} userId
- * @returns {Promise<{system: Array, extra: Array}>}
+ * @returns {Promise<{system: Array, extra: Array, builtin_tools?: Array}>} servers carry status, error and tools
  */
 export const fetchUserMcpServers = async (userId) =>
   apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/servers`, { fallback: 'Failed to load MCP servers' });
@@ -368,6 +369,18 @@ export const reloadUserMcp = async (userId) =>
   apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/reload`, {
     method: 'POST',
     fallback: 'Failed to reload tools',
+  });
+
+/**
+ * Try an MCP server definition without saving it.
+ * Pass `server_name` when editing so the saved token is reused.
+ * @returns {Promise<{ok: boolean, tools: Array<{name: string, description: string}>, error: string|null}>}
+ */
+export const testUserMcpServer = async (userId, payload) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/test`, {
+    method: 'POST',
+    body: payload,
+    fallback: 'Failed to test the connection',
   });
 
 
@@ -411,6 +424,98 @@ export const deleteOAuthApp = async (clientId) =>
  * enabled, model, chat_mode, continue_chat_id, next_run_at, last_run_at, last_status, human_schedule, ... }.
  * Run: { id, task_id, task_name, scheduled_for, started_at, finished_at, status, chat_id, error, trigger }.
  */
+const DOCUMENTS = '/api/documents';
+
+/** The caller's private documents: a bare array of { id, filename, chunks, chars, uploaded_at }. */
+export const fetchDocuments = async () => apiRequest(DOCUMENTS, { fallback: 'Failed to load documents' });
+
+/** One document: the list item plus `passages: [{ index, passage, heading, text }]` sorted by index. 404 when it is not the caller's. */
+export const fetchDocument = async (id) =>
+  apiRequest(`${DOCUMENTS}/${encodeURIComponent(id)}`, { fallback: 'Failed to load the document' });
+
+/** Resolves with { id, filename, status: 'created' | 'unchanged', chunks }. A rejection carries the server's `detail`. */
+export const uploadDocument = async (file, collectionId = null) => {
+  const form = new FormData();
+  form.append('file', file);
+  if (collectionId) form.append('collection_id', collectionId);
+  return apiRequest(DOCUMENTS, { method: 'POST', form, fallback: 'Upload failed' });
+};
+
+/** Ranked passages: [{ doc_id, filename, chunk_index, passage, heading, text, similarity, score }]. 422/503 carry `detail`. */
+export const searchDocuments = async (q, { k = 10, mode = 'hybrid', collectionId, includeGenerated = false } = {}) =>
+  apiRequest(`${DOCUMENTS}/search?q=${encodeURIComponent(q)}&k=${k}&mode=${encodeURIComponent(mode)}${collectionId ? `&collection_id=${encodeURIComponent(collectionId)}` : ''}&include_generated=${includeGenerated ? 'true' : 'false'}`, {
+    fallback: 'Search failed',
+  });
+
+/** Collections: [{ id, name, documents, created_at }]. Unsorted (collection_id null) is not a collection. */
+export const fetchDocumentCollections = async () =>
+  apiRequest(`${DOCUMENTS}/collections`, { fallback: 'Failed to load collections' });
+
+export const createDocumentCollection = async (name) =>
+  apiRequest(`${DOCUMENTS}/collections`, { method: 'POST', body: { name }, fallback: 'Could not create the collection' });
+
+export const renameDocumentCollection = async (id, name) =>
+  apiRequest(`${DOCUMENTS}/collections/${encodeURIComponent(id)}`, { method: 'PATCH', body: { name }, fallback: 'Could not rename the collection' });
+
+/** Resolves with { deleted, id, moved }: its documents become Unsorted. */
+export const deleteDocumentCollection = async (id) =>
+  apiRequest(`${DOCUMENTS}/collections/${encodeURIComponent(id)}`, { method: 'DELETE', fallback: 'Could not delete the collection' });
+
+/** Move a document into a collection (null = Unsorted). Resolves with the updated item. */
+export const moveDocument = async (id, collectionId) =>
+  apiRequest(`${DOCUMENTS}/${encodeURIComponent(id)}`, { method: 'PATCH', body: { collection_id: collectionId || null }, fallback: 'Could not move the document' });
+
+/**
+ * The original file as a Blob. Auth is a bearer header (not a cookie), so a plain link cannot fetch it:
+ * the bytes are fetched here and the caller turns them into an object URL.
+ */
+export const fetchDocumentFile = async (id) => {
+  const response = await fetch(apiUrl(`${DOCUMENTS}/${encodeURIComponent(id)}/file`), { headers: getAuthHeaders() });
+  if (!response.ok) {
+    let detail = null;
+    try {
+      detail = errorMessage(await response.json(), null);
+    } catch (error) {
+      detail = null;
+    }
+    throw new ApiError(detail || `Download failed (${response.status})`, response.status, detail);
+  }
+  return response.blob();
+};
+
+/** Mark a document Sparky wrote as reviewed (or not). 422 when it was uploaded. Resolves with the updated item. */
+export const reviewDocument = async (id, reviewed) =>
+  apiRequest(`${DOCUMENTS}/${encodeURIComponent(id)}/review`, { method: 'POST', body: { reviewed: Boolean(reviewed) }, fallback: 'Could not update the document' });
+
+/**
+ * Chat attachment upload: the file becomes a document tied to the chat. Resolves with
+ * { id, filename, status, chunks, kind: 'text' | 'image', bytes, description }; `description` is model-written
+ * for images (it may be wrong) or null. A rejection carries the server's `detail`.
+ */
+export const uploadChatAttachment = async (chatId, file) => {
+  const form = new FormData();
+  form.append('file', file);
+  return apiRequest(`/api/chats/${encodeURIComponent(chatId)}/attachments`, { method: 'POST', form, fallback: 'Upload failed' });
+};
+
+/** The image thumbnail of an attachment as a Blob (bearer header, so not usable as a plain <img src>). */
+export const fetchFileThumbnail = async (fileId) => {
+  const response = await fetch(apiUrl(`/file_thumbnail/${fileId}`), { headers: getAuthHeaders() });
+  if (!response.ok) throw new ApiError(`Thumbnail failed (${response.status})`, response.status, null);
+  return response.blob();
+};
+
+/** Keep (or stop keeping) a chat attachment in the library. `collectionId` undefined leaves its collection alone, null = Unsorted. */
+export const keepDocument = async (id, kept, collectionId) =>
+  apiRequest(`${DOCUMENTS}/${encodeURIComponent(id)}/keep`, {
+    method: 'POST',
+    body: { kept: Boolean(kept), ...(collectionId !== undefined ? { collection_id: collectionId } : {}) },
+    fallback: 'Could not update the document',
+  });
+
+export const deleteDocument = async (id) =>
+  apiRequest(`${DOCUMENTS}/${encodeURIComponent(id)}`, { method: 'DELETE', fallback: 'Could not delete the document' });
+
 const TASKS = '/api/scheduled-tasks';
 const taskPath = (id) => `${TASKS}/${encodeURIComponent(id)}`;
 

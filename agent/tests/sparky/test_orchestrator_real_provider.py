@@ -180,9 +180,14 @@ async def test_file_attachment_content_reaches_the_model(monkeypatch, tmp_path):
     )
     assert not hasattr(bot, "knowledge")
 
+    # the ownership check (covered in test_attachments_integration) is not what is tested here
+    async def owned(repository, store, user_id, file_id):
+        return file_id
+
+    monkeypatch.setattr("knowledge_graph.attachments.owned_file_id", owned)
     await bot.send_message("summarise this", file_id="file:1")
 
-    repo.get_node.assert_awaited_once_with("file:1")
+    repo.get_node.assert_awaited_with("file:1")
     sent = _human_texts(model.calls[0])[0]
     assert "[File Attachment: notes.txt" in sent and "SECRET-FILE-CONTENT" in sent
     # The stored chat row keeps the user's own text.

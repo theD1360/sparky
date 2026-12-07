@@ -56,6 +56,7 @@ function ChatHeader({
   speaker = '',
   hasUnread = false,
   rail = null,
+  showContext = true,
 }) {
   const used = Math.max(tokenUsage.total_tokens, estimatedTokens);
   return (
@@ -155,13 +156,15 @@ function ChatHeader({
             </Box>
           </Tooltip>
         )}
-        <ContextIndicator
-          used={used}
-          max={maxTokens}
-          usage={tokenUsage}
-          estimated={estimatedTokens}
-          compact={isSmallMobile}
-        />
+        {showContext && (
+          <ContextIndicator
+            used={used}
+            max={maxTokens}
+            usage={tokenUsage}
+            estimated={estimatedTokens}
+            compact={isSmallMobile}
+          />
+        )}
         {rail && (
           <Tooltip title={rail.open ? 'Hide details' : 'Show details'}>
             <IconButton

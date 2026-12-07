@@ -7,56 +7,18 @@ import {
   ErrorOutline as ErrorIcon,
   LightbulbOutlined as LightbulbIcon,
   ExpandMore as ExpandMoreIcon,
-  InsertDriveFileOutlined as FileIcon,
 } from '@mui/icons-material';
-import { apiUrl } from '../../config';
+import { AttachmentCard } from './attachments';
 import Markdown from './Markdown';
 import { copyText } from './clipboard';
 import { announce } from './announce';
 
-const IMAGE_RE = /\.(jpg|jpeg|png|gif|webp|bmp)$/i;
-
 function Attachments({ attachments }) {
   return (
-    <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 1 }}>
-      {attachments.map((file, index) => {
-        const isImage = file.name && IMAGE_RE.test(file.name);
-        const thumb = file.file_id && isImage ? apiUrl(`/file_thumbnail/${file.file_id}`) : null;
-        return (
-          <Box
-            key={`${file.file_id || file.name}-${index}`}
-            title={file.description || file.name}
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 1,
-              maxWidth: 240,
-              height: 36,
-              pl: thumb ? 0.5 : 1.25,
-              pr: 1.5,
-              border: '1px solid',
-              borderColor: 'border.default',
-              borderRadius: '999px',
-              color: 'text.secondary',
-              fontSize: 13,
-            }}
-          >
-            {thumb ? (
-              <Box
-                component="img"
-                src={thumb}
-                alt=""
-                sx={{ width: 28, height: 28, borderRadius: '50%', objectFit: 'cover' }}
-              />
-            ) : (
-              <FileIcon sx={{ fontSize: 18 }} />
-            )}
-            <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {file.name}
-            </Box>
-          </Box>
-        );
-      })}
+    <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 1, maxWidth: '100%' }}>
+      {attachments.map((file, index) => (
+        <AttachmentCard key={`${file.file_id || file.name}-${index}`} file={file} variant="message" />
+      ))}
     </Box>
   );
 }

@@ -132,6 +132,18 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_BRAIN_SIM_THRESHOLD` | `0.6` | Similarity two items need for a computed "similar" link in the Brain. |
 | `SPARKY_BRAIN_CACHE_TTL_SECONDS` | `60` | Lifetime of a cached Brain map. `0` turns the cache off. |
 
+## Documents
+
+Settings for the [document library](../user-guide/documents.md). None of them is set in `docker-compose.yml`; set them in `.env`.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `SPARKY_DOCUMENTS_MAX` | `200` | Documents one user may hold. At the limit an upload is refused with `409`. An invalid value falls back to `200`. |
+| `SPARKY_CHAT_UPLOADS_MAX` | `500` | Chat attachments one user may hold that they have not kept. They do not count toward `SPARKY_DOCUMENTS_MAX`. |
+| `SPARKY_DOCUMENT_MIN_SIMILARITY` | `0.3` | Lowest vector similarity (cosine, 0 to 1) a passage needs to be returned by document search. An invalid value falls back to `0.3`. |
+| `SPARKY_DOCUMENT_SEARCH_MODE` | `hybrid` | `hybrid` (vector similarity plus full-text match) or `vector`. Any other value means `hybrid`. A request can override it with `mode`. |
+| `SPARKY_DOCUMENT_STORE_DIR` | `agent/uploads/documents` | Directory that holds the original files, one folder per user, each file named by its content hash. Back it up with the database; see [Database](database.md#back-up). |
+
 ## Scheduled tasks
 
 | Variable | Default | Meaning |

@@ -12,6 +12,7 @@ Sparky is a self-hosted AI assistant with a web interface. It keeps every conver
 - **Knows the people and projects behind your notes.** Notes link to the person, project or product they are about, so a message that names one brings back everything known about it. Restated notes merge instead of piling up.
 - **Shows what it knows.** The Brain page draws the graph live, with a panel of everything known about each person or project, and lets you delete anything. You can tell Sparky to remember or forget something, or switch learning off for one chat.
 - **Tells you when it replied.** Chats with replies you have not seen get a dot in the sidebar, and a toast announces a new message in a chat that is not open.
+- **Answers from your documents.** Upload PDFs, Word files and text, or attach them in chat. Sparky searches them and cites the passage it used, like `[handbook.md §2]`. Your documents stay private to you.
 - **Researches, schedules, speaks.** `/research <question>` returns a report with cited sources. Scheduled tasks run a prompt on a timetable. Speech input and output run in the browser.
 - **Works with any model.** Google Gemini by default, or any provider through the bundled OmniRoute gateway.
 - **Speaks MCP both ways.** Sparky uses MCP tool servers, and it is a remote MCP server that Claude Code or claude.ai can connect to with OAuth.
@@ -69,7 +70,7 @@ The full documentation is at **https://thed1360.github.io/sparky/**. Its source 
 | | |
 |---|---|
 | [Getting started](https://thed1360.github.io/sparky/getting-started/quick-start/) | Install, first account, choosing a model |
-| [User guide](https://thed1360.github.io/sparky/user-guide/chat/) | Chat, approvals, research, Brain, scheduled tasks, connecting Claude |
+| [User guide](https://thed1360.github.io/sparky/user-guide/chat/) | Chat, approvals, research, documents, Brain, scheduled tasks, connecting Claude |
 | [Worked examples](https://thed1360.github.io/sparky/examples/) | Eleven tasks, step by step |
 | [Concepts](https://thed1360.github.io/sparky/concepts/architecture/) | Architecture, memory, safety, Deep Agents |
 | [Operations](https://thed1360.github.io/sparky/operations/configuration/) | Configuration reference, Docker, backups, hardening |

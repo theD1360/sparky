@@ -577,6 +577,35 @@ class AgentOrchestrator:
         self._writer_queue = None
         self._background_tasks.clear()
 
+    async def _checked_file_id(self, file_id: Optional[str]) -> Optional[str]:
+        """The attachment id of a message, only when it is the speaker's own (a document of
+        theirs, or a legacy file of one of their chats); otherwise None, so another user's
+        file is never linked to the message or read. A chat attachment sent in this chat is
+        added to the chat's scope, so ``search_documents`` finds it here. Never raises."""
+        if not file_id:
+            return None
+        try:
+            from knowledge_graph.attachments import is_document_id, owned_file_id
+            from knowledge_graph.store import KGStore
+
+            repository = getattr(self.file_service, "repository", None) or getattr(
+                self.chat_service, "repository", None
+            )
+            if repository is None:
+                return None
+            store = KGStore(repository.db_manager)
+            ok = await owned_file_id(repository, store, self._user_id, file_id)
+            if ok and is_document_id(ok) and self._chat_id:
+                import uuid
+
+                await store.add_document_chat(
+                    str(self._user_id), uuid.UUID(ok), str(self._chat_id).split(":task:", 1)[0]
+                )
+            return ok
+        except Exception:
+            logger.warning("could not check the message attachment", exc_info=True)
+            return None
+
     async def _drain_writer(
         self, timeout: float = WRITER_DRAIN_TIMEOUT_SECONDS
     ) -> None:
@@ -674,38 +703,6 @@ class AgentOrchestrator:
         if not self.langchain_toolchain:
             raise ValueError("No toolchain available for resources")
         return await self.langchain_toolchain.read_resource(uri)
-
-    async def upload_file(
-        self,
-        file_content: bytes,
-        filename: str,
-        mime_type: str,
-        file_size: int,
-        user_id: Optional[str] = None,
-        ai_description_callback: Optional[Any] = None,
-    ) -> Optional[str]:
-        """Upload a file through the file service.
-
-        Args:
-            file_content: Binary file content
-            filename: Original filename
-            mime_type: MIME type of the file
-            file_size: Size of the file in bytes
-            user_id: Optional user ID who uploaded the file
-            ai_description_callback: Optional async function to generate AI description
-
-        Returns:
-            File node ID if successful, None otherwise
-        """
-        return await self.file_service.upload_file(
-            file_content=file_content,
-            filename=filename,
-            mime_type=mime_type,
-            file_size=file_size,
-            user_id=user_id,
-            session_id=self._session_id,
-            ai_description_callback=ai_description_callback,
-        )
 
     async def _save_and_link_message(
         self,
@@ -1226,7 +1223,7 @@ class AgentOrchestrator:
             await self._drain_writer()
 
             # Store file_id temporarily for use by event handlers
-            self._current_file_id = file_id
+            self._current_file_id = await self._checked_file_id(file_id)
             self._current_source = source
             if isinstance(source, dict) and source.get("kind") == "mcp":
                 await self._taint_self_evidence()
@@ -1337,7 +1334,7 @@ class AgentOrchestrator:
                 # Prior chat text of a chat that predates checkpoints: read before the
                 # message is saved so it is not included twice.
                 seed_messages = await self._seed_messages()
-                self._current_file_id = file_id
+                self._current_file_id = await self._checked_file_id(file_id)
                 self._current_source = source
                 await self.events.async_dispatch(BotEvents.MESSAGE_SENT, message)
             record = getattr(self.provider, "record_unstarted_turn", None)

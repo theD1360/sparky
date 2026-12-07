@@ -20,7 +20,9 @@ from services.user_mcp import (
     map_to_extras_list,
     mask_extra_servers,
     normalize_remote_definition,
+    short_tool_description,
     system_server_names,
+    probe_remote_server,
 )
 from services.user_service import UserService
 
@@ -95,6 +97,13 @@ class UserMCPServerDefinition(BaseModel):
     headers: Optional[Dict[str, str]] = None
     bearerToken: Optional[str] = None
     description: Optional[str] = None
+
+
+class TestMCPServerRequest(UserMCPServerDefinition):
+    """Definition to try; ``server_name`` names a saved server whose token may be reused."""
+
+    __test__ = False
+    server_name: Optional[str] = None
 
 
 async def _ensure_db() -> KnowledgeRepository:
@@ -610,15 +619,116 @@ async def _load_extras(user_service: UserService, user_id: str) -> List[Dict[str
     return extras if isinstance(extras, list) else []
 
 
+_BUILTIN_TOOLS_CACHE: Optional[List[Dict[str, str]]] = None
+
+
+def _builtin_tools() -> List[Dict[str, str]]:
+    """Sparky's own (non-MCP) agent tools: in-process memory/document/schedule tools plus
+    the stock Deep Agents ones, taken from the live tool objects. Cached per process."""
+    global _BUILTIN_TOOLS_CACHE
+    if _BUILTIN_TOOLS_CACHE is not None:
+        return _BUILTIN_TOOLS_CACHE
+    found: Dict[str, str] = {}
+    try:
+        from knowledge_graph.recall import build_memory_tools
+        from services.schedule_tools import build_schedule_tools
+
+        for tool in [*build_memory_tools(), *build_schedule_tools()]:
+            found[tool.name] = tool.description
+    except Exception as e:  # pragma: no cover - listing must never break the page
+        logger.warning("Could not list in-process tools: %s", e)
+    try:
+        from sparky import agent_runtime as rt
+        from sparky.self_sheet import _build_stock_tools
+
+        mode = rt.agent_backend_mode()
+        for name, desc in _build_stock_tools(mode).items():
+            found.setdefault(name, desc)
+    except Exception as e:  # pragma: no cover
+        logger.warning("Could not list stock tools: %s", e)
+    result = [
+        {"name": n, "description": short_tool_description(d)}
+        for n, d in sorted(found.items())
+    ]
+    if result:
+        _BUILTIN_TOOLS_CACHE = result
+    return result
+
+
+def _with_status(entries: List[Dict[str, Any]], statuses: Dict[str, Any]) -> None:
+    """Add ``status`` / ``error`` / ``tools`` to every server entry (in place)."""
+    for entry in entries:
+        st = statuses.get(entry.get("name")) if isinstance(statuses, dict) else None
+        if isinstance(st, dict) and st.get("status") in ("connected", "failed"):
+            entry["status"] = st["status"]
+            entry["error"] = st.get("error")
+            entry["tools"] = list(st.get("tools") or []) if st["status"] == "connected" else []
+        else:
+            entry["status"] = "not_loaded"
+            entry["error"] = None
+            entry["tools"] = []
+
+
 async def list_user_mcp_servers_impl(user_id: str) -> Dict[str, Any]:
-    """System (read-only) and personal remote MCP servers, secrets masked."""
+    """System (read-only) and personal remote MCP servers, secrets masked.
+
+    Each server also carries ``status`` (connected / failed / not_loaded), ``error`` and
+    ``tools`` from this user's current toolchain; never triggers a load. ``builtin_tools``
+    lists Sparky's own native tools.
+    """
     repository = await _ensure_db()
     extras = await _load_extras(UserService(repository), user_id)
+    system = list_system_servers_readonly()
+    extra = mask_extra_servers(extras)
+
+    statuses: Dict[str, Any] = {}
+    try:
+        cm = await _get_connection_manager()
+        toolchain = (getattr(cm, "langchain_toolchains", None) or {}).get(user_id)
+        statuses = getattr(toolchain, "server_status", None) or {}
+    except Exception as e:  # pragma: no cover
+        logger.warning("Could not read MCP status for %s: %s", user_id, e)
+    _with_status(system, statuses)
+    _with_status(extra, statuses)
+
     return {
         "success": True,
-        "system": list_system_servers_readonly(),
-        "extra": mask_extra_servers(extras),
+        "system": system,
+        "extra": extra,
+        "builtin_tools": _builtin_tools(),
     }
+
+
+async def test_user_mcp_server_impl(
+    user_id: str, definition_in: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Try a remote MCP definition without saving it (same validation as create)."""
+    server_name = definition_in.get("server_name")
+    existing = None
+    if server_name:
+        repository = await _ensure_db()
+        servers = extras_list_to_map(
+            await _load_extras(UserService(repository), user_id)
+        )
+        existing = servers.get(server_name)
+        if existing is None:
+            raise HTTPException(
+                status_code=404, detail=f"Server '{server_name}' not found"
+            )
+    try:
+        definition = normalize_remote_definition(
+            {
+                k: v
+                for k, v in definition_in.items()
+                if k not in ("name", "server_name") and v is not None
+            },
+            existing=existing,
+        )
+        definition["url"] = await avalidate_outbound_url(definition["url"])
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+    return await probe_remote_server(server_name or "test", definition, timeout_s=10.0)
 
 
 async def create_user_mcp_server_impl(
@@ -668,7 +778,11 @@ async def create_user_mcp_server_impl(
 async def update_user_mcp_server_impl(
     user_id: str, server_name: str, definition_in: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Update a personal remote MCP server."""
+    """Update a personal remote MCP server.
+
+    Token semantics: ``bearerToken`` omitted or masked (``***...``) keeps the saved token
+    (when the url's origin is unchanged); ``""`` removes it; any other value replaces it.
+    """
     if server_name in system_server_names():
         raise HTTPException(
             status_code=403,
@@ -760,6 +874,26 @@ async def list_user_mcp_servers(
             detail="You can only view your own MCP servers",
         )
     return await list_user_mcp_servers_impl(user_id)
+
+
+@router.post("/{user_id}/mcp/test")
+async def test_user_mcp_server(
+    user_id: str,
+    body: TestMCPServerRequest,
+    current_user=Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Connect to a remote MCP server definition, list its tools and close (nothing saved).
+
+    ``bearerToken`` omitted or masked with ``server_name`` set reuses that saved server's
+    token. Connection outcomes are always 200 ``{ok, tools, error}``; invalid definitions
+    are 422.
+    """
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only manage your own MCP servers",
+        )
+    return await test_user_mcp_server_impl(user_id, body.model_dump(exclude_none=True))
 
 
 @router.post("/{user_id}/mcp/servers", status_code=201)

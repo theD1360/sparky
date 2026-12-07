@@ -74,6 +74,21 @@ NODE_TYPES: Tuple[NodeTypeSpec, ...] = (
             "never merged, never shown in the per-turn context)"
         ),
     ),
+    NodeTypeSpec(
+        "document", DOMAIN, emittable=False,
+        description=(
+            "an uploaded file (written by document ingestion only; private to the "
+            "uploader, never merged, never shown in the per-turn context)"
+        ),
+    ),
+    NodeTypeSpec(
+        "doc_chunk", DOMAIN, emittable=False,
+        description=(
+            "one passage of an uploaded document (written by document ingestion "
+            "only; private to the uploader, never merged, read only by "
+            "search_documents)"
+        ),
+    ),
     # -- persona (per user)
     NodeTypeSpec(
         "preference", PERSONA, mergeable=True, default_relation="PREFERS",

@@ -12,6 +12,7 @@ This site documents how to install, use, run and extend it.
 - **Asks before it acts.** Shell commands, git changes and edits to sensitive files wait for your approval. See [Approvals](user-guide/approvals.md).
 - **Learns in the background.** A worker turns your chats into a knowledge graph. Facts about you stay private. Cited knowledge is shared. See [How Sparky remembers](concepts/memory.md).
 - **Shows what it knows.** The [Brain map](user-guide/brain.md) draws the graph live and lets you delete anything. You can also [switch learning off per chat](user-guide/teaching-and-forgetting.md).
+- **Answers from your documents.** Upload files or attach them in chat, and Sparky cites the passages it used. See [Documents](user-guide/documents.md).
 - **Researches with sources.** [Research mode](user-guide/research.md) returns a report with cited URLs.
 - **Runs tasks on a schedule.** See [Scheduled tasks](user-guide/scheduled-tasks.md).
 - **Works with any model.** Gemini by default, any other provider through OmniRoute. See [Choosing a model](getting-started/choosing-a-model.md).

@@ -83,7 +83,7 @@ async def get_chat_messages(
             raise HTTPException(status_code=404, detail="Chat not found")
 
         visible = await load_visible_messages(
-            repository, chat_id, limit=limit, offset=offset
+            repository, chat_id, limit=limit, offset=offset, user_id=str(current_user.id)
         )
         message_list = [
             ChatMessage(

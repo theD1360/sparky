@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, CircularProgress, IconButton, InputBase, ButtonBase, Tooltip } from '@mui/material';
+import { Box, IconButton, InputBase, ButtonBase, Tooltip } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import {
   Add as AddIcon,
@@ -7,7 +7,6 @@ import {
   Check as CheckIcon,
   Close as CloseIcon,
   ErrorOutline as ErrorIcon,
-  InsertDriveFileOutlined as FileIcon,
   Search as SearchIcon,
   Stop as StopIcon,
 } from '@mui/icons-material';
@@ -15,43 +14,10 @@ import AutocompleteDropdown from './AutocompleteDropdown';
 import ModelPicker from './ModelPicker';
 import SpeechInput from './SpeechInput';
 import { pulseSx } from './animations';
+import { AttachmentCard } from './attachments';
 
 function AttachmentChip({ file, onRemove }) {
-  const failed = Boolean(file.error);
-  return (
-    <Box
-      title={file.error || file.name}
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 0.75,
-        maxWidth: 220,
-        height: 36,
-        pl: 1.25,
-        pr: 0.5,
-        border: '1px solid',
-        borderColor: failed ? 'error.main' : 'border.strong',
-        borderRadius: '999px',
-        fontSize: 13,
-        color: failed ? 'error.main' : 'text.secondary',
-      }}
-    >
-      {file.uploading ? (
-        <CircularProgress size={14} thickness={5} aria-label="Uploading" />
-      ) : failed ? (
-        <ErrorIcon sx={{ fontSize: 16 }} />
-      ) : (
-        <FileIcon sx={{ fontSize: 16 }} />
-      )}
-      <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {file.name}
-        {failed ? ' (failed)' : ''}
-      </Box>
-      <IconButton size="small" aria-label={`Remove ${file.name}`} onClick={() => onRemove(file.id)} sx={{ width: 28, height: 28 }}>
-        <CloseIcon sx={{ fontSize: 16 }} />
-      </IconButton>
-    </Box>
-  );
+  return <AttachmentCard file={file} variant="composer" onRemove={onRemove} />;
 }
 
 function ConnectionStatus({ status, error }) {
@@ -197,7 +163,7 @@ function Composer({
           }}
         >
           {attachedFiles.length > 0 && (
-            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+            <Box sx={{ display: 'flex', flexWrap: 'nowrap', gap: 1, overflowX: 'auto', overflowY: 'hidden', pb: 0.5, scrollbarWidth: 'thin' }}>
               {attachedFiles.map((file) => (
                 <AttachmentChip key={file.id} file={file} onRemove={onRemoveAttachment} />
               ))}

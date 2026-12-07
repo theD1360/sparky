@@ -362,6 +362,29 @@ class FileAttachmentMiddleware(BaseMiddleware):
                 logger.warning("No repository available for file attachment")
                 return await next_call(context)
 
+            # An attachment of the document store (its id is the document id)
+            from knowledge_graph.attachments import attachment_section, is_document_id
+
+            if is_document_id(file_id):
+                try:
+                    from knowledge_graph.store import KGStore
+
+                    user_id = getattr(bot, "_user_id", None)
+                    section = (
+                        await attachment_section(KGStore(repository.db_manager), str(user_id), file_id)
+                        if user_id
+                        else None
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.error(f"Error reading attachment {file_id}: {e}")
+                    section = None
+                if section:
+                    context.modified_message = message_text + section
+                else:
+                    logger.warning("Attachment %s is not one of this user's documents", file_id)
+                return await next_call(context)
+
+            # Legacy ``file:`` nodes (read only)
             try:
                 # Look up file node in knowledge graph
                 file_node = await repository.get_node(file_id)
@@ -396,9 +419,11 @@ class FileAttachmentMiddleware(BaseMiddleware):
                     f"\n\n---\n[File Attachment: {file_name} ({size_display})]\n"
                 )
 
-                # Add AI description if available
+                # A description written by a model is labelled as such (it may be wrong)
                 if ai_description:
-                    file_content_section += f"[AI Analysis: {ai_description}]\n\n"
+                    file_content_section += (
+                        f"[Model-written description (may be wrong): {ai_description}]\n\n"
+                    )
 
                 if is_text_file and file_size <= self.MAX_TEXT_FILE_SIZE:
                     # Try to read text file content

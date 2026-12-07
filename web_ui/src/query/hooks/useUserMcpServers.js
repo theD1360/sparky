@@ -5,6 +5,7 @@ import {
   updateUserMcpServer,
   deleteUserMcpServer,
   reloadUserMcp,
+  testUserMcpServer,
 } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
@@ -28,6 +29,7 @@ export function useUserMcpServers({ enabled = true } = {}) {
     ...query,
     system: (data && data.system) || EMPTY,
     extra: (data && data.extra) || EMPTY,
+    builtinTools: (data && data.builtin_tools) || EMPTY,
   };
 }
 
@@ -72,3 +74,10 @@ export const useDeleteUserMcpServer = () =>
 
 /** mutate() reloads the user's MCP toolchain, then the list is refetched. */
 export const useReloadUserMcp = () => useUserMcpMutation((userId) => reloadUserMcp(userId));
+
+/** mutate(payload) with { url, transport, bearerToken?, name?, description?, server_name? }; nothing is saved, so no refetch. */
+export function useTestUserMcpServer() {
+  const { user } = useAuth();
+  const userId = (user && user.id) || null;
+  return useMutation({ mutationFn: (payload) => testUserMcpServer(userId, payload) });
+}

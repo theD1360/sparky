@@ -1,9 +1,11 @@
 """FastAPI routers for the chat server API."""
 
 from .admin import router as admin_router
+from .attachments import router as attachments_router
 from .auth import router as auth_router
 from .brain import router as brain_router
 from .chats import router as chats_router
+from .documents import router as documents_router
 from .health import router as health_router
 from .models import router as models_router
 from .oauth_apps import router as oauth_apps_router
@@ -28,5 +30,7 @@ __all__ = [
     "scheduled_tasks_router",
     "self_model_router",
     "brain_router",
+    "documents_router",
+    "attachments_router",
 ]
 

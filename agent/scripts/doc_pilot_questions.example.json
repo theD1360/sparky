@@ -1,0 +1,26 @@
+[
+  {
+    "question": "How many days do I have to submit an expense report?",
+    "answerable": true,
+    "expect": [{"filename": "expense-policy.pdf", "contains": "30 days"}],
+    "exact_term": false
+  },
+  {
+    "question": "What is the fix for INC-48213?",
+    "answerable": true,
+    "expect": [{"filename": "incident-log.md", "contains": "INC-48213"}],
+    "exact_term": true
+  },
+  {
+    "question": "Who approves travel above the regional limit?",
+    "answerable": true,
+    "expect": [{"filename": "travel-policy.docx", "contains": "regional"}],
+    "exact_term": false
+  },
+  {
+    "question": "What is the company's parental leave policy in Japan?",
+    "answerable": false,
+    "expect": [],
+    "exact_term": false
+  }
+]

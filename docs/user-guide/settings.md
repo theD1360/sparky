@@ -31,14 +31,31 @@ The accent colors buttons, the active item and highlights. In light mode, Mono u
 
 ## Tools
 
-This section lists the MCP servers Sparky can use.
+This section lists the tools Sparky can use and the MCP servers they come from.
 
+- **Built into Sparky** lists Sparky's own tools, such as memory, documents, schedules and the workspace file tools. Choose **Sparky's own tools** to see them.
 - **System servers** are set by an administrator in `agent/mcp.json` or on the [admin page](accounts-and-admin.md#mcp-servers). They are always on and you cannot change them here.
-- **Your remote MCP servers** are yours alone. Add one with **Name**, **URL**, **Transport** and an optional **Bearer token** and **Description**. Edit or remove it with the icons on its row. Only remote servers by URL are allowed; a personal server cannot start a local command.
+- **Your servers** are remote MCP servers that are yours alone. Only remote servers by URL are allowed; a personal server cannot start a local command.
+
+Each server row has a status dot and a summary on the right:
+
+| Dot | Summary | Meaning |
+|-----|---------|---------|
+| Green | "N tools" | Connected. Choose the row to list its tools. |
+| Red | "Failed" | The last load failed. Choose the row to see the error. |
+| Grey ring | "Not loaded" | Your tools have not been loaded since the server started. Choose **Reload**. |
+
+**Reload** reconnects to every server and loads its tools again. Use it after a server changes or when one shows as failed.
+
+### Add or edit a server
+
+Choose **Add server** next to **Your servers**. Fill in **Name**, **URL**, **Connection type** (**Streamable HTTP** is right for most servers; the others are **Server-sent events (SSE)** and **HTTP**) and, if the server needs one, a **Bearer token** and a **Description**. Choose **Test connection** to check it before saving: it shows "Connected" with the number of tools, or the error. Then choose **Add**.
+
+To change a server, choose **⋮** on its row and then **Edit**. **Remove** asks you to confirm first.
+
+When a token is saved, the dialog shows "Token saved" and its last four characters instead of the token. Leave it to keep it, choose **Replace** to type a new one, or **Remove** to delete it. If you change the URL to a different server, you must type the token again.
 
 A URL that points to a private or internal address (localhost, a private network, a cloud metadata address) is refused with "URL is not allowed: the host must be a publicly reachable http(s) address". An administrator can allow specific local servers, see [MCP servers and tool loading](../operations/mcp-servers.md#the-outbound-url-guard).
-
-Saved bearer tokens are shown masked (`***` and the last four characters). Leave the masked value as it is to keep the stored one. If you change the URL to a different server, you must type the token again.
 
 ## Connected apps
 

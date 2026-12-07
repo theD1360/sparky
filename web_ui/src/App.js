@@ -17,6 +17,8 @@ import { HelpModal, UserModal, SettingsModal } from './components/modals';
 import { SplashScreen, ConfirmDialog } from './components/common';
 import Home from './pages/Home';
 import Tasks from './pages/Tasks';
+import Documents from './pages/Documents';
+import DocumentViewer from './pages/DocumentViewer';
 import { ToastStack } from './components/common/ToastStack';
 import RunToast from './components/tasks/RunToast';
 import ChatUnreadManager, { holdUnread, suppressToastFor } from './components/chat/ChatUnreadManager';
@@ -25,7 +27,8 @@ import { useTasksIndicator, useUnseenRunIds } from './query/hooks/useTasksIndica
 import { useSettings } from './hooks';
 import { useAuth } from './components/auth/AuthProvider';
 import { stripMarkdown } from './utils/textUtils';
-import { deleteChat } from './services/api';
+import { deleteChat, uploadChatAttachment } from './services/api';
+import { attachmentProblem } from './utils/attachments';
 import { useQueryClient } from '@tanstack/react-query';
 import { qk } from './query/keys';
 import { applyResourceEvent } from './query/resourceEvents';
@@ -471,6 +474,12 @@ function App({ onAppearanceChange }) {
     const fail = (message) =>
       setAttachedFiles(prev => prev.map(f => (f.id === fileId ? { ...f, uploading: false, error: message } : f)));
 
+    const problem = attachmentProblem(file);
+    if (problem) {
+      fail(problem);
+      return;
+    }
+
     try {
       const userId = getUserId();
       if (!userId) {
@@ -503,37 +512,21 @@ function App({ onAppearanceChange }) {
         return;
       }
 
-      const formData = new FormData();
-      formData.append('file', file);
-      // The server takes the uploader from the token, not from the URL.
-      const uploadResponse = await fetch(
-        apiUrl(`/upload_file?chat_id=${encodeURIComponent(chatId)}`),
-        {
-          method: 'POST',
-          headers: getAuthHeaders(),
-          body: formData,
-        }
-      );
-
-      if (!uploadResponse.ok) {
-        const error = await uploadResponse.json();
-        console.error('File upload failed:', error);
-        fail(error.error || error.detail || 'Upload failed');
-        return;
-      }
-
-      const uploadResult = await uploadResponse.json();
+      // The file becomes a document tied to this chat; its id is what the message send carries as file_id.
+      const uploadResult = await uploadChatAttachment(chatId, file);
       setAttachedFiles(prev => prev.map(f =>
         f.id === fileId ? {
           ...f,
           uploading: false,
-          file_id: uploadResult.file_id,
+          file_id: uploadResult.id,
+          kind: uploadResult.kind,
+          kept: uploadResult.kept === true,
           description: uploadResult.description
         } : f
       ));
     } catch (error) {
       console.error('Error uploading file:', error);
-      fail(error.message);
+      fail((error && (error.detail || error.message)) || 'Upload failed');
     }
   };
 
@@ -770,7 +763,8 @@ function App({ onAppearanceChange }) {
   const isOnTasksRoute = location.pathname.startsWith('/tasks');
   // The Brain page also stays on the socket, for `knowledge` resource events (they keep the map fresh).
   const isOnBrainRoute = location.pathname.startsWith('/brain');
-  const socketWanted = isOnChatRoute || isOnTasksRoute || isOnBrainRoute;
+  const isOnDocumentsRoute = location.pathname.startsWith('/documents');
+  const socketWanted = isOnChatRoute || isOnTasksRoute || isOnBrainRoute || isOnDocumentsRoute;
 
   // Keep refs in sync for WebSocket handlers (avoid stale closures).
   useEffect(() => {
@@ -1656,6 +1650,8 @@ function App({ onAppearanceChange }) {
         attachments: uploadedFiles.map(f => ({
           name: f.name,
           file_id: f.file_id,
+          kind: f.kind,
+          kept: f.kept === true,
           description: f.description,
           size: f.size
         }))
@@ -1771,7 +1767,7 @@ function App({ onAppearanceChange }) {
     chatMessages.length === 0 &&
     !isLoadingChat &&
     (!currentChatId || chatReady || currentChatId === draftChatId);
-  const showRail = !isOnTasksRoute && !isOnBrainRoute && !isEmptyChat;
+  const showRail = !isOnTasksRoute && !isOnBrainRoute && !isOnDocumentsRoute && !isEmptyChat;
   const railOpen = isMobile ? mobileRailOpen : desktopRailOpen;
   // Sub-agent steps folded into their `task` entries, computed once per transcript change and shared by
   // the message list and the rail.
@@ -1826,7 +1822,7 @@ function App({ onAppearanceChange }) {
   // Opens a chat from anywhere. On /tasks the chat may already be the loaded one, which handleSwitchChat
   // ignores, so the URL is changed here.
   const openChat = (chatId) => {
-    if ((isOnTasksRoute || isOnBrainRoute) && chatId === currentChatId) navigate(`/chat/${chatId}`);
+    if ((isOnTasksRoute || isOnBrainRoute || isOnDocumentsRoute) && chatId === currentChatId) navigate(`/chat/${chatId}`);
     else handleSwitchChat(chatId);
     if (isMobile) setMobileLeftDrawerOpen(false);
   };
@@ -1837,7 +1833,7 @@ function App({ onAppearanceChange }) {
     <Sidebar
       chats={userChats}
       archivedChats={archivedChats}
-      currentChatId={isOnTasksRoute || isOnBrainRoute ? null : currentChatId}
+      currentChatId={isOnTasksRoute || isOnBrainRoute || isOnDocumentsRoute ? null : currentChatId}
       hiddenChatId={draftChatId}
       getChatTitle={displayChatName}
       busy={isLoadingChat}
@@ -1866,6 +1862,11 @@ function App({ onAppearanceChange }) {
         if (isMobile) setMobileLeftDrawerOpen(false);
       }}
       brainActive={isOnBrainRoute}
+      onOpenDocuments={() => {
+        navigate('/documents');
+        if (isMobile) setMobileLeftDrawerOpen(false);
+      }}
+      documentsActive={isOnDocumentsRoute}
       tasksIndicator={tasksIndicator}
       unseenRunIds={unseenRunIds}
       onGoHome={() => handleNewChat()}
@@ -1950,20 +1951,21 @@ function App({ onAppearanceChange }) {
           {/* Main column */}
           <Box component="main" sx={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
             <ChatHeader
-              title={isOnTasksRoute ? 'Scheduled tasks' : isOnBrainRoute ? 'Brain' : headerTitle}
+              title={isOnTasksRoute ? 'Scheduled tasks' : isOnBrainRoute ? 'Brain' : isOnDocumentsRoute ? 'Documents' : headerTitle}
               showSidebarToggle={isMobile || !leftSidebarOpen}
               hasUnread={unreadChatCount(userChats, isOnChatRoute ? currentChatId : null) > 0}
               onToggleSidebar={openSidebar}
               onOpenTitleMenu={
-                !isOnTasksRoute && !isOnBrainRoute && titleChat && !isDraftChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
+                !isOnTasksRoute && !isOnBrainRoute && !isOnDocumentsRoute && titleChat && !isDraftChat ? (e) => setChatMenu({ anchor: e.currentTarget, chatId: currentChatId }) : null
               }
               onOpenHelp={() => setShowHelpModal(true)}
               tokenUsage={tokenUsage}
               estimatedTokens={estimatedTokens}
               maxTokens={MAX_TOKENS}
+              showContext={isOnChatRoute}
               isSmallMobile={isSmallMobile}
-              learningEnabled={isOnTasksRoute || isOnBrainRoute || isLearningEnabled(titleChat)}
-              speaker={isOnTasksRoute || isOnBrainRoute ? '' : chatSpeaker(titleChat)}
+              learningEnabled={isOnTasksRoute || isOnBrainRoute || isOnDocumentsRoute || isLearningEnabled(titleChat)}
+              speaker={isOnTasksRoute || isOnBrainRoute || isOnDocumentsRoute ? '' : chatSpeaker(titleChat)}
               rail={
                 showRail
                   ? { open: railOpen, onToggle: isMobile ? () => setMobileRailOpen((v) => !v) : toggleDesktopRail, controls: 'chat-rail' }
@@ -1979,6 +1981,8 @@ function App({ onAppearanceChange }) {
               <React.Suspense fallback={<Box role="status" aria-label="Loading the brain" sx={{ flex: 1 }} />}>
                 <Brain socketUp={isConnected} />
               </React.Suspense>
+            ) : isOnDocumentsRoute ? (
+              /^\/documents\/[^/]+/.test(location.pathname) ? <DocumentViewer /> : <Documents />
             ) : (
               <React.Fragment>
             {!isEmptyChat && (

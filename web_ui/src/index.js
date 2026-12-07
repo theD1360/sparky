@@ -77,6 +77,23 @@ function Root() {
                 </ProtectedRoute>
               }
             />
+            {/* Documents live in the app shell too (sidebar, header). */}
+            <Route
+              path="/documents"
+              element={
+                <ProtectedRoute>
+                  <App onAppearanceChange={onAppearanceChange} />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/documents/:docId"
+              element={
+                <ProtectedRoute>
+                  <App onAppearanceChange={onAppearanceChange} />
+                </ProtectedRoute>
+              }
+            />
             {/* OAuth consent: standalone (no chat UI). After login the visitor returns here with ?req= intact. */}
             <Route
               path="/oauth/consent"

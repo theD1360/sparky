@@ -94,7 +94,7 @@ async def get_chat_history(
     repository = await _repository()
     await require_owned_chat(repository, chat_id)
     limit = _clamp(limit, 1, MAX_PAGE)
-    messages = await load_visible_messages(repository, chat_id)
+    messages = await load_visible_messages(repository, chat_id, user_id=principal().user_id)
     if not include_tool_steps:
         messages = [
             m for m in messages if m["message_type"] in ("message", "summary", None)

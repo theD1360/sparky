@@ -161,6 +161,9 @@ class LangChainToolchain:
         self._load_lock = asyncio.Lock()
         self._catalog_lock = asyncio.Lock()
         self._catalog_warm_task: Optional[asyncio.Task] = None
+        # server -> {"status": "connected"|"failed", "error": str|None, "tools": [{name,
+        # description}]} from the last full discovery; servers never attempted are absent.
+        self.server_status: Dict[str, Dict[str, Any]] = {}
 
     @classmethod
     def from_mcp_config(
@@ -415,6 +418,7 @@ class LangChainToolchain:
             tools = []
             loaded_by_server: Dict[str, List[BaseTool]] = {}
             failed: List[str] = []
+            failures: Dict[str, str] = {}
             semaphore = asyncio.Semaphore(_DEFAULT_SERVER_LOAD_CONCURRENCY)
 
             async def _safe_load(name: str) -> tuple[str, List[BaseTool] | Exception]:
@@ -436,6 +440,7 @@ class LangChainToolchain:
             for name, outcome in results:
                 if isinstance(outcome, Exception):
                     failed.append(name)
+                    failures[name] = self._describe_failure(name, outcome)
                     logger.warning(
                         "Skipping MCP server %s during tool load: %s: %s",
                         name,
@@ -456,6 +461,7 @@ class LangChainToolchain:
 
         if server_name is None:
             tools = self._expose(loaded_by_server, replace=True)
+            self._record_status(loaded_by_server, failures, tools)
         else:
             tools = self._expose({server_name: list(tools)}, replace=False)
         if gemini_safe:
@@ -465,6 +471,37 @@ class LangChainToolchain:
             # Warm prompts/resources after tools so Help UI does not race stdio.
             self._schedule_catalog_warm()
         return tools
+
+    def _describe_failure(self, name: str, exc: BaseException) -> str:
+        from services.user_mcp import definition_secrets, describe_load_error
+
+        conn = (getattr(self.client, "connections", None) or {}).get(name) or {}
+        return describe_load_error(exc, definition_secrets(conn if isinstance(conn, dict) else {}))
+
+    def _record_status(
+        self,
+        loaded_by_server: Dict[str, List[BaseTool]],
+        failures: Dict[str, str],
+        exposed: List[BaseTool],
+    ) -> None:
+        """Fill ``server_status`` after a full discovery (tools under their exposed names)."""
+        from services.user_mcp import tool_summaries
+        from sparky.tool_names import tool_origin
+
+        by_server: Dict[str, List[BaseTool]] = {n: [] for n in loaded_by_server}
+        for tool in exposed:
+            origin = tool_origin(tool) or {}
+            by_server.setdefault(str(origin.get("server")), []).append(tool)
+        status: Dict[str, Dict[str, Any]] = {}
+        for name in loaded_by_server:
+            status[name] = {
+                "status": "connected",
+                "error": None,
+                "tools": tool_summaries(by_server.get(name, [])),
+            }
+        for name, err in failures.items():
+            status[name] = {"status": "failed", "error": err, "tools": []}
+        self.server_status = status
 
     async def call_tool(self, tool_name: str, args: dict) -> Any:
         """Execute a tool by name.

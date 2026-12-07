@@ -17,12 +17,13 @@ from fastapi import (
     FastAPI,
     File,
     Query,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from middleware.auth_middleware import get_current_user
 from pydantic import BaseModel
@@ -62,6 +63,8 @@ from servers.chat.routes import (
     resources_router,
     scheduled_tasks_router,
     self_model_router,
+    documents_router,
+    attachments_router,
     brain_router,
     user_management_router,
     user_router,
@@ -1298,6 +1301,8 @@ app.include_router(user_management_router)
 app.include_router(oauth_apps_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(self_model_router)
+app.include_router(documents_router)
+app.include_router(attachments_router)
 app.include_router(brain_router)
 
 # Remote MCP server: OAuth routes + /mcp. Registered here (before the SPA catch-all at
@@ -1308,115 +1313,48 @@ from servers.chat.mcp import install_mcp  # noqa: E402
 _mcp_runtime = install_mcp(app)
 
 
-# File analysis function
-async def _analyze_file(
-    file_path: str, filename: str, content_type: str, file_size: int, content: bytes
-) -> str:
-    """Analyze file content using AI and return a description."""
-    try:
-        from sparky.chat_models import default_agent_model
-        from sparky.providers import LangChainProvider, ProviderConfig
+async def _document_thumbnail(file_id: str, request: Request) -> Response:
+    """Serve the stored original of an image attachment to its owner (needs the bearer
+    token: fetch it with the Authorization header and show a blob URL). Image MIME types only,
+    ``nosniff``, never html."""
+    import asyncio
 
-        # Use lightweight model for analysis
-        config = ProviderConfig(model_name=default_agent_model())
-        provider = LangChainProvider(config)
-        provider.initialize_model()  # Initialize the model
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+    from middleware.auth_middleware import get_current_user
 
-        file_ext = filename.split(".")[-1].lower() if "." in filename else ""
+    from knowledge_graph import document_files
+    from knowledge_graph.store import KGStore
 
-        # Image analysis
-        if content_type and content_type.startswith("image/"):
-            try:
-                import base64
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    from middleware.auth_middleware import get_db
 
-                # Convert image to base64
-                base64_image = base64.b64encode(content).decode("utf-8")
-
-                prompt = """Analyze this image and provide a detailed but concise description. 
-Include:
-- What the image shows
-- Key objects, people, or elements
-- Colors, style, or notable features
-- Any text visible in the image
-
-Keep it under 100 words."""
-
-                # Use Gemini's vision capabilities
-                response = await provider.generate_content_with_image(
-                    prompt, base64_image, content_type
-                )
-                return response.strip()
-            except Exception as e:
-                logger.error(f"Error analyzing image: {e}")
-                return f"Image file ({content_type})"
-
-        # Text/code file analysis
-        text_extensions = {
-            "txt",
-            "md",
-            "json",
-            "xml",
-            "html",
-            "css",
-            "js",
-            "ts",
-            "py",
-            "java",
-            "c",
-            "cpp",
-            "h",
-            "hpp",
-            "go",
-            "rs",
-            "rb",
-            "php",
-            "yaml",
-            "yml",
-            "toml",
-            "ini",
-            "cfg",
-            "conf",
-            "sh",
-            "bash",
-            "sql",
-            "csv",
-        }
-
-        if file_ext in text_extensions and file_size < 100000:  # Under 100KB
-            try:
-                text_content = content.decode("utf-8")
-
-                prompt = f"""Analyze this {file_ext} file and provide a brief summary (under 50 words).
-What does it contain? What is its purpose?
-
-File: {filename}
-Content preview (first 500 chars):
-{text_content[:500]}"""
-
-                response = await provider.generate_content(prompt)
-                return response.strip()
-            except UnicodeDecodeError:
-                pass
-            except Exception as e:
-                logger.error(f"Error analyzing text file: {e}")
-
-        # Default description for other files
-        size_mb = file_size / (1024 * 1024)
-        if size_mb < 1:
-            size_str = f"{file_size / 1024:.1f} KB"
-        else:
-            size_str = f"{size_mb:.1f} MB"
-
-        return f"{content_type or 'Unknown'} file, {size_str}"
-
-    except Exception as e:
-        logger.error(f"Error in file analysis: {e}")
-        return None
+    user = None
+    async for db in get_db():
+        user = await get_current_user(
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token), db
+        )
+    uid = str(user.id)
+    doc = await KGStore(get_database_manager()).get_document(uid, uuid.UUID(file_id))
+    ext = os.path.splitext((doc or {}).get("filename", "").lower())[1]
+    if doc is None or not doc.get("stored") or ext not in document_files.IMAGE_MIME_TYPES:
+        raise HTTPException(status_code=404, detail="File not found")
+    data = await asyncio.to_thread(document_files.read_original, uid, doc["doc_hash"])
+    if data is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    return Response(
+        content=data,
+        media_type=document_files.IMAGE_MIME_TYPES[ext],
+        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"},
+    )
 
 
 @app.get("/file_thumbnail/{file_id:path}")
-async def get_file_thumbnail(file_id: str, max_size: int = 200):
-    """Get a thumbnail for an image file."""
+async def get_file_thumbnail(file_id: str, request: Request, max_size: int = 200):
+    """Get a thumbnail for an image file (legacy ``file:`` ids, or a document id)."""
     from urllib.parse import unquote
 
     from fastapi import HTTPException
@@ -1426,6 +1364,12 @@ async def get_file_thumbnail(file_id: str, max_size: int = 200):
         # URL decode the file_id
         file_id = unquote(file_id)
         logger.info(f"Serving thumbnail for file: {file_id}")
+
+        # An attachment of the document store: only the owner's own images, from the store
+        from knowledge_graph.attachments import is_document_id
+
+        if is_document_id(file_id):
+            return await _document_thumbnail(file_id, request)
 
         # Validate file_id format
         if not file_id.startswith("file:"):
@@ -1486,205 +1430,38 @@ async def upload_file(
     file: UploadFile = File(...),
     current_user=Depends(get_current_user),
 ):
-    """Upload a file and store it, creating a corresponding node in the knowledge graph.
-
-    Requires a logged-in user. The uploader is always the authenticated user:
-    the legacy ``user_id`` query parameter is ignored, so a caller cannot upload
-    into someone else's chat by naming their id. The chat must be one the
-    authenticated user currently has open.
+    """Compatibility wrapper of the old upload: the file becomes a chat attachment of the
+    document store (``POST /api/chats/{chat_id}/attachments``) and ``file_id`` is its document
+    id. Requires a logged-in user; the uploader is always the authenticated user (the legacy
+    ``user_id`` query parameter is ignored) and the chat must be one they currently have open.
     """
-    import re
-
     from fastapi import HTTPException
+
+    from knowledge_graph import documents as _docs
+    from servers.chat.routes.attachments import attach_file
 
     user_id = str(current_user.id)
     if not chat_id:
         raise HTTPException(status_code=400, detail="chat_id is required")
-
-    # Security: File size limit (10MB)
-    MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB in bytes
-
-    # Security: Allowed file types
-    ALLOWED_EXTENSIONS = {
-        "txt",
-        "pdf",
-        "doc",
-        "docx",
-        "xls",
-        "xlsx",
-        "csv",
-        "jpg",
-        "jpeg",
-        "png",
-        "gif",
-        "bmp",
-        "webp",
-        "mp3",
-        "wav",
-        "mp4",
-        "avi",
-        "mov",
-        "zip",
-        "tar",
-        "gz",
-        "json",
-        "xml",
-        "yaml",
-        "yml",
-        "py",
-        "js",
-        "ts",
-        "java",
-        "c",
-        "cpp",
-        "h",
-        "hpp",
-        "html",
-        "css",
-        "md",
-        "rst",
-    }
-
-    try:
-        # 1. Security: Validate filename and sanitize
-        if not file.filename:
-            raise HTTPException(status_code=400, detail="No filename provided")
-
-        # Remove any directory path from filename
-        safe_original_name = os.path.basename(file.filename)
-        # Remove any special characters that could be dangerous
-        safe_original_name = re.sub(r"[^\w\s\-\.]", "_", safe_original_name)
-
-        # Check file extension
-        file_extension = (
-            safe_original_name.split(".")[-1].lower()
-            if "." in safe_original_name
-            else ""
+    if (
+        not _connection_manager
+        or not _connection_manager.repositories
+        or user_id not in _connection_manager.repositories
+        or chat_id not in _connection_manager.repositories[user_id]
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail=f"No knowledge graph found for user {user_id} and chat {chat_id}",
         )
-        if not file_extension or file_extension not in ALLOWED_EXTENSIONS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File type not allowed. Allowed types: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
-            )
-
-        # 2. Read file content and check size
-        content = await file.read()
-        file_size = len(content)
-
-        if file_size > MAX_FILE_SIZE:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File too large. Maximum size is {MAX_FILE_SIZE / (1024 * 1024)}MB",
-            )
-
-        if file_size == 0:
-            raise HTTPException(status_code=400, detail="File is empty")
-
-        # 3. Generate a unique filename and save
-        unique_filename = f"{uuid.uuid4()}.{file_extension}"
-        upload_dir = "uploads"
-        if not os.path.exists(upload_dir):
-            os.makedirs(upload_dir, mode=0o755)
-        file_path = os.path.join(upload_dir, unique_filename)
-
-        async with aiofiles.open(file_path, "wb") as out_file:
-            await out_file.write(content)
-
-        # 4. Create a File node in the knowledge graph
-        file_node_id = f"file:{unique_filename}"
-        file_node_properties = {
-            "file_name": safe_original_name,
-            "file_size": file_size,
-            "file_type": file.content_type or f"application/{file_extension}",
-            "storage_path": file_path,
-            "upload_timestamp": datetime.utcnow().isoformat(),
-        }
-
-        # Get the knowledge repository
-        if (
-            not _connection_manager
-            or not _connection_manager.repositories
-            or user_id not in _connection_manager.repositories
-            or chat_id not in _connection_manager.repositories[user_id]
-        ):
-            raise HTTPException(
-                status_code=404,
-                detail=f"No knowledge graph found for user {user_id} and chat {chat_id}",
-            )
-
-        repository = _connection_manager.repositories[user_id][chat_id]
-
-        if not repository:
-            raise HTTPException(
-                status_code=500, detail="Knowledge repository not initialized"
-            )
-
-        try:
-            await repository.add_node(
-                node_id=file_node_id,
-                node_type="File",
-                label=safe_original_name,
-                content=f"File uploaded to {file_path}",
-                properties=file_node_properties,
-            )
-
-            # 5. Associate the file node with user and chat
-            user_node_id = f"user:{user_id}"
-            await repository.add_edge(
-                source_id=user_node_id, target_id=file_node_id, edge_type="UPLOADED"
-            )
-            chat_node_id = f"chat:{chat_id}"
-            await repository.add_edge(
-                source_id=chat_node_id, target_id=file_node_id, edge_type="CONTAINS"
-            )
-            await repository.add_edge(
-                source_id=f"chat:{chat_id}",
-                target_id=file_node_id,
-                edge_type="HAS_FILE",
-            )
-
-            # 6. Analyze file content and add description (async in background)
-            file_description = await _analyze_file(
-                file_path, safe_original_name, file.content_type, file_size, content
-            )
-
-            if file_description:
-                # Update node with description
-                file_node_properties["ai_description"] = file_description
-                await repository.add_node(
-                    node_id=file_node_id,
-                    node_type="File",
-                    label=safe_original_name,
-                    content=f"File uploaded to {file_path}. AI Analysis: {file_description}",
-                    properties=file_node_properties,
-                )
-                logger.info(f"Added AI description to file {safe_original_name}")
-
-            logger.info(
-                f"File uploaded successfully: {safe_original_name} -> {file_path} (node: {file_node_id})"
-            )
-            return {
-                "file_id": file_node_id,
-                "file_name": safe_original_name,
-                "description": file_description,
-            }
-
-        except Exception as e:
-            logger.error(f"Error creating file node in knowledge graph: {e}")
-            # Clean up the file if knowledge graph operation fails
-            try:
-                os.remove(file_path)
-            except Exception:
-                pass
-            raise HTTPException(
-                status_code=500, detail=f"Error creating file node: {str(e)}"
-            )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error uploading file: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename provided")
+    data = await file.read(_docs.MAX_FILE_BYTES + 1)
+    out = await attach_file(user_id, chat_id, os.path.basename(file.filename), data)
+    return {
+        "file_id": out["id"],
+        "file_name": out["filename"],
+        "description": out["description"],
+    }
 
 
 # --- WebSocket Chat Logic ---

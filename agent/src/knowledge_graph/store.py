@@ -118,6 +118,24 @@ def _json_object(value: Any) -> Optional[Dict[str, Any]]:
     return value if isinstance(value, dict) else None
 
 
+# chunk (unaliased outer ``kg_nodes``) belongs to one of the caller's documents that matches
+_DOC_IN_COLLECTION = """
+                  AND EXISTS (
+                      SELECT 1 FROM kg_nodes d
+                      WHERE d.user_id = :user_id AND d.node_type = 'document'
+                        AND d.id = CAST(kg_nodes.provenance->>'doc_id' AS uuid)
+                        AND {cond})"""
+
+
+def _doc_fts_floor_factor() -> float:
+    """Share of the similarity floor a full-text-only document hit must reach
+    (``SPARKY_DOCUMENT_FTS_FLOOR_FACTOR``, default 0.5)."""
+    try:
+        return max(0.0, float((os.getenv("SPARKY_DOCUMENT_FTS_FLOOR_FACTOR") or "").strip() or 0.5))
+    except ValueError:
+        return 0.5
+
+
 def vector_literal(embedding: Sequence[float]) -> str:
     """Format an embedding as a pgvector text literal, e.g. ``[0.1,0.2]``."""
     return "[" + ",".join(repr(float(x)) for x in embedding) + "]"
@@ -229,6 +247,10 @@ def _check_scope(
             raise ValueError("self namespace requires a user_id")
     else:
         raise ValueError(f"unknown namespace: {namespace!r}")
+
+
+class CollectionNameTaken(ValueError):
+    """The user already has a document collection with this name."""
 
 
 class KGStore:
@@ -383,6 +405,77 @@ class KGStore:
             rows = (await s.execute(sql, params)).mappings().all()
         return [dict(r) for r in rows if normalize_label(r["label"]) == wanted]
 
+    async def find_exact_private_label(
+        self,
+        user_id: str,
+        label: str,
+        *,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The user's private domain nodes (mergeable types) with the same
+        normalised label (casefold, whitespace collapsed), oldest first."""
+        _check_scope("domain", user_id, True)
+        wanted = normalize_label(label)
+        if not wanted:
+            return []
+        sql = text(
+            """
+            SELECT id, node_type, label, summary, provenance, created_at
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id
+              AND node_type = ANY(:node_types)
+              AND lower(regexp_replace(btrim(label), '\\s+', ' ', 'g')) = :lowered
+            ORDER BY created_at, id
+            """
+        )
+        params = {
+            "user_id": user_id,
+            "node_types": list(_MERGEABLE_TYPES),
+            "lowered": wanted.lower(),
+        }
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows if normalize_label(r["label"]) == wanted]
+
+    async def find_mentioned_private_labels(
+        self,
+        user_id: str,
+        content: str,
+        *,
+        limit: int = 20,
+        session: Any = None,
+    ) -> List[str]:
+        """Labels of this user's private domain concept/fact nodes that occur
+        (case-insensitively, at least 4 characters) in ``content``; longest label
+        first, then most recently updated."""
+        _check_scope("domain", user_id, True)
+        lowered = (content or "").lower()
+        if not lowered.strip():
+            return []
+        sql = text(
+            """
+            SELECT label
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id
+              AND node_type = ANY(:node_types)
+              AND length(btrim(label)) >= 4
+              AND position(lower(btrim(label)) in :lowered) > 0
+            ORDER BY length(btrim(label)) DESC, updated_at DESC
+            LIMIT :limit
+            """
+        )
+        params = {
+            "user_id": user_id,
+            "node_types": ["concept", "fact"],
+            "lowered": lowered,
+            "limit": limit,
+        }
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [r["label"] for r in rows]
+
     async def insert_node(
         self,
         namespace: str,
@@ -488,6 +581,14 @@ class KGStore:
                     label,
                     subject_key_of(provenance),
                     session=s,
+                )
+            if namespace == "domain" and private and not matches:
+                # Persona already merges on an identical label. A private note
+                # re-emitted under the exact label of an existing one (the
+                # compiler hints known labels) must merge even when its new
+                # summary embeds too far away for the similarity fallback.
+                matches = await self.find_exact_private_label(
+                    user_id, label, session=s
                 )
             if namespace == "self" and not matches:
                 matches = await self._find_self_label(
@@ -939,7 +1040,8 @@ class KGStore:
             JOIN kg_nodes n ON n.id = e.source_id
             JOIN kg_nodes t ON t.id = e.target_id
             WHERE e.relation = '{ABOUT_RELATION}' AND e.target_id = ANY(:ids)
-              AND n.node_type NOT IN ('{ENTITY_NODE_TYPE}', 'user', 'episode', 'proposal')
+              AND n.node_type NOT IN ('{ENTITY_NODE_TYPE}', 'user', 'episode', 'proposal',
+                                      'document', 'doc_chunk')
               AND {note_scope} AND {ent_scope}
             ORDER BY relevance DESC, e.last_reinforced_at DESC, n.id
             """
@@ -2101,6 +2203,23 @@ class KGStore:
         async with self.session(session) as s:
             return int((await s.execute(sql, {"user_id": user_id})).rowcount or 0)
 
+    async def delete_documents_for_user(
+        self, user_id: str, *, session: Any = None
+    ) -> int:
+        """Delete every uploaded document and passage of ``user_id`` (user deletion);
+        edges cascade. Returns the number of nodes removed."""
+        if not user_id:
+            raise ValueError("delete_documents_for_user requires a user_id")
+        sql = text(
+            """
+            DELETE FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type IN ('document', 'doc_chunk')
+            """
+        )
+        async with self.session(session) as s:
+            return int((await s.execute(sql, {"user_id": user_id})).rowcount or 0)
+
     async def delete_conversation_for_threads(
         self, thread_ids: Sequence[str], *, session: Any = None
     ) -> int:
@@ -2446,6 +2565,801 @@ class KGStore:
         async with self.session(session) as s:
             rows = (await s.execute(sql, {"user_id": user_id, "ids": ids})).mappings().all()
         return [dict(r) for r in rows]
+
+    # -- documents (uploaded files; see knowledge_graph/documents.py) --------------
+
+    async def find_document_by_hash(
+        self, user_id: str, doc_hash: str, *, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        """The caller's document with this content hash (id, filename, chunks, chars)."""
+        if not user_id:
+            raise ValueError("find_document_by_hash requires a user_id")
+        sql = text(
+            """
+            SELECT id, label AS filename, provenance,
+                   COALESCE((provenance->>'chunks')::int, 0) AS chunks,
+                   COALESCE((provenance->>'chars')::int, 0) AS chars
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'document'
+              AND provenance->>'doc_hash' = :h
+            LIMIT 1
+            """
+        )
+        async with self.session(session) as s:
+            row = (await s.execute(sql, {"user_id": user_id, "h": doc_hash})).mappings().first()
+        return dict(row) if row else None
+
+    async def save_document(
+        self,
+        user_id: str,
+        doc: Dict[str, Any],
+        chunks: Sequence[Dict[str, Any]],
+        *,
+        max_documents: int,
+        session: Any = None,
+    ) -> Tuple[Optional[uuid.UUID], str]:
+        """Write one document row, its chunk rows and their ``PART_OF`` edges in ONE
+        transaction (a failure leaves nothing). ``doc`` has ``filename``, ``summary``,
+        ``embedding``, ``provenance``; each chunk ``label``, ``summary``, ``embedding``,
+        ``provenance`` (``doc_id`` is added here). Returns ``(id, "created")``,
+        ``(None, "full")`` when the user holds ``max_documents`` already (documents and unkept chat
+        attachments are counted separately, each against its own maximum), or
+        ``(existing id, "exists")`` when the same content hash is already stored (two
+        concurrent uploads of one file)."""
+        if not user_id:
+            raise ValueError("save_document requires a user_id")
+        async with self.session(session) as s:
+            await self.lock_scope("domain", user_id, private=True, session=s)
+            again = await self.find_document_by_hash(
+                user_id, doc["provenance"].get("doc_hash", ""), session=s
+            )
+            if again:
+                return again["id"], "exists"
+            # Unkept chat attachments have their own cap and are not counted as documents.
+            is_chat_upload = (
+                doc["provenance"].get("source") == "chat_upload"
+                and not doc["provenance"].get("kept")
+            )
+            count = (
+                await s.execute(
+                    text(
+                        "SELECT count(*) FROM kg_nodes "
+                        "WHERE namespace = CAST('domain' AS kg_namespace) "
+                        "AND user_id = :user_id AND node_type = 'document' "
+                        "AND COALESCE(provenance->>'source' = 'chat_upload' "
+                        "      AND COALESCE((provenance->>'kept')::boolean, false) = false, false) "
+                        "     = :chat_upload"
+                    ),
+                    {"user_id": user_id, "chat_upload": is_chat_upload},
+                )
+            ).scalar() or 0
+            if int(count) >= max_documents:
+                return None, "full"
+            doc_id = await self.insert_node(
+                "domain", "document", doc["filename"][:200], doc.get("summary") or "",
+                doc.get("embedding"), doc["provenance"],
+                user_id=user_id, private=True, session=s,
+            )
+            insert = text(
+                """
+                INSERT INTO kg_nodes
+                    (id, namespace, node_type, label, summary, embedding, provenance, user_id)
+                VALUES
+                    (:id, CAST('domain' AS kg_namespace), 'doc_chunk', :label, :summary,
+                     CAST(:embedding AS vector), CAST(:provenance AS jsonb), :user_id)
+                """
+            )
+            edge = text(
+                """
+                INSERT INTO kg_edges (source_id, target_id, namespace, relation, provenance)
+                VALUES (:source_id, :target_id, CAST('domain' AS kg_namespace), 'PART_OF',
+                        CAST(:provenance AS jsonb))
+                """
+            )
+            node_rows: List[Dict[str, Any]] = []
+            edge_rows: List[Dict[str, Any]] = []
+            for c in chunks:
+                cid = uuid.uuid4()
+                prov = {**c["provenance"], "doc_id": str(doc_id)}
+                node_rows.append(
+                    {
+                        "id": cid, "label": c["label"][:200],
+                        "summary": (c.get("summary") or "")[:SUMMARY_CAP],
+                        "embedding": vector_literal(c["embedding"]),
+                        "provenance": json.dumps(prov), "user_id": user_id,
+                    }
+                )
+                edge_rows.append(
+                    {
+                        "source_id": cid, "target_id": doc_id,
+                        "provenance": json.dumps({"origin": "document"}),
+                    }
+                )
+            if node_rows:
+                await s.execute(insert, node_rows)
+                await s.execute(edge, edge_rows)
+            return doc_id, "created"
+
+    async def list_documents(
+        self, user_id: str, *, collection: Optional[str] = None,
+        source: Optional[str] = None, session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The caller's documents, newest first: id, filename, chunks, chars, uploaded_at,
+        collection_id, stored, bytes, ext, source, reviewed, chat_id. ``collection``: None =
+        all, ``"unsorted"``, or a collection id. ``source``: None, ``"uploaded"``,
+        ``"generated"`` or ``"chat_upload"``."""
+        if not user_id:
+            raise ValueError("list_documents requires a user_id")
+        params: Dict[str, Any] = {"user_id": user_id}
+        cond = ""
+        if collection == "unsorted":
+            cond = "AND COALESCE(provenance->>'collection_id', '') = ''"
+        elif collection:
+            cond = "AND provenance->>'collection_id' = :cid"
+            params["cid"] = str(collection)
+        if source in ("uploaded", "generated", "chat_upload"):
+            cond += " AND COALESCE(provenance->>'source', 'uploaded') = :source"
+            params["source"] = source
+        sql = text(
+            f"""
+            SELECT id, label AS filename,
+                   COALESCE((provenance->>'chunks')::int, 0) AS chunks,
+                   COALESCE((provenance->>'chars')::int, 0) AS chars,
+                   COALESCE(provenance->>'uploaded_at', created_at::text) AS uploaded_at,
+                   COALESCE(provenance->>'source', 'uploaded') AS source,
+                   CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
+                        THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
+                   provenance->>'chat_id' AS chat_id,
+                   CASE WHEN provenance->>'source' = 'chat_upload'
+                        THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
+                   NULLIF(provenance->>'collection_id', '') AS collection_id,
+                   COALESCE((provenance->>'stored')::boolean, false) AS stored,
+                   (provenance->>'bytes')::bigint AS bytes,
+                   provenance->>'ext' AS ext
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'document' {cond}
+            ORDER BY created_at DESC, id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def get_document(
+        self, user_id: str, doc_id: uuid.UUID, *, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        """One of the caller's documents (list item fields plus ``doc_hash``), or None."""
+        if not user_id:
+            raise ValueError("get_document requires a user_id")
+        sql = text(
+            """
+            SELECT id, label AS filename,
+                   COALESCE((provenance->>'chunks')::int, 0) AS chunks,
+                   COALESCE((provenance->>'chars')::int, 0) AS chars,
+                   COALESCE(provenance->>'uploaded_at', created_at::text) AS uploaded_at,
+                   COALESCE(provenance->>'source', 'uploaded') AS source,
+                   CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
+                        THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
+                   provenance->>'chat_id' AS chat_id,
+                   CASE WHEN provenance->>'source' = 'chat_upload'
+                        THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
+                   NULLIF(provenance->>'collection_id', '') AS collection_id,
+                   COALESCE((provenance->>'stored')::boolean, false) AS stored,
+                   (provenance->>'bytes')::bigint AS bytes,
+                   provenance->>'ext' AS ext, provenance->>'mime' AS mime,
+                   provenance->>'description' AS description,
+                   provenance->>'doc_hash' AS doc_hash
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'document' AND id = :id
+            """
+        )
+        async with self.session(session) as s:
+            row = (await s.execute(sql, {"user_id": user_id, "id": doc_id})).mappings().first()
+        return dict(row) if row else None
+
+    async def list_doc_chunks(
+        self, user_id: str, doc_id: uuid.UUID, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """The passages of one of the caller's documents, by ``chunk_index`` ascending.
+        Rows: ``chunk_index``, ``heading`` (None when absent), ``text``. Only chunks of
+        the caller's own (``user_id``) are ever returned."""
+        if not user_id:
+            raise ValueError("list_doc_chunks requires a user_id")
+        sql = text(
+            """
+            SELECT COALESCE((provenance->>'chunk_index')::int, 0) AS chunk_index,
+                   NULLIF(provenance->>'heading', '') AS heading,
+                   summary AS text
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'doc_chunk'
+              AND provenance->>'doc_id' = :sid
+            ORDER BY COALESCE((provenance->>'chunk_index')::int, 0), id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, {"user_id": user_id, "sid": str(doc_id)})).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def mark_document_stored(
+        self, user_id: str, doc_id: uuid.UUID, info: Dict[str, Any], *, session: Any = None
+    ) -> None:
+        """Record on a document that its original is now on disk (``stored``, ``bytes``,
+        ``ext``, ``mime``)."""
+        if not user_id:
+            raise ValueError("mark_document_stored requires a user_id")
+        async with self.session(session) as s:
+            await s.execute(
+                text(
+                    "UPDATE kg_nodes SET provenance = provenance || CAST(:p AS jsonb) "
+                    "WHERE id = :id AND user_id = :user_id AND node_type = 'document' "
+                    "AND namespace = CAST('domain' AS kg_namespace)"
+                ),
+                {"p": json.dumps({**info, "stored": True}), "id": doc_id, "user_id": user_id},
+            )
+
+    async def set_document_reviewed(
+        self, user_id: str, doc_id: uuid.UUID, reviewed: bool, *, session: Any = None
+    ) -> bool:
+        """Mark one of the caller's GENERATED documents reviewed (or not). False when it
+        is not a generated document of the caller's."""
+        if not user_id:
+            raise ValueError("set_document_reviewed requires a user_id")
+        patch = {"reviewed": bool(reviewed)}
+        if reviewed:
+            patch["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+        sql = (
+            "UPDATE kg_nodes SET provenance = provenance || CAST(:p AS jsonb)"
+            + ("" if reviewed else " - 'reviewed_at'")
+            + " WHERE id = :id AND user_id = :user_id AND node_type = 'document' "
+            "AND namespace = CAST('domain' AS kg_namespace) "
+            "AND provenance->>'source' = 'generated'"
+        )
+        async with self.session(session) as s:
+            return bool(
+                (await s.execute(text(sql), {"p": json.dumps(patch), "id": doc_id, "user_id": user_id})).rowcount
+            )
+
+    async def delete_generated_documents_for_chat(
+        self, chat_id: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Delete the UNREVIEWED generated documents (and their passages) written in this
+        chat or one of its task threads (chat ids are unique, so any user's). Reviewed ones
+        stay. Returns ``[{user_id, doc_hash}]`` of the removed documents so the caller can
+        delete their originals."""
+        if not chat_id:
+            return []
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        """
+                        DELETE FROM kg_nodes
+                        WHERE namespace = CAST('domain' AS kg_namespace)
+                          AND node_type = 'document'
+                          AND provenance->>'source' = 'generated'
+                          AND COALESCE((provenance->>'reviewed')::boolean, false) = false
+                          AND provenance->>'chat_id' = :chat
+                        RETURNING id, user_id, provenance->>'doc_hash' AS doc_hash
+                        """
+                    ),
+                    {"chat": chat_id},
+                )
+            ).mappings().all()
+            for r in rows:  # edges cascade; the passages are separate rows
+                await s.execute(
+                    text(
+                        "DELETE FROM kg_nodes WHERE node_type = 'doc_chunk' "
+                        "AND user_id = :u AND provenance->>'doc_id' = :d"
+                    ),
+                    {"u": r["user_id"], "d": str(r["id"])},
+                )
+        return [{"user_id": r["user_id"], "doc_hash": r["doc_hash"]} for r in rows]
+
+    async def add_document_chat(
+        self, user_id: str, doc_id: uuid.UUID, chat_id: str, *, session: Any = None
+    ) -> bool:
+        """Record that a chat attached this (chat_upload) document too. True when the
+        document exists (whether or not the chat was already recorded), False when it does
+        not (e.g. it was purged meanwhile)."""
+        if not user_id:
+            raise ValueError("add_document_chat requires a user_id")
+        async with self.session(session) as s:
+            res = await s.execute(
+                text(
+                    """
+                    UPDATE kg_nodes SET provenance = CASE
+                        WHEN COALESCE(provenance->'chat_ids', '[]'::jsonb)
+                             @> jsonb_build_array(CAST(:c AS text)) THEN provenance
+                        ELSE jsonb_set(provenance, '{chat_ids}',
+                            COALESCE(provenance->'chat_ids', '[]'::jsonb) || to_jsonb(CAST(:c AS text)))
+                        END
+                    WHERE id = :id AND user_id = :u AND node_type = 'document'
+                      AND provenance->>'source' = 'chat_upload'
+                    """
+                ),
+                {"c": chat_id, "id": doc_id, "u": user_id},
+            )
+            return bool(res.rowcount)
+
+    async def count_chat_uploads(self, user_id: str, *, session: Any = None) -> int:
+        """Unkept chat attachments the user holds (the ones the chat-upload cap counts)."""
+        if not user_id:
+            raise ValueError("count_chat_uploads requires a user_id")
+        async with self.session(session) as s:
+            return int(
+                (
+                    await s.execute(
+                        text(
+                            "SELECT count(*) FROM kg_nodes "
+                            "WHERE namespace = CAST('domain' AS kg_namespace) "
+                            "AND user_id = :u AND node_type = 'document' "
+                            "AND provenance->>'source' = 'chat_upload' "
+                            "AND COALESCE((provenance->>'kept')::boolean, false) = false"
+                        ),
+                        {"u": user_id},
+                    )
+                ).scalar()
+                or 0
+            )
+
+    async def chat_upload_ids_for_user(self, user_id: str, *, session: Any = None) -> List[str]:
+        """Ids of all the user's chat-upload documents (their history link nodes share them)."""
+        if not user_id:
+            raise ValueError("chat_upload_ids_for_user requires a user_id")
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT id FROM kg_nodes WHERE namespace = CAST('domain' AS kg_namespace) "
+                        "AND user_id = :u AND node_type = 'document' "
+                        "AND provenance->>'source' = 'chat_upload'"
+                    ),
+                    {"u": user_id},
+                )
+            ).all()
+        return [str(r[0]) for r in rows]
+
+    async def set_document_kept(
+        self, user_id: str, doc_id: uuid.UUID, kept: bool, *, session: Any = None
+    ) -> bool:
+        """Keep (or un-keep) one of the caller's CHAT UPLOADS. False when it is not one."""
+        if not user_id:
+            raise ValueError("set_document_kept requires a user_id")
+        patch = {"kept": bool(kept)}
+        if kept:
+            patch["kept_at"] = datetime.now(timezone.utc).isoformat()
+        sql = (
+            "UPDATE kg_nodes SET provenance = provenance || CAST(:p AS jsonb)"
+            + ("" if kept else " - 'kept_at'")
+            + " WHERE id = :id AND user_id = :u AND node_type = 'document' "
+            "AND namespace = CAST('domain' AS kg_namespace) "
+            "AND provenance->>'source' = 'chat_upload'"
+        )
+        async with self.session(session) as s:
+            return bool(
+                (await s.execute(text(sql), {"p": json.dumps(patch), "id": doc_id, "u": user_id})).rowcount
+            )
+
+    async def delete_chat_uploads_for_chat(
+        self, chat_id: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Drop this chat from the non-kept chat uploads attached to it. A document no
+        other chat still references is deleted (with its passages); one that other chats
+        reference only loses this chat from ``chat_ids``. Kept documents are never touched.
+        Returns ``[{id, user_id, doc_hash}]`` of the deleted ones (for their originals
+        and history link nodes)."""
+        if not chat_id:
+            return []
+        gone: List[Dict[str, Any]] = []
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        """
+                        SELECT id, user_id, provenance FROM kg_nodes
+                        WHERE namespace = CAST('domain' AS kg_namespace)
+                          AND node_type = 'document'
+                          AND provenance->>'source' = 'chat_upload'
+                          AND COALESCE((provenance->>'kept')::boolean, false) = false
+                          AND COALESCE(provenance->'chat_ids', '[]'::jsonb)
+                              @> jsonb_build_array(CAST(:c AS text))
+                        FOR UPDATE
+                        """
+                    ),
+                    {"c": chat_id},
+                )
+            ).mappings().all()
+            for r in rows:
+                prov = r["provenance"] or {}
+                left = [c for c in (prov.get("chat_ids") or []) if c != chat_id]
+                if left:
+                    await s.execute(
+                        text(
+                            "UPDATE kg_nodes SET provenance = jsonb_set(provenance, '{chat_ids}', "
+                            "CAST(:l AS jsonb)) WHERE id = :id"
+                        ),
+                        {"l": json.dumps(left), "id": r["id"]},
+                    )
+                    continue
+                await s.execute(
+                    text(
+                        "DELETE FROM kg_nodes WHERE node_type = 'doc_chunk' "
+                        "AND user_id = :u AND provenance->>'doc_id' = :d"
+                    ),
+                    {"u": r["user_id"], "d": str(r["id"])},
+                )
+                await s.execute(text("DELETE FROM kg_nodes WHERE id = :id"), {"id": r["id"]})
+                gone.append({"id": str(r["id"]), "user_id": r["user_id"], "doc_hash": prov.get("doc_hash")})
+        return gone
+
+    async def set_document_collection(
+        self, user_id: str, doc_id: uuid.UUID, collection_id: Optional[uuid.UUID],
+        *, session: Any = None,
+    ) -> bool:
+        """Move one of the caller's documents into a collection (None = Unsorted). The
+        caller checks that the collection is theirs. False when the document is not."""
+        if not user_id:
+            raise ValueError("set_document_collection requires a user_id")
+        async with self.session(session) as s:
+            if collection_id is None:
+                sql = (
+                    "UPDATE kg_nodes SET provenance = provenance - 'collection_id' "
+                    "WHERE id = :id AND user_id = :user_id AND node_type = 'document' "
+                    "AND namespace = CAST('domain' AS kg_namespace)"
+                )
+                params: Dict[str, Any] = {"id": doc_id, "user_id": user_id}
+            else:
+                sql = (
+                    "UPDATE kg_nodes SET provenance = provenance || "
+                    "jsonb_build_object('collection_id', CAST(:cid AS text)) "
+                    "WHERE id = :id AND user_id = :user_id AND node_type = 'document' "
+                    "AND namespace = CAST('domain' AS kg_namespace)"
+                )
+                params = {"id": doc_id, "user_id": user_id, "cid": str(collection_id)}
+            return bool((await s.execute(text(sql), params)).rowcount)
+
+    # -- document collections (table document_collections, see migration 024) -------
+
+    @staticmethod
+    def _collection_row(r: Any) -> Dict[str, Any]:
+        d = dict(r)
+        d.setdefault("documents", 0)
+        return d
+
+    async def list_collections(
+        self, user_id: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """The caller's collections by name: id, name, documents (count), created_at."""
+        if not user_id:
+            raise ValueError("list_collections requires a user_id")
+        sql = text(
+            """
+            SELECT c.id, c.name, c.created_at,
+                   (SELECT count(*) FROM kg_nodes n
+                    WHERE n.namespace = CAST('domain' AS kg_namespace)
+                      AND n.user_id = c.user_id AND n.node_type = 'document'
+                      AND n.provenance->>'collection_id' = CAST(c.id AS text)) AS documents
+            FROM document_collections c
+            WHERE c.user_id = :user_id
+            ORDER BY lower(c.name), c.id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, {"user_id": user_id})).mappings().all()
+        return [self._collection_row(r) for r in rows]
+
+    async def get_collection(
+        self, user_id: str, collection_id: uuid.UUID, *, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        if not user_id:
+            raise ValueError("get_collection requires a user_id")
+        for c in await self.list_collections(user_id, session=session):
+            if c["id"] == collection_id:
+                return c
+        return None
+
+    async def create_collection(
+        self, user_id: str, name: str, *, session: Any = None
+    ) -> Dict[str, Any]:
+        """Create a collection; ``CollectionNameTaken`` when the user has one with this
+        name (case-insensitive)."""
+        if not user_id:
+            raise ValueError("create_collection requires a user_id")
+        async with self.session(session) as s:
+            await self.lock_scope("domain", user_id, private=True, session=s)
+            if await self._collection_named(s, user_id, name):
+                raise CollectionNameTaken(name)
+            row = (
+                await s.execute(
+                    text(
+                        "INSERT INTO document_collections (user_id, name) VALUES (:u, :n) "
+                        "RETURNING id, name, created_at"
+                    ),
+                    {"u": user_id, "n": name},
+                )
+            ).mappings().one()
+        return {**dict(row), "documents": 0}
+
+    @staticmethod
+    async def _collection_named(s: Any, user_id: str, name: str, exclude: Any = None) -> bool:
+        row = (
+            await s.execute(
+                text(
+                    "SELECT id FROM document_collections WHERE user_id = :u "
+                    "AND lower(name) = lower(:n) AND (CAST(:x AS uuid) IS NULL OR id <> CAST(:x AS uuid))"
+                ),
+                {"u": user_id, "n": name, "x": str(exclude) if exclude else None},
+            )
+        ).first()
+        return row is not None
+
+    async def rename_collection(
+        self, user_id: str, collection_id: uuid.UUID, name: str, *, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        """Rename one of the caller's collections; None when it is not theirs,
+        ``CollectionNameTaken`` on a duplicate name."""
+        if not user_id:
+            raise ValueError("rename_collection requires a user_id")
+        async with self.session(session) as s:
+            await self.lock_scope("domain", user_id, private=True, session=s)
+            if await self._collection_named(s, user_id, name, exclude=collection_id):
+                raise CollectionNameTaken(name)
+            done = (
+                await s.execute(
+                    text(
+                        "UPDATE document_collections SET name = :n "
+                        "WHERE id = :id AND user_id = :u"
+                    ),
+                    {"n": name, "id": collection_id, "u": user_id},
+                )
+            ).rowcount
+        return await self.get_collection(user_id, collection_id) if done else None
+
+    async def delete_collection(
+        self, user_id: str, collection_id: uuid.UUID, *, session: Any = None
+    ) -> Optional[int]:
+        """Delete one of the caller's collections; its documents become Unsorted.
+        Returns how many documents moved, or None when it is not the caller's."""
+        if not user_id:
+            raise ValueError("delete_collection requires a user_id")
+        async with self.session(session) as s:
+            await self.lock_scope("domain", user_id, private=True, session=s)
+            gone = (
+                await s.execute(
+                    text("DELETE FROM document_collections WHERE id = :id AND user_id = :u"),
+                    {"id": collection_id, "u": user_id},
+                )
+            ).rowcount
+            if not gone:
+                return None
+            moved = (
+                await s.execute(
+                    text(
+                        "UPDATE kg_nodes SET provenance = provenance - 'collection_id' "
+                        "WHERE namespace = CAST('domain' AS kg_namespace) "
+                        "AND user_id = :u AND node_type = 'document' "
+                        "AND provenance->>'collection_id' = :cid"
+                    ),
+                    {"u": user_id, "cid": str(collection_id)},
+                )
+            ).rowcount
+            return int(moved or 0)
+
+    async def get_or_create_collection(
+        self, user_id: str, name: str, *, session: Any = None
+    ) -> Dict[str, Any]:
+        for c in await self.list_collections(user_id, session=session):
+            if c["name"].lower() == name.lower():
+                return c
+        try:
+            return await self.create_collection(user_id, name, session=session)
+        except CollectionNameTaken:  # created meanwhile
+            for c in await self.list_collections(user_id, session=session):
+                if c["name"].lower() == name.lower():
+                    return c
+            raise
+
+    async def delete_collections_for_user(self, user_id: str, *, session: Any = None) -> int:
+        if not user_id:
+            raise ValueError("delete_collections_for_user requires a user_id")
+        async with self.session(session) as s:
+            return int(
+                (
+                    await s.execute(
+                        text("DELETE FROM document_collections WHERE user_id = :u"),
+                        {"u": user_id},
+                    )
+                ).rowcount
+                or 0
+            )
+
+    async def delete_document(
+        self, user_id: str, doc_id: uuid.UUID, *, session: Any = None
+    ) -> bool:
+        """Delete one of the caller's documents and its chunks (edges cascade).
+        False when it is not the caller's (or does not exist)."""
+        if not user_id:
+            raise ValueError("delete_document requires a user_id")
+        async with self.session(session) as s:
+            await self.lock_scope("domain", user_id, private=True, session=s)
+            found = (
+                await s.execute(
+                    text(
+                        "SELECT 1 FROM kg_nodes WHERE id = :id AND user_id = :user_id "
+                        "AND namespace = CAST('domain' AS kg_namespace) "
+                        "AND node_type = 'document'"
+                    ),
+                    {"id": doc_id, "user_id": user_id},
+                )
+            ).first()
+            if not found:
+                return False
+            await s.execute(
+                text(
+                    "DELETE FROM kg_nodes WHERE user_id = :user_id "
+                    "AND namespace = CAST('domain' AS kg_namespace) "
+                    "AND node_type IN ('document', 'doc_chunk') "
+                    "AND (id = :id OR provenance->>'doc_id' = :sid)"
+                ),
+                {"user_id": user_id, "id": doc_id, "sid": str(doc_id)},
+            )
+            return True
+
+    async def search_doc_chunks(
+        self,
+        user_id: str,
+        embedding: Sequence[float],
+        query: str = "",
+        *,
+        k: int = 6,
+        min_similarity: float = 0.0,
+        mode: str = "hybrid",
+        collection: Optional[str] = None,
+        include_generated: bool = False,
+        chat_id: Optional[str] = None,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The caller's OWN document chunks (never another user's).
+
+        ``mode="vector"``: cosine ranking, only chunks at ``min_similarity`` or better.
+        ``mode="hybrid"``: reciprocal rank fusion (k=60) of that vector ranking and a
+        full-text ranking (``websearch_to_tsquery('english', query)`` against
+        ``to_tsvector('english', summary)``, the expression of ``idx_kg_doc_chunk_fts``),
+        each candidate list ~4x ``k``. Full-text hits are kept below the similarity floor
+        (exact terms such as ticket ids). Rows: id, label, summary, provenance,
+        similarity, fts_rank (None when not a full-text hit), score (fused, or the
+        similarity in vector mode), plus the chunk's document: collection_id (None = Unsorted),
+        source, reviewed, chat_id, written (its upload/creation time);
+        generated documents that are not reviewed are left out unless ``include_generated``;
+        chat uploads are found only when kept or attached to ``chat_id`` (hit fields ``kept``,
+        ``attached_here``);
+        best first. ``collection``: None = every document, ``"unsorted"``, or a collection
+        id (chunks are joined to their document; no collection id lives on a chunk)."""
+        if not user_id:
+            raise ValueError("search_doc_chunks requires a user_id")
+        if mode not in ("vector", "hybrid"):
+            raise ValueError(f"unknown search mode {mode!r}")
+        k = max(1, int(k))
+        params: Dict[str, Any] = {
+            "embedding": vector_literal(embedding), "user_id": user_id,
+            "min_similarity": min_similarity, "k": k, "n": 4 * k,
+            # full-text-only hits must still be at least this similar (keyword noise)
+            "fts_floor": min_similarity * _doc_fts_floor_factor(),
+        }
+        # relaxed_order iterative scan keeps the filtered (user, doc_chunk) HNSW search
+        # from coming back short; ordering is restored by the explicit ORDER BY below.
+        conds: List[str] = []
+        if collection == "unsorted":
+            conds.append("COALESCE(d.provenance->>'collection_id', '') = ''")
+        elif collection:
+            conds.append("d.provenance->>'collection_id' = :collection")
+            params["collection"] = str(collection)
+        # visibility: uploads; generated documents once reviewed (or when asked for); chat
+        # uploads that are kept or attached to THIS chat
+        conds.append(
+            "(COALESCE(d.provenance->>'source', 'uploaded') NOT IN ('generated', 'chat_upload') "
+            "OR (d.provenance->>'source' = 'generated' AND (:include_generated "
+            "OR COALESCE((d.provenance->>'reviewed')::boolean, false))) "
+            "OR (d.provenance->>'source' = 'chat_upload' AND ("
+            "COALESCE((d.provenance->>'kept')::boolean, false) "
+            "OR (CAST(:chat AS text) IS NOT NULL AND COALESCE(d.provenance->'chat_ids', '[]'::jsonb) "
+            "@> jsonb_build_array(CAST(:chat AS text))))))"
+        )
+        params["include_generated"] = bool(include_generated)
+        params["chat"] = chat_id
+        coll_sql = _DOC_IN_COLLECTION.format(cond=" AND ".join(conds)) if conds else ""
+        vec_cte = """
+            SELECT id, sim, row_number() OVER (ORDER BY sim DESC, id) AS rn FROM (
+                SELECT id, 1 - (embedding <=> CAST(:embedding AS vector)) AS sim
+                FROM kg_nodes
+                WHERE namespace = CAST('domain' AS kg_namespace)
+                  AND user_id = :user_id AND node_type = 'doc_chunk'
+                  AND embedding IS NOT NULL __COLL__
+                ORDER BY embedding <=> CAST(:embedding AS vector)
+                LIMIT :n
+            ) cand WHERE sim >= :min_similarity
+        """.replace("__COLL__", coll_sql)
+        cols = (
+            "n.id, n.label, n.summary, n.provenance, "
+            "(SELECT d.provenance FROM kg_nodes d "
+            "WHERE d.id = CAST(n.provenance->>'doc_id' AS uuid)) AS doc_provenance, "
+            "CASE WHEN n.embedding IS NULL THEN NULL "
+            "ELSE 1 - (n.embedding <=> CAST(:embedding AS vector)) END AS similarity"
+        )
+        q = " ".join((query or "").split())
+        if mode == "vector" or not q:
+            sql = text(
+                f"""
+                WITH v AS ({vec_cte})
+                SELECT {cols}, NULL::double precision AS fts_rank,
+                       v.sim AS score
+                FROM v JOIN kg_nodes n ON n.id = v.id
+                ORDER BY v.sim DESC, n.id
+                LIMIT :k
+                """
+            )
+        else:
+            params["q"] = q
+            sql = text(
+                f"""
+                WITH v AS ({vec_cte}),
+                f AS (
+                    SELECT id,
+                           ts_rank_cd(to_tsvector('english', coalesce(summary, '')),
+                                      websearch_to_tsquery('english', :q)) AS fts_rank,
+                           row_number() OVER (
+                               ORDER BY ts_rank_cd(to_tsvector('english', coalesce(summary, '')),
+                                                   websearch_to_tsquery('english', :q)) DESC, id
+                           ) AS rn
+                    FROM kg_nodes
+                    WHERE namespace = CAST('domain' AS kg_namespace)
+                      AND user_id = :user_id AND node_type = 'doc_chunk'
+                      AND to_tsvector('english', coalesce(summary, ''))
+                          @@ websearch_to_tsquery('english', :q)
+                      AND (embedding IS NULL OR
+                           1 - (embedding <=> CAST(:embedding AS vector)) >= :fts_floor)
+                      {coll_sql}
+                    ORDER BY fts_rank DESC, id
+                    LIMIT :n
+                ),
+                fused AS (
+                    SELECT COALESCE(v.id, f.id) AS id, f.fts_rank,
+                           COALESCE(1.0 / (60 + v.rn), 0) + COALESCE(1.0 / (60 + f.rn), 0) AS score
+                    FROM v FULL OUTER JOIN f ON v.id = f.id
+                )
+                SELECT {cols}, fused.fts_rank, fused.score
+                FROM fused JOIN kg_nodes n ON n.id = fused.id
+                ORDER BY fused.score DESC, fused.fts_rank DESC NULLS LAST, n.id
+                LIMIT :k
+                """
+            )
+        async with self.session(session) as s:
+            try:
+                async with s.begin_nested():
+                    await s.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+                    await s.execute(text("SET LOCAL hnsw.max_scan_tuples = 20000"))
+            except Exception:  # pgvector < 0.8 does not know the setting
+                logger.debug("hnsw iterative scan unavailable", exc_info=True)
+            rows = (await s.execute(sql, params)).mappings().all()
+        out = []
+        for r in rows:
+            d = dict(r)
+            dp = d.pop("doc_provenance", None) or {}
+            generated = dp.get("source") == "generated"
+            upload = dp.get("source") == "chat_upload"
+            d["collection_id"] = dp.get("collection_id") or None
+            d["source"] = "generated" if generated else "chat_upload" if upload else "uploaded"
+            d["reviewed"] = bool(dp.get("reviewed")) if generated else None
+            d["kept"] = bool(dp.get("kept")) if upload else None
+            d["attached_here"] = bool(upload and chat_id and chat_id in (dp.get("chat_ids") or []))
+            d["chat_id"] = dp.get("chat_id") if (generated or upload) else None
+            d["written"] = dp.get("uploaded_at")
+            out.append(d)
+        return out
 
     async def threads_tainted(
         self, thread_ids: Sequence[str], *, session: Any = None
@@ -2916,7 +3830,7 @@ class KGStore:
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
-              AND node_type NOT IN ('entity', 'finding')
+              AND node_type NOT IN ('entity', 'finding', 'document', 'doc_chunk')
               AND {scope}
               {origin_sql}
               AND (COALESCE(provenance->>'origin', '') <> 'conversation'
@@ -2963,7 +3877,7 @@ class KGStore:
                     SELECT {_relevance.relevance_sql("u", "a", "n")} AS relevance
                 ) rel
                 WHERE {neighbor_scope}
-                  AND n.node_type <> 'finding'
+                  AND n.node_type NOT IN ('finding', 'document', 'doc_chunk')
                   AND rel.relevance >= :min_relevance
             ) ranked
             WHERE rn <= 5
