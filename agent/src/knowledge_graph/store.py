@@ -2683,12 +2683,13 @@ class KGStore:
 
     async def list_documents(
         self, user_id: str, *, collection: Optional[str] = None,
-        source: Optional[str] = None, session: Any = None,
+        source: Optional[str] = None, kind: Optional[str] = None, session: Any = None,
     ) -> List[Dict[str, Any]]:
         """The caller's documents, newest first: id, filename, chunks, chars, uploaded_at,
         collection_id, stored, bytes, ext, source, reviewed, chat_id. ``collection``: None =
         all, ``"unsorted"``, or a collection id. ``source``: None, ``"uploaded"``,
-        ``"generated"`` or ``"chat_upload"``."""
+        ``"generated"`` or ``"chat_upload"``. ``kind``: None or ``"plan"`` (plans only; every
+        row has ``kind``, ``plan_status``, ``steps`` and ``active_chat_id``, None for non-plans)."""
         if not user_id:
             raise ValueError("list_documents requires a user_id")
         params: Dict[str, Any] = {"user_id": user_id}
@@ -2701,6 +2702,8 @@ class KGStore:
         if source in ("uploaded", "generated", "chat_upload"):
             cond += " AND COALESCE(provenance->>'source', 'uploaded') = :source"
             params["source"] = source
+        if kind == "plan":
+            cond += " AND provenance->>'kind' = 'plan'"
         sql = text(
             f"""
             SELECT id, label AS filename,
@@ -2711,6 +2714,12 @@ class KGStore:
                    CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
                         THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
                    provenance->>'chat_id' AS chat_id,
+                   provenance->>'kind' AS kind,
+                   provenance->>'title' AS title,
+                   provenance->>'goal' AS goal,
+                   provenance->>'plan_status' AS plan_status,
+                   provenance->'steps' AS steps,
+                   provenance->>'active_chat_id' AS active_chat_id,
                    CASE WHEN provenance->>'source' = 'chat_upload'
                         THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
                    NULLIF(provenance->>'collection_id', '') AS collection_id,
@@ -2743,6 +2752,12 @@ class KGStore:
                    CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
                         THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
                    provenance->>'chat_id' AS chat_id,
+                   provenance->>'kind' AS kind,
+                   provenance->>'title' AS title,
+                   provenance->>'goal' AS goal,
+                   provenance->>'plan_status' AS plan_status,
+                   provenance->'steps' AS steps,
+                   provenance->>'active_chat_id' AS active_chat_id,
                    CASE WHEN provenance->>'source' = 'chat_upload'
                         THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
                    NULLIF(provenance->>'collection_id', '') AS collection_id,
@@ -2750,6 +2765,7 @@ class KGStore:
                    (provenance->>'bytes')::bigint AS bytes,
                    provenance->>'ext' AS ext, provenance->>'mime' AS mime,
                    provenance->>'description' AS description,
+                   COALESCE(provenance->'chats', '[]'::jsonb) AS chats,
                    provenance->>'doc_hash' AS doc_hash
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
@@ -2822,6 +2838,76 @@ class KGStore:
             return bool(
                 (await s.execute(text(sql), {"p": json.dumps(patch), "id": doc_id, "user_id": user_id})).rowcount
             )
+
+    async def update_document_provenance(
+        self,
+        user_id: str,
+        doc_id: uuid.UUID,
+        change: Any,
+        *,
+        kind: Optional[str] = None,
+        session: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Read-modify-write the provenance of one of the caller's documents under a row
+        lock. ``change(provenance)`` returns the keys to merge in (a dict, or None for no
+        change); a key whose value is None is removed. ``kind`` restricts it to documents
+        of that provenance kind (``"plan"``). Returns the new provenance, or None when
+        the document is not the caller's (or not of that kind)."""
+        if not user_id:
+            raise ValueError("update_document_provenance requires a user_id")
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT provenance FROM kg_nodes WHERE id = :id AND user_id = :user_id "
+                        "AND node_type = 'document' AND namespace = CAST('domain' AS kg_namespace) "
+                        "FOR UPDATE"
+                    ),
+                    {"id": doc_id, "user_id": user_id},
+                )
+            ).mappings().first()
+            if row is None:
+                return None
+            prov = row["provenance"]
+            if isinstance(prov, str):
+                prov = json.loads(prov)
+            prov = dict(prov or {})
+            if kind and prov.get("kind") != kind:
+                return None
+            patch = change(prov)
+            if not patch:
+                return prov
+            for key, value in patch.items():
+                if value is None:
+                    prov.pop(key, None)
+                else:
+                    prov[key] = value
+            await s.execute(
+                text("UPDATE kg_nodes SET provenance = CAST(:p AS jsonb) WHERE id = :id"),
+                {"p": json.dumps(prov), "id": doc_id},
+            )
+            return prov
+
+    async def find_plan_for_chat(
+        self, user_id: str, chat_id: str, *, session: Any = None
+    ) -> Optional[uuid.UUID]:
+        """The id of the caller's plan whose active chat is ``chat_id`` (a task thread
+        suffix is ignored), or None."""
+        if not user_id or not chat_id:
+            return None
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT id FROM kg_nodes WHERE namespace = CAST('domain' AS kg_namespace) "
+                        "AND user_id = :user_id AND node_type = 'document' "
+                        "AND provenance->>'kind' = 'plan' AND provenance->>'active_chat_id' = :chat "
+                        "ORDER BY created_at DESC LIMIT 1"
+                    ),
+                    {"user_id": user_id, "chat": str(chat_id).split(":task:", 1)[0]},
+                )
+            ).first()
+        return row[0] if row else None
 
     async def delete_generated_documents_for_chat(
         self, chat_id: str, *, session: Any = None
@@ -3358,6 +3444,8 @@ class KGStore:
             d["attached_here"] = bool(upload and chat_id and chat_id in (dp.get("chat_ids") or []))
             d["chat_id"] = dp.get("chat_id") if (generated or upload) else None
             d["written"] = dp.get("uploaded_at")
+            d["kind"] = dp.get("kind")
+            d["plan_status"] = dp.get("plan_status") if dp.get("kind") == "plan" else None
             out.append(d)
         return out
 

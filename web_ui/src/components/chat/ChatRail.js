@@ -1,5 +1,7 @@
 import React from 'react';
+import { Link as RouterLink } from 'react-router-dom';
 import { Box, ButtonBase, CircularProgress, IconButton } from '@mui/material';
+import { planStatusLabel } from '../planning/PlanParts';
 import {
   AttachFile as AttachmentIcon,
   Check as CheckIcon,
@@ -80,7 +82,11 @@ const FILE_MARKER = { read: 'Read', written: 'Written', deleted: 'Deleted' };
  * rendered as text.
  */
 function ChatRail({ rail, onReveal, onClose }) {
-  const { progress, subagents, files, attachments, findings, approvals } = rail;
+  const { progress, subagents, files, attachments, findings, approvals, plan } = rail;
+  // While a plan runs, its steps stand in until the model has sent its first todo list.
+  const progressItems = progress || (plan && Array.isArray(plan.steps) && plan.steps.length
+    ? plan.steps.map((s) => ({ content: s.text, status: s.status === 'skipped' ? 'completed' : s.status }))
+    : null);
   return (
     <Box
       component="aside"
@@ -98,8 +104,20 @@ function ChatRail({ rail, onReveal, onClose }) {
         </Box>
       )}
 
-      <Section title="Progress" empty="No plan yet" isEmpty={!progress}>
-        {(progress || []).map((todo, index) => (
+      <Section title="Progress" empty="No plan yet" isEmpty={!progressItems}>
+        {plan && (
+          <li>
+            <Row title={`Plan: ${plan.title}`}>
+              <Box component={RouterLink} to={`/documents/${encodeURIComponent(plan.id)}`} sx={{ ...ellipsisSx, fontWeight: 500, color: 'text.primary' }}>
+                {plan.title}
+              </Box>
+              <Box component="span" sx={{ fontSize: 12, color: 'text.muted', flexShrink: 0, ml: 'auto' }}>
+                {planStatusLabel(plan.status)}
+              </Box>
+            </Row>
+          </li>
+        )}
+        {(progressItems || []).map((todo, index) => (
           <li key={index}>
             <Row title={todo.content}>
               {TODO_ICON[todo.status]}

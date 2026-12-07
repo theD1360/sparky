@@ -563,6 +563,27 @@ export const patchSkill = async (source, name, flags) =>
 export const deleteSkill = async (name) =>
   apiRequest(`${SKILLS}/user/${encodeURIComponent(name)}`, { method: 'DELETE', fallback: 'Could not delete the skill' });
 
+const PLANS = '/api/plans';
+
+/**
+ * Plans (documents of kind "plan"). A plan: { id, name, title, goal, status: 'draft' | 'approved' | 'in_progress' | 'done' |
+ * 'abandoned', reviewed, steps: [{ id, text, status: 'pending' | 'in_progress' | 'completed' | 'skipped', note, updated_at }],
+ * step_counts, active_chat_id }. `fetchPlan` adds `text` (markdown) and `chats`. 404 when it is not the caller's.
+ */
+export const fetchPlan = async (id) => apiRequest(`${PLANS}/${encodeURIComponent(id)}`, { fallback: 'Failed to load the plan' });
+
+/** The plan a chat is running now (an array of zero or one plan). */
+export const fetchChatPlans = async (chatId) =>
+  apiRequest(`${PLANS}?chat_id=${encodeURIComponent(chatId)}`, { fallback: 'Failed to load the plan' });
+
+/** draft -> approved (the plan becomes a source for Sparky's searches). Resolves with the plan. */
+export const approvePlan = async (id) =>
+  apiRequest(`${PLANS}/${encodeURIComponent(id)}/approve`, { method: 'POST', fallback: 'Could not approve the plan' });
+
+/** Stop a plan (any status but done). Resolves with the plan. */
+export const abandonPlan = async (id) =>
+  apiRequest(`${PLANS}/${encodeURIComponent(id)}/abandon`, { method: 'POST', fallback: 'Could not abandon the plan' });
+
 const TASKS = '/api/scheduled-tasks';
 const taskPath = (id) => `${TASKS}/${encodeURIComponent(id)}`;
 

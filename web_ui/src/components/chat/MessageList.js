@@ -4,6 +4,8 @@ import ChatMessage from './ChatMessage';
 import ToolGroup from './ToolGroup';
 import ApprovalCard from './ApprovalCard';
 import SubAgentCard from './SubAgentCard';
+import PlanCard from './PlanCard';
+import { planRefs } from './planRefs';
 import { pulseSx } from './animations';
 import { groupMessages } from './groupMessages';
 import { nestSubAgents } from './nestSubAgents';
@@ -28,6 +30,20 @@ function TypingIndicator({ label }) {
     </Box>
   );
 }
+
+/** A group of tool steps, and below it a plan card for every plan the group saved (`save_plan`). */
+const ToolsWithPlans = React.memo(function ToolsWithPlans({ messages, active, revealRequest }) {
+  const plans = useMemo(() => planRefs(messages), [messages]);
+  if (plans.length === 0) return <ToolGroup messages={messages} active={active} revealRequest={revealRequest} />;
+  return (
+    <>
+      <ToolGroup messages={messages} active={active} revealRequest={revealRequest} />
+      {plans.map((p) => (
+        <PlanCard key={p.planId} planId={p.planId} args={p.args} />
+      ))}
+    </>
+  );
+});
 
 /**
  * Scrolling transcript in a centred column. `scrollRef` is attached to the scroll container.
@@ -80,7 +96,7 @@ function MessageList({ messages, nested: nestedProp = null, isTyping, scrollRef,
       >
         {items.map((item, i) =>
           item.type === 'tools' ? (
-            <ToolGroup key={item.key} messages={item.messages} active={isTyping && i === lastIndex} revealRequest={revealRequest} />
+            <ToolsWithPlans key={item.key} messages={item.messages} active={isTyping && i === lastIndex} revealRequest={revealRequest} />
           ) : item.type === 'subagent' ? (
             <SubAgentCard
               key={item.key}

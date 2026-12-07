@@ -201,7 +201,7 @@ function Documents() {
   const search = useDocumentSearch(submitted, { mode, collectionId: scopeId, includeGenerated });
   const inOrigin = (d) =>
     origin === 'all' ||
-    (origin === 'generated' ? d.source === 'generated' : origin === 'chat_upload' ? d.source === 'chat_upload' : d.source !== 'generated' && d.source !== 'chat_upload');
+    (origin === 'plan' ? d.kind === 'plan' : origin === 'generated' ? d.source === 'generated' : origin === 'chat_upload' ? d.source === 'chat_upload' : d.source !== 'generated' && d.source !== 'chat_upload');
   const inScope = (d) =>
     inOrigin(d) && (selected === ALL || (selected === UNSORTED ? !d.collection_id : d.collection_id === selected));
   const scopedDocuments = documents.filter(inScope);
@@ -469,6 +469,7 @@ function Documents() {
                   <option value="all">All</option>
                   <option value="uploaded">Uploaded</option>
                   <option value="generated">Written by Sparky</option>
+                  <option value="plan">Plans</option>
                   <option value="chat_upload">Chat attachments</option>
                 </TextField>
                 <Tooltip title="Search options">
@@ -647,7 +648,7 @@ function Documents() {
             </MenuItem>
           </span>
         </Tooltip>
-        {rowMenu.doc && rowMenu.doc.source === 'generated' && (
+        {rowMenu.doc && rowMenu.doc.source === 'generated' && rowMenu.doc.kind !== 'plan' && (
           <MenuItem
             onClick={() => {
               const d = rowMenu.doc;

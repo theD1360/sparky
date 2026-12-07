@@ -53,6 +53,17 @@ If no skill matches, the command is looked up among the prompts of your MCP serv
 !!! note "Use `key=value` for the bundled prompts"
     The bundled prompts name their arguments (`concept_name`, `question`, ...), not `input`. Type `/deep_dive concept_name=Python`. A plain word after the command is sent as `input`, which these prompts do not accept, so the command falls back to the error note. This is how the code behaves; it has not been run against a live server for this page.
 
+### Built-in commands
+
+Some commands are not MCP prompts. `CommandPromptMiddleware` handles them itself (`agent/src/sparky/plan_commands.py`) before it looks at the prompts, and they take plain text:
+
+| Command | Input | What happens |
+|---------|-------|--------------|
+| `/make_plan` | the problem | The message the model sees tells it to research, then call `save_plan` once. The plan is saved as a draft. |
+| `/execute_plan` | a plan name | Finds your approved plan by name, makes this chat its active chat, and tells the model to start with `write_todos` carrying the plan's steps. A draft, an unknown name or a delegate chat gets a one-sentence reply instead. |
+
+Your own message stays in the chat history; only what the model receives is rewritten. `/research` is also built in, but it is decided earlier, by the orchestrator. See [Plans](../user-guide/plans.md).
+
 ### Prompts bundled with Sparky
 
 These come from the `knowledge` MCP server (`agent/src/tools/knowledge/server.py`):
@@ -62,8 +73,6 @@ These come from the `knowledge` MCP server (`agent/src/tools/knowledge/server.py
 | `ask` | `question` | Answer a question after searching the knowledge graph, and cite what it used. |
 | `deep_dive` | `concept_name` | Explore what the knowledge graph holds on a topic and where the gaps are. Also a built-in skill (`deep-dive`), which a slash command prefers. |
 | `solve_problem` | `problem_description` | Break a problem into parts, look for prior knowledge, solve step by step. Also a built-in skill (`solve-problem`). |
-| `make_plan` | `problem_description` | Write a plan as a markdown file in `plans/` without executing it. |
-| `execute_plan` | `plan_name` | Carry out a plan from the `plans/` directory. |
 | `execute_workflow` | `workflow_name`, `context` (optional) | Run a stored workflow. |
 | `report_issue` | `prompt` | Write up an issue clearly and hand it to you. |
 | `request_feature` | `prompt` | Write up a feature request and hand it to you. |

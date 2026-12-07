@@ -47,7 +47,7 @@ Type `/` at the start of a message to see your [skills](skills.md) (marked **ski
 
 Sparky ships these prompts (from the `knowledge` server):
 
-`ask`, `deep_dive`, `solve_problem`, `make_plan`, `execute_plan`, `execute_workflow`, `report_issue`, `request_feature`
+`ask`, `deep_dive`, `solve_problem`, `execute_workflow`, `report_issue`, `request_feature`
 
 Give a prompt its arguments as `name=value` pairs. For example:
 
@@ -56,6 +56,13 @@ Give a prompt its arguments as `name=value` pairs. For example:
 ```
 
 A value ends at the first space, so `concept_name=Machine learning` sends only `Machine`. Use one word per value. The argument names are the ones in the table on [Message middleware and slash commands](../concepts/message-middleware.md#prompts-bundled-with-sparky). If you type plain text after the command instead, it is sent as one argument named `input`, which the bundled prompts do not accept. Sparky then tells you the command failed and answers your text as a normal message.
+
+Two more commands are built into Sparky and appear first in the list:
+
+- `/make_plan <problem>` has Sparky research the problem and save a draft plan for you to approve.
+- `/execute_plan <name>` runs an approved plan in this chat.
+
+They take plain text, not `name=value` pairs. See [Plans](plans.md).
 
 `/research <question>` is separate: it is built into Sparky and is not in the list. See [Research mode](research.md).
 

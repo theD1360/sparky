@@ -17,7 +17,9 @@ logger = logging.getLogger(__name__)
 class CommandPromptMiddleware(BaseMiddleware):
     """
     Intercepts messages in the format `/<command> <input>` and uses
-    the appropriate MCP prompt instead of sending directly to the model.
+    the appropriate MCP prompt instead of sending directly to the model. The built-in
+    ``/make_plan`` and ``/execute_plan`` commands are handled first, by
+    ``sparky.plan_commands``.
 
     Example:
         User: "/discover_concept Python"
@@ -39,6 +41,10 @@ class CommandPromptMiddleware(BaseMiddleware):
         """Process command-style messages."""
         # An enabled skill of this name wins over an MCP prompt: pin it for the turn.
         skill_match = self.SKILL_COMMAND_PATTERN.match(context.message.strip())
+        # The built-in plan commands are reserved: a skill named make-plan or execute-plan
+        # never takes them over.
+        if skill_match and skill_match.group(1).replace("-", "_") in ("make_plan", "execute_plan"):
+            skill_match = None
         if skill_match:
             skill = await self._skill_for_command(context, skill_match.group(1))
             if skill:
@@ -60,6 +66,17 @@ class CommandPromptMiddleware(BaseMiddleware):
         logger.info(
             f"Command detected: /{command_name} with input: {command_input[:50]}..."
         )
+
+        # Built-in plan commands are not MCP prompts (see sparky/plan_commands.py)
+        if command_name in ("make_plan", "execute_plan"):
+            from sparky.plan_commands import plan_command_message
+
+            planned = await plan_command_message(
+                context.bot_instance, command_name, command_input
+            )
+            if planned is not None:
+                context.modified_message = planned
+                return await next_call(context)
 
         # Try to get the prompt from MCP servers
         try:

@@ -4,6 +4,7 @@ import { Alert, Box, Button, Skeleton, Tab, Tabs, Typography } from '@mui/materi
 import { ArrowBack as BackIcon, FileDownloadOutlined as DownloadIcon } from '@mui/icons-material';
 import Markdown from '../components/chat/Markdown';
 import { OriginBadges } from '../components/documents/OriginBadges';
+import PlanPanel from '../components/planning/PlanPanel';
 import { useDocument } from '../query/hooks/useDocuments';
 import { fetchDocumentFile } from '../services/api';
 import { formatBytes, formatChars, formatUploaded, saveBlob } from '../utils/documents';
@@ -160,7 +161,9 @@ function DocumentViewer() {
   }, [activeId]);
 
   const kind = previewKind(doc);
-  const current = tab && (tab === 'passages' || kind) ? tab : activeId || !kind ? 'passages' : 'original';
+  const isPlan = Boolean(doc) && doc.kind === 'plan';
+  const tabAvailable = tab === 'passages' || (tab === 'plan' && isPlan) || (tab === 'original' && kind);
+  const current = tabAvailable ? tab : activeId ? 'passages' : isPlan ? 'plan' : !kind ? 'passages' : 'original';
 
   const download = async () => {
     setDownloadError('');
@@ -232,10 +235,17 @@ function DocumentViewer() {
           </Alert>
         )}
         <Tabs value={current} onChange={(e, v) => setTab(v)} aria-label="Document views" sx={{ mb: 2, borderBottom: '1px solid', borderColor: 'divider' }}>
+          {isPlan && <Tab value="plan" label="Plan" />}
           {kind && <Tab value="original" label="Original" />}
           <Tab value="passages" label="Passages" />
         </Tabs>
-        {current === 'original' ? <OriginalView doc={doc} kind={kind} /> : <Passages passages={passages} activeId={activeId} />}
+        {current === 'plan' ? (
+          <PlanPanel docId={doc.id} />
+        ) : current === 'original' ? (
+          <OriginalView doc={doc} kind={kind} />
+        ) : (
+          <Passages passages={passages} activeId={activeId} />
+        )}
       </>
     );
   }

@@ -70,12 +70,12 @@ The document library: files you upload for Sparky to search and cite. Every rout
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
 | `POST /api/documents` | token | Upload a document. Multipart, field `file` (`txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx`, at most 10 MB) and optional form field `collection_id` (empty means Unsorted). The text is parsed, split into passages, embedded and stored as a private document, and the original file is kept on disk. Returns `{id, filename, status, chunks, collection_id}`. `status` is `created`, or `unchanged` when the same bytes are already stored (the document is not moved). `404` for an unknown collection, `409` when you are at the document limit (`SPARKY_DOCUMENTS_MAX`), `413` over 10 MB, `415` for another file type, `422` for a file that cannot be read. |
-| `GET /api/documents?collection_id=<id>\|unsorted&source=uploaded\|generated\|chat_upload` | token | Your documents: `[{id, filename, chunks, chars, uploaded_at, collection_id, stored, bytes, ext, source, reviewed, kept, chat_id}]`. Both filters are optional. `404` for a `collection_id` that is not yours, `422` for another `source`. |
+| `GET /api/documents?collection_id=<id>\|unsorted&source=uploaded\|generated\|chat_upload&kind=plan` | token | Your documents: `[{id, filename, chunks, chars, uploaded_at, collection_id, stored, bytes, ext, source, reviewed, kept, chat_id, kind}]`. The filters are optional. `kind` is `"plan"` for a [plan](#plans-apiplans) (which then also has `plan_status` and `steps`) and `null` otherwise. `404` for a `collection_id` that is not yours, `422` for another `source` or `kind`. |
 | `GET /api/documents/{id}` | token | One of your documents: the list fields plus `passages`, in order, each `{index, passage, heading, text}`. `passage` is `index + 1`, the section number in a citation. `404` if unknown or not yours. |
 | `GET /api/documents/{id}/file` | token | The original file. Types a browser can show safely are sent inline; everything else as a download. The response carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. `404` if the document is unknown, not yours, or has no stored original (`stored: false`). |
 | `GET /api/documents/search?q=&k=10&mode=hybrid\|vector&collection_id=<id>\|unsorted&include_generated=false&chat_id=<id>` | token | Ranked passages of your own documents: `[{doc_id, filename, chunk_index, passage, heading, text, similarity, score, source, reviewed, kept, chat_id}]`. `q` is 1 to 500 characters, `k` is 1 to 25 (default 10) and `mode` defaults to `SPARKY_DOCUMENT_SEARCH_MODE`. Documents Sparky wrote are left out until reviewed, unless `include_generated=true`. Chat attachments are found only when kept or attached to the `chat_id` you give. `404` for a collection or chat that is not yours, `422` for a blank or invalid `q`, `k` or `mode`, `503` when embedding the query fails. |
 | `PATCH /api/documents/{id}` | token | Move a document. Body `{"collection_id": "<id>"}`; `null` moves it to Unsorted. Returns the document. `404` for an unknown document or collection. |
-| `POST /api/documents/{id}/review` | token | Review a document Sparky wrote. Body `{"reviewed": true}`. Reviewed documents appear in search. Returns the document. `422` for any other source, `404` if unknown. |
+| `POST /api/documents/{id}/review` | token | Review a document Sparky wrote. Body `{"reviewed": true}`. Reviewed documents appear in search. Returns the document. `422` for any other source or for a plan (approve it with `POST /api/plans/{id}/approve`), `404` if unknown. |
 | `POST /api/documents/{id}/keep` | token | Keep or un-keep a chat attachment. Body `{"kept": true}`, and optionally `"collection_id"` (`null` is Unsorted), which also files it. Returns the document. `422` for any other source, `404` if unknown. |
 | `DELETE /api/documents/{id}` | token | Delete the document, its passages and its stored original. Returns `{deleted: true, id}`. `404` if unknown or not yours. |
 | `GET /api/documents/collections` | token | Your collections: `[{id, name, documents, created_at}]`. |
@@ -101,6 +101,19 @@ Agent Skills (see [Skills](../user-guide/skills.md)). Every route needs a token 
 | `DELETE /api/skills/user/{name}` | token | Delete one of your skills and its files. Returns `{deleted: true, name}`. |
 
 The agent re-reads skills at the start of every turn, so a change applies from your next message in every chat. Uploads are read in memory: symlinks, paths that leave the folder and archives that unpack to more than 5 MB are refused. As for documents, the upload size is checked from `Content-Length` before the body is parsed.
+
+## Plans `/api/plans`
+
+A plan is a [document](#documents-apidocuments) of kind `plan` that Sparky saved with `save_plan`. Every route needs a token and sees only your own plans; anyone else's, an unknown id and a document that is not a plan are a `404`. How plans work is on [Plans](../user-guide/plans.md).
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/plans?chat_id=<id>` | token | Your plans, newest first: `[{id, name, title, goal, status, reviewed, collection_id, created_at, chat_id, active_chat_id, steps, step_counts}]`. `status` is `draft`, `approved`, `in_progress`, `done` or `abandoned`. Each step is `{id, text, status, note, updated_at}` with `status` `pending`, `in_progress`, `completed` or `skipped`. `step_counts` is `{total, pending, in_progress, completed, skipped}`. With `chat_id`, only the plan that chat is running now. |
+| `GET /api/plans/{id}` | token | One plan: the list fields plus `text` (its markdown) and `chats` (`[{chat_id, started_at, ended_at, note}]`, the chats that ran it). |
+| `POST /api/plans/{id}/approve` | token | A draft becomes `approved` and the document `reviewed`, so Sparky searches and cites it. Approving an approved or running plan changes nothing. `409` for an abandoned or finished plan. Returns the plan. |
+| `POST /api/plans/{id}/abandon` | token | Stop a plan, whatever its status but `done`. It stays in your documents, marked abandoned. `409` for a finished plan. Returns the plan. |
+
+There is no endpoint that starts a run: a plan runs in a chat, from `/execute_plan <name>` (the web UI's **Run** buttons send it). To discard a draft, delete it with `DELETE /api/documents/{id}`.
 
 ## Personal MCP servers `/api/user/{user_id}/mcp`
 
