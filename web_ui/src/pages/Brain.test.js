@@ -2,8 +2,9 @@ import React from 'react';
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@mui/material/styles';
+import { MemoryRouter } from 'react-router-dom';
 import * as api from '../services/api';
-import { isWebGLAvailable, FILTERS_KEY } from '../utils/brain';
+import { isWebGLAvailable, FILTERS_KEY, DOCUMENTS_KEY, LEGEND_KEY } from '../utils/brain';
 import { createAppTheme } from '../styles/themes';
 import Brain from './Brain';
 
@@ -74,7 +75,9 @@ const renderPage = () => {
   render(
     <ThemeProvider theme={createAppTheme({ mode: 'dark', accent: 'spark' })}>
       <QueryClientProvider client={client}>
-        <Brain />
+        <MemoryRouter>
+          <Brain />
+        </MemoryRouter>
       </QueryClientProvider>
     </ThemeProvider>
   );
@@ -219,7 +222,7 @@ describe('with WebGL', () => {
     expect(screen.getByText('1 match')).toBeInTheDocument();
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(mockFlyTo).toHaveBeenCalledWith('n2');
-    await waitFor(() => expect(api.fetchBrainNode).toHaveBeenCalledWith('n2', false));
+    await waitFor(() => expect(api.fetchBrainNode).toHaveBeenCalledWith('n2', false, false));
     fireEvent.change(box, { target: { value: 'nothing-like-this' } });
     expect(screen.getByText('0 matches')).toBeInTheDocument();
   });
@@ -291,7 +294,7 @@ describe('detail panel', () => {
   test('clicking a neighbour selects it', async () => {
     const panel = await open();
     fireEvent.click(await within(panel).findByRole('button', { name: /Likes tea/ }));
-    await waitFor(() => expect(api.fetchBrainNode).toHaveBeenCalledWith('n2', false));
+    await waitFor(() => expect(api.fetchBrainNode).toHaveBeenCalledWith('n2', false, false));
   });
 
   test('Forget is hidden when the node cannot be forgotten', async () => {
@@ -394,5 +397,101 @@ describe('entity detail panel', () => {
     fireEvent.click(await within(panel).findByRole('button', { name: 'Forget' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/The notes themselves stay/)).toBeInTheDocument();
+  });
+});
+
+describe('documents', () => {
+  const docNode = node('d1', { namespace: 'domain', type: 'document', label: 'plan.pdf', summary: '6 passages · Artifacts' });
+  const withDocs = () =>
+    graph({ nodes: [...graph().nodes, docNode], stats: { nodes: 5, links: 2, by_type: {}, truncated: false } });
+  const docDetail = (document = {}) => ({
+    node: { ...docNode, evidence: 0 },
+    neighbors: [],
+    can_forget: false,
+    document: {
+      id: 'doc-1', filename: 'plan.pdf', passages: 6, chars: 12345, collection_id: 'c1', collection_name: 'Artifacts',
+      source: 'generated', reviewed: false, kept: false, chat_id: null, uploaded_at: '2026-02-03T00:00:00Z', ext: 'pdf', ...document,
+    },
+  });
+
+  test('the switch fetches with include_documents, persists, and shows documents in the list', async () => {
+    api.fetchBrainGraph.mockImplementation(async (p) => (p.include_documents ? withDocs() : graph()));
+    renderPage();
+    await screen.findByText('Python');
+    expect(api.fetchBrainGraph).toHaveBeenLastCalledWith(expect.objectContaining({ include_documents: false }));
+    expect(screen.queryByText('plan.pdf')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Show documents' }));
+    expect(await screen.findByText('plan.pdf')).toBeInTheDocument();
+    expect(api.fetchBrainGraph).toHaveBeenLastCalledWith(expect.objectContaining({ include_documents: true }));
+    expect(window.localStorage.getItem(DOCUMENTS_KEY)).toBe('true');
+    expect(screen.getByRole('button', { name: 'Document 1' })).toBeInTheDocument();
+  });
+
+  test('the saved choice is applied on load', async () => {
+    window.localStorage.setItem(DOCUMENTS_KEY, 'true');
+    api.fetchBrainGraph.mockResolvedValue(withDocs());
+    renderPage();
+    expect(await screen.findByText('plan.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Show documents' })).toBeChecked();
+    expect(api.fetchBrainGraph).toHaveBeenCalledWith(expect.objectContaining({ include_documents: true }));
+  });
+
+  test('a document node shows its meta, a note and an Open document link', async () => {
+    window.localStorage.setItem(DOCUMENTS_KEY, 'true');
+    api.fetchBrainGraph.mockResolvedValue(withDocs());
+    api.fetchBrainNode.mockResolvedValue(docDetail());
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /plan\.pdf/ }));
+    const panel = await screen.findByRole('complementary', { name: 'Details' });
+    expect(await within(panel).findByRole('heading', { name: 'plan.pdf' })).toBeInTheDocument();
+    expect(api.fetchBrainNode).toHaveBeenCalledWith('d1', false, true);
+    expect(within(panel).getAllByText('Document').length).toBeGreaterThan(0);
+    expect(within(panel).getByText('Size')).toBeInTheDocument();
+    expect(within(panel).getByText('6 passages · 12,345 characters')).toBeInTheDocument();
+    expect(within(panel).getByText('Collection')).toBeInTheDocument();
+    expect(within(panel).getByText('Artifacts')).toBeInTheDocument();
+    expect(within(panel).getByText('Written by Sparky · Unreviewed')).toBeInTheDocument();
+    expect(within(panel).getByText(/only through document search/)).toBeInTheDocument();
+    expect(within(panel).getByRole('link', { name: 'Open document' })).toHaveAttribute('href', '/documents/doc-1');
+    expect(within(panel).queryByRole('button', { name: 'Forget' })).toBeNull();
+  });
+});
+
+describe('layout controls', () => {
+  beforeEach(() => isWebGLAvailable.mockReturnValue(true));
+
+  test('the view button reads Map view in list view and List view in the map', async () => {
+    renderPage();
+    await screen.findByTestId('graph');
+    expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Reset view' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    const back = screen.getByRole('button', { name: 'Map view' });
+    expect(back).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: 'Reset view' })).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Show similarity links' })).toBeDisabled();
+    fireEvent.click(back);
+    expect(await screen.findByTestId('graph')).toBeInTheDocument();
+  });
+
+  test('the legend is a button that opens and closes the panel, and remembers it', async () => {
+    window.localStorage.setItem(LEGEND_KEY, 'false');
+    renderPage();
+    await screen.findByTestId('graph');
+    const button = screen.getByRole('button', { name: 'Legend' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('complementary', { name: 'Legend' })).toBeNull();
+    fireEvent.click(button);
+    expect(screen.getByRole('complementary', { name: 'Legend' })).toBeInTheDocument();
+    expect(window.localStorage.getItem(LEGEND_KEY)).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Legend' }));
+    expect(screen.queryByRole('complementary', { name: 'Legend' })).toBeNull();
+    expect(window.localStorage.getItem(LEGEND_KEY)).toBe('false');
+  });
+
+  test('the Live badge sits in the controls, not over the map', async () => {
+    renderPage();
+    await screen.findByTestId('graph');
+    expect(screen.getByText('Live')).toBeInTheDocument();
   });
 });

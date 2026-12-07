@@ -15,16 +15,16 @@ const useUserId = () => {
 
 /**
  * The whole map. `knowledge` resource events refetch it; while the socket is down it is polled instead.
- * The previous map stays on screen while a different setting (episodes) loads. The result says which
- * setting it was fetched with (`include_episodes`).
+ * The previous map stays on screen while a different setting (episodes, documents) loads. The result says which
+ * settings it was fetched with (`include_episodes`, `include_documents`).
  */
-export function useBrainGraph({ includeEpisodes = false, socketUp = true } = {}) {
+export function useBrainGraph({ includeEpisodes = false, includeDocuments = false, socketUp = true } = {}) {
   const { userId, enabledBase } = useUserId();
-  const params = brainGraphParams(includeEpisodes);
+  const params = brainGraphParams(includeEpisodes, includeDocuments);
   return useQuery({
     queryKey: qk.brainGraph(userId, params),
     enabled: enabledBase,
-    queryFn: async () => ({ ...(await fetchBrainGraph(params)), include_episodes: params.include_episodes }),
+    queryFn: async () => ({ ...(await fetchBrainGraph(params)), include_episodes: params.include_episodes, include_documents: params.include_documents }),
     staleTime: 30000,
     placeholderData: keepPreviousData,
     refetchInterval: () => (socketUp ? false : BRAIN_POLL_MS),
@@ -33,12 +33,12 @@ export function useBrainGraph({ includeEpisodes = false, socketUp = true } = {})
 }
 
 /** One node with its neighbours; `id` null keeps it idle. A 404 is not retried. */
-export function useBrainNode(id, includeEpisodes = false) {
+export function useBrainNode(id, includeEpisodes = false, includeDocuments = false) {
   const { userId, enabledBase } = useUserId();
   return useQuery({
-    queryKey: qk.brainNode(userId, id, includeEpisodes),
+    queryKey: qk.brainNode(userId, id, includeEpisodes, includeDocuments),
     enabled: enabledBase && Boolean(id),
-    queryFn: () => fetchBrainNode(id, includeEpisodes),
+    queryFn: () => fetchBrainNode(id, includeEpisodes, includeDocuments),
     retry: (count, error) => !(error && error.status === 404) && count < 1,
   });
 }

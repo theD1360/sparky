@@ -46,7 +46,7 @@ export const qk = {
   /** The brain map. `brain(userId)` is the prefix of the graph and every node detail. */
   brain: (userId) => ['brain', userId],
   brainGraph: (userId, params) => ['brain', userId, 'graph', params],
-  brainNode: (userId, id, includeEpisodes = false) => ['brain', userId, 'node', id, Boolean(includeEpisodes)],
+  brainNode: (userId, id, includeEpisodes = false, includeDocuments = false) => ['brain', userId, 'node', id, Boolean(includeEpisodes), Boolean(includeDocuments)],
   /** The blind outside view of the assistant's habits (separate from the map). */
   outsideView: (userId) => ['outside-view', userId],
   /** The runtime's per-turn grounding record of the assistant's replies. */

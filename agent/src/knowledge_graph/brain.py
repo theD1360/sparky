@@ -17,6 +17,14 @@ Visibility (one rule set, enforced here and nowhere else)
       that fails the screen is never shown. ``ABOUT`` edges from a self view to
       one of the caller's entities and the computed ``similar`` links connect them
       like any other cluster.
+    * ``document`` nodes (uploaded files): never drawn by default. With
+      ``include_documents=true`` (graph and node detail) the caller's OWN documents
+      appear as plain nodes (label = filename, summary = a one-line meta such as
+      "6 passages · Unsorted", no edges, no similar links, at most
+      ``DOCUMENTS_MAX`` of them, exempt from the score-based limit). ``doc_chunk``
+      passages and other users' documents are never shown, and passage text never
+      leaves the store. The node detail of a document adds a ``document`` object.
+      Responses with documents bypass the Redis cache (uploads do not bump it).
     Edges and ``similar`` links only connect two visible nodes, so nothing about
     another user's persona can leak through them. Provenance, user ids, thread
     ids and quotes never leave this module.
@@ -97,6 +105,12 @@ MAX_SOURCES = 20
 # The exact all-pairs similarity is O(n^2 * d) in pure Python (768-d: ~1 s at
 # 200 nodes, ~4 s at 400): beyond this many embedded nodes similar links are skipped.
 PURE_PYTHON_SIMILAR_MAX = 200
+# Documents drawn on the map (include_documents): per-user cap (SPARKY_DOCUMENTS_MAX
+# default) and a flat weight: they have no evidence or degree to rank by.
+DOCUMENTS_MAX = 200
+DOCUMENT_WEIGHT = 0.25
+DOCUMENT_NODE_TYPE = "document"
+UNSORTED = "Unsorted"
 
 CACHE_PREFIX = "sparky:brain:graph:"
 VERSION_PREFIX = "sparky:brain:ver:"
@@ -283,6 +297,112 @@ def _scored_cte(namespaces: Sequence[str], include_episodes: bool = False) -> Op
     """
 
 
+# -- documents (opt-in, include_documents) ---------------------------------------------
+
+_DOC_SQL = """
+    SELECT id, label AS filename, created_at, updated_at,
+           COALESCE((provenance->>'chunks')::int, 0) AS chunks,
+           COALESCE((provenance->>'chars')::int, 0) AS chars,
+           COALESCE(provenance->>'uploaded_at', created_at::text) AS uploaded_at,
+           COALESCE(provenance->>'source', 'uploaded') AS source,
+           CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
+                THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
+           provenance->>'chat_id' AS chat_id,
+           CASE WHEN provenance->>'source' = 'chat_upload'
+                THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
+           NULLIF(provenance->>'collection_id', '') AS collection_id,
+           provenance->>'ext' AS ext
+    FROM kg_nodes
+    WHERE namespace = CAST('domain' AS kg_namespace)
+      AND user_id = :user_id AND node_type = 'document'
+"""
+
+
+def _documents_cap() -> int:
+    try:
+        from knowledge_graph.documents import documents_max
+
+        return max(1, min(DOCUMENTS_MAX, int(documents_max()) or DOCUMENTS_MAX))
+    except Exception:
+        return DOCUMENTS_MAX
+
+
+async def _collection_names(store: Any, user_id: str) -> Dict[str, str]:
+    async with store.session() as s:
+        rows = (
+            await s.execute(
+                text("SELECT id, name FROM document_collections WHERE user_id = :user_id"),
+                {"user_id": user_id},
+            )
+        ).mappings().all()
+    return {str(r["id"]): r["name"] for r in rows}
+
+
+def _document_summary(r: Dict[str, Any], collection_name: str) -> str:
+    n = int(r["chunks"] or 0)
+    parts = [f"{n} passage{'' if n == 1 else 's'}", collection_name]
+    if r["source"] == "generated" and not r["reviewed"]:
+        parts.append("written by Sparky, unreviewed")
+    elif r["source"] == "chat_upload" and not r["kept"]:
+        parts.append("chat attachment, not kept")
+    return " \u00b7 ".join(parts)
+
+
+def _document_object(r: Dict[str, Any], collection_name: str) -> Dict[str, Any]:
+    return {
+        "id": str(r["id"]),
+        "filename": r["filename"] or "",
+        "passages": int(r["chunks"] or 0),
+        "chars": int(r["chars"] or 0),
+        "collection_id": r["collection_id"],
+        "collection_name": collection_name,
+        "source": r["source"],
+        "reviewed": r["reviewed"],
+        "kept": r["kept"],
+        "chat_id": r["chat_id"],
+        "uploaded_at": str(r["uploaded_at"] or ""),
+        "ext": r["ext"],
+    }
+
+
+def _document_node(r: Dict[str, Any], collection_name: str) -> Dict[str, Any]:
+    return {
+        "id": str(r["id"]),
+        "namespace": "domain",
+        "type": DOCUMENT_NODE_TYPE,
+        "label": _clip(r["filename"], 200),
+        "summary": _document_summary(r, collection_name),
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+        "evidence": 0,
+        "active": True,
+        "degree": 0,
+        "weight": DOCUMENT_WEIGHT,
+        "rank": 0.0,
+    }
+
+
+async def _load_documents(
+    store: Any, user_id: str, doc_id: Optional[uuid.UUID] = None
+) -> List[Tuple[Dict[str, Any], str]]:
+    """The caller's OWN documents (never chunks, never anyone else's) with the name
+    of their collection; one document when ``doc_id`` is given."""
+    sql = _DOC_SQL + (" AND id = :id" if doc_id else "") + (
+        " ORDER BY created_at DESC, id" + ("" if doc_id else " LIMIT :lim")
+    )
+    params: Dict[str, Any] = {"user_id": user_id}
+    if doc_id:
+        params["id"] = doc_id
+    else:
+        params["lim"] = _documents_cap()
+    async with store.session() as s:
+        rows = [dict(r) for r in (await s.execute(text(sql), params)).mappings().all()]
+    if not rows:
+        return []
+    names = await _collection_names(store, user_id)
+    return [(r, names.get(r["collection_id"] or "", UNSORTED)) for r in rows]
+
+
 def _self_node(r: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": str(r["id"]),
@@ -316,6 +436,7 @@ async def load_visible(
     namespaces: Sequence[str] = NAMESPACES,
     limit: Optional[int] = None,
     include_episodes: bool = False,
+    include_documents: bool = False,
 ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]], int]:
     """The strongest ``limit`` nodes the caller may see in ``namespaces`` (with
     weights), the edges among them, and how many nodes were in scope.
@@ -370,6 +491,11 @@ async def load_visible(
                 nodes[str(r["id"])]["origin"] = r["origin"]
             if r["node_type"] == ENTITY_NODE_TYPE:
                 nodes[str(r["id"])]["kind"] = r["kind"] or "other"
+    if include_documents and "domain" in namespaces:
+        # outside the scored SQL limit (no evidence or degree to rank by); capped per user
+        for r, coll in await _load_documents(store, user_id):
+            nodes[str(r["id"])] = _document_node(r, coll)
+            total += 1
     sql_ids = set(nodes)
     if SELF_NAMESPACE in namespaces:
         for sid, r in (await _visible_self(store, user_id)).items():
@@ -426,7 +552,9 @@ async def load_visible(
     for n in nodes.values():
         if n["namespace"] == "persona" and n["type"] != "user":
             n["active"] = n["evidence"] >= need
+    docs = {k: nodes.pop(k) for k in [k for k, v in nodes.items() if v["type"] == DOCUMENT_NODE_TYPE]}
     _assign_weights(nodes)
+    nodes.update(docs)  # flat weight, never part of the relative ranking
     edges.sort(key=lambda e: e["id"])
     return nodes, edges, total
 
@@ -728,19 +856,28 @@ def _layout_and_links(
 async def build_graph(
     store: Any, user_id: str, admin: bool, namespaces: Sequence[str], limit: int,
     include_episodes: bool = False,
+    include_documents: bool = False,
 ) -> Dict[str, Any]:
     limit = max(1, min(MAX_LIMIT, int(limit)))
     nodes, edges, total = await load_visible(
-        store, user_id, admin, namespaces, limit, include_episodes
+        store, user_id, admin, namespaces, limit, include_episodes, include_documents
     )
-    ranked = sorted(nodes.values(), key=lambda n: (-n["rank"], n["id"]))
+    doc_ids = {i for i, n in nodes.items() if n["type"] == DOCUMENT_NODE_TYPE}
+    ranked = sorted(
+        (n for i, n in nodes.items() if i not in doc_ids), key=lambda n: (-n["rank"], n["id"])
+    )
     kept = {n["id"]: n for n in ranked[:limit]}
+    kept.update({i: nodes[i] for i in doc_ids})  # documents are exempt from the limit
     truncated = total > len(kept)
     kept_edges = [e for e in edges if e["source"] in kept and e["target"] in kept]
     embeddings = await load_embeddings(store, list(kept))
     laid = await asyncio.to_thread(
         _layout_and_links, kept, kept_edges, embeddings, sim_threshold()
     )
+    if doc_ids:  # a document is never linked: no edges, no computed similarity
+        laid["links"] = [
+            l for l in laid["links"] if l["source"] not in doc_ids and l["target"] not in doc_ids
+        ]
     ordered = sorted(kept.values(), key=lambda n: (-n["weight"], n["id"]))
     by_ns = {ns: 0 for ns in namespaces}
     by_type: Dict[str, int] = {}
@@ -770,6 +907,7 @@ async def get_graph(
     limit: int,
     redis_client: Any = None,
     include_episodes: bool = False,
+    include_documents: bool = False,
 ) -> Dict[str, Any]:
     """``build_graph`` behind a short per-user Redis cache (never shared across users)."""
     namespaces = [ns for ns in NAMESPACES if ns in set(namespaces)]
@@ -777,7 +915,7 @@ async def get_graph(
     ttl = cache_ttl()
     key = None
     client = None
-    if ttl > 0:
+    if ttl > 0 and not include_documents:  # uploads do not bump the cache version
         try:
             client = redis_client or _redis()
             key = await asyncio.to_thread(_cache_key, client, user_id, admin, namespaces, limit, include_episodes
@@ -788,7 +926,9 @@ async def get_graph(
         except Exception:
             logger.warning("brain map cache read failed", exc_info=True)
             key = None
-    body = await build_graph(store, user_id, admin, namespaces, limit, include_episodes)
+    body = await build_graph(
+        store, user_id, admin, namespaces, limit, include_episodes, include_documents
+    )
     if key and client is not None:
         try:
             await asyncio.to_thread(client.setex, key, ttl, json.dumps(body))
@@ -833,7 +973,8 @@ def can_forget(node: Dict[str, Any], admin: bool) -> bool:
 
 
 async def get_node_detail(
-    store: Any, user_id: str, admin: bool, node_id: str, include_episodes: bool = False
+    store: Any, user_id: str, admin: bool, node_id: str, include_episodes: bool = False,
+    include_documents: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Detail for one visible node, or None (unknown, malformed or not visible).
 
@@ -846,6 +987,18 @@ async def get_node_detail(
     except ValueError:
         return None
     me = str(parsed)
+    if include_documents:
+        found = await _load_documents(store, user_id, parsed)
+        if found:  # the caller's own document: no neighbours, no passage text
+            r, coll = found[0]
+            node = _document_node(r, coll)
+            public = _public_node(node, None)
+            public["created_at"] = _iso(node["created_at"])
+            public["sources"] = []
+            return {
+                "node": public, "neighbors": [], "can_forget": False,
+                "document": _document_object(r, coll),
+            }
     selfs = await _visible_self(store, user_id)
     scope = _scope_predicate(("domain", "persona"), "n", include_episodes)
     node: Optional[Dict[str, Any]] = None

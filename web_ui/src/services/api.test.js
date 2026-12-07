@@ -141,3 +141,22 @@ describe('user MCP api', () => {
     expect(JSON.parse(init.body).bearerToken).toBe('');
   });
 });
+
+describe('brain api documents flag', () => {
+  const { fetchBrainGraph, fetchBrainNode } = require('./api');
+  afterEach(() => {
+    delete global.fetch;
+  });
+  const ok = () => jest.fn().mockResolvedValue({ ok: true, text: async () => '{}' });
+
+  test('the graph and node requests carry include_documents', async () => {
+    global.fetch = ok();
+    await fetchBrainGraph({ include_documents: true });
+    await fetchBrainGraph();
+    await fetchBrainNode('n1', false, true);
+    const urls = global.fetch.mock.calls.map((c) => c[0]);
+    expect(urls[0]).toMatch(/include_documents=true/);
+    expect(urls[1]).toMatch(/include_documents=false/);
+    expect(urls[2]).toMatch(/include_episodes=false&include_documents=true/);
+  });
+});

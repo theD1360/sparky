@@ -26,6 +26,8 @@ import {
   paletteEqual,
   readBrainPalette,
   readFilters,
+  readLegendOpen,
+  readShowDocuments,
   readShowEpisodes,
   reconcileGraph,
   searchNodes,
@@ -33,6 +35,8 @@ import {
   topLabelIds,
   typeCounts,
   writeFilters,
+  writeLegendOpen,
+  writeShowDocuments,
   writeShowEpisodes,
   KNOWN_TYPES,
   ENTITY_KINDS,
@@ -50,10 +54,20 @@ const TOAST_MS = 4000;
 function Brain({ socketUp = true }) {
   const theme = useTheme();
   const isNarrow = useMediaQuery(theme.breakpoints.down('sm'));
+  const isSmallScreen = useMediaQuery(theme.breakpoints.down('lg'));
   const mode = theme.palette.mode;
   const [showEpisodes, setShowEpisodes] = useState(readShowEpisodes);
   useEffect(() => writeShowEpisodes(showEpisodes), [showEpisodes]);
-  const { data, isPending, isError, error, refetch } = useBrainGraph({ includeEpisodes: showEpisodes, socketUp });
+  const [showDocuments, setShowDocuments] = useState(readShowDocuments);
+  useEffect(() => writeShowDocuments(showDocuments), [showDocuments]);
+  // Legend: the user's choice wins; without one it starts closed on small screens and open on large ones.
+  const [legendChoice, setLegendChoice] = useState(readLegendOpen);
+  const legendOpen = legendChoice === null ? !isSmallScreen : legendChoice;
+  const toggleLegend = () => {
+    setLegendChoice(!legendOpen);
+    writeLegendOpen(!legendOpen);
+  };
+  const { data, isPending, isError, error, refetch } = useBrainGraph({ includeEpisodes: showEpisodes, includeDocuments: showDocuments, socketUp });
 
   const graph = useMemo(() => shapeGraph(data), [data]);
   const [filters, setFilters] = useState(readFilters);
@@ -87,17 +101,18 @@ function Brain({ socketUp = true }) {
   const [graphData, setGraphData] = useState(() => reconcileGraph(null, filtered));
   const [visualVersion, setVisualVersion] = useState(0);
   const graphDataRef = useRef(graphData);
-  const lastDataRef = useRef({ graph: null, episodes: undefined });
+  const lastDataRef = useRef({ graph: null, episodes: undefined, documents: undefined });
   const [sweep, setSweep] = useState(0);
   const [toast, setToast] = useState('');
   const episodesOfData = data ? data.include_episodes : undefined;
+  const documentsOfData = data ? data.include_documents : undefined;
   // A refetch of the same data (a live update) marks new and removed nodes and merges them into the scene;
   // a filter change, the episodes switch or the first load only reconciles. `sweep` re-runs the merge once the
   // removed nodes have faded, to drop them.
   useEffect(() => {
     const last = lastDataRef.current;
-    const live = last.graph !== null && last.graph !== graph && last.episodes === episodesOfData;
-    lastDataRef.current = { graph, episodes: episodesOfData };
+    const live = last.graph !== null && last.graph !== graph && last.episodes === episodesOfData && last.documents === documentsOfData;
+    lastDataRef.current = { graph, episodes: episodesOfData, documents: documentsOfData };
     const next = mergeGraph(graphDataRef.current, filtered, Date.now(), { live });
     graphDataRef.current = next;
     setGraphData(next);
@@ -108,7 +123,7 @@ function Brain({ socketUp = true }) {
     if (!next.nodes.some((n) => n.goneAt)) return undefined;
     const t = setTimeout(() => setSweep((n) => n + 1), GONE_MS + 50);
     return () => clearTimeout(t);
-  }, [filtered, graph, episodesOfData, sweep]);
+  }, [filtered, graph, episodesOfData, documentsOfData, sweep]);
   useEffect(() => {
     if (!toast) return undefined;
     const t = setTimeout(() => setToast(''), TOAST_MS);
@@ -176,7 +191,7 @@ function Brain({ socketUp = true }) {
     : { position: 'absolute', top: 12, right: 12, bottom: 12, width: 360, borderRadius: '14px', zIndex: 3 };
 
   return (
-    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
       {hasData && (
         <BrainControls
           query={query}
@@ -194,6 +209,14 @@ function Brain({ socketUp = true }) {
           onResetView={() => graphRef.current && graphRef.current.resetView()}
           showEpisodes={showEpisodes}
           onShowEpisodesChange={setShowEpisodes}
+          showDocuments={showDocuments}
+          onShowDocumentsChange={setShowDocuments}
+          status={
+            <>
+              <ChangeToast message={toast} />
+              <LiveIndicator socketUp={socketUp} />
+            </>
+          }
           minRelevance={minRelevance}
           onMinRelevanceChange={setMinRelevance}
         />
@@ -207,13 +230,7 @@ function Brain({ socketUp = true }) {
       {hasData && <OutsideViewSection />}
       {hasData && <GroundingSection />}
 
-      <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
-        {hasData && (
-          <Box sx={{ position: 'absolute', top: 12, left: 12, zIndex: 3, display: 'flex', alignItems: 'center', gap: 1, pointerEvents: 'none' }}>
-            <LiveIndicator socketUp={socketUp} />
-            <ChangeToast message={toast} />
-          </Box>
-        )}
+      <Box sx={{ position: 'relative', flex: 1, minHeight: 420, overflow: 'hidden' }}>
         {isPending && <BrainSkeleton />}
         {isError && <BrainError error={error} onRetry={() => refetch()} />}
         {empty && <BrainEmpty />}
@@ -243,18 +260,18 @@ function Brain({ socketUp = true }) {
               onHover={setHoverId}
               ariaLabel={ariaLabel}
             />
-            {!isNarrow && (
-              <Box sx={{ position: 'absolute', left: 12, bottom: 12, zIndex: 2 }}>
-                <BrainLegend palette={palette} typesByNamespace={typesByNamespace} />
-              </Box>
-            )}
           </GraphBoundary>
+        )}
+        {/* On a phone the detail sheet covers the bottom of the map, so the legend steps aside while it is open. */}
+        {hasData && !showList && !(isNarrow && selectedId) && (
+          <BrainLegend palette={palette} typesByNamespace={typesByNamespace} open={legendOpen} onToggle={toggleLegend} />
         )}
         {hasData && selectedId && (
           <BrainDetailPanel
             key={selectedId}
             id={selectedId}
             includeEpisodes={showEpisodes}
+            includeDocuments={showDocuments}
             minRelevance={minRelevance}
             palette={palette}
             sx={panelSx}

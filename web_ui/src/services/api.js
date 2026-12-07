@@ -563,13 +563,13 @@ export const previewSchedule = async (schedule, signal) =>
  * links: [{ id, source, target, kind: 'edge'|'similar', relation, weight }], stats, generated_at }.
  * Node detail: { node, neighbors: [...], can_forget } (404 when not visible).
  */
-export const fetchBrainGraph = async ({ namespaces = 'domain,persona,self', limit = 1500, include_episodes: episodes = false } = {}) =>
-  apiRequest(`/api/brain/graph?namespaces=${encodeURIComponent(namespaces)}&limit=${limit}&include_episodes=${episodes ? 'true' : 'false'}`, {
+export const fetchBrainGraph = async ({ namespaces = 'domain,persona,self', limit = 1500, include_episodes: episodes = false, include_documents: documents = false } = {}) =>
+  apiRequest(`/api/brain/graph?namespaces=${encodeURIComponent(namespaces)}&limit=${limit}&include_episodes=${episodes ? 'true' : 'false'}&include_documents=${documents ? 'true' : 'false'}`, {
     fallback: 'Failed to load the brain',
   });
 
-export const fetchBrainNode = async (id, includeEpisodes = false) =>
-  apiRequest(`/api/brain/node/${encodeURIComponent(id)}?include_episodes=${includeEpisodes ? 'true' : 'false'}`, {
+export const fetchBrainNode = async (id, includeEpisodes = false, includeDocuments = false) =>
+  apiRequest(`/api/brain/node/${encodeURIComponent(id)}?include_episodes=${includeEpisodes ? 'true' : 'false'}&include_documents=${includeDocuments ? 'true' : 'false'}`, {
     fallback: 'Failed to load this memory',
   });
 

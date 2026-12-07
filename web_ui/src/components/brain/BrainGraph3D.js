@@ -86,6 +86,8 @@ function createKit(palette) {
   const sphere = new THREE.SphereGeometry(1, 16, 12);
   // Entities (the things notes are about) are diamonds, so they read as hubs, not as notes.
   const diamond = new THREE.OctahedronGeometry(1.3, 0);
+  // Documents (files the user gave Sparky) are cubes: not learned, so neither a note-sphere nor an entity-diamond.
+  const cube = new THREE.BoxGeometry(1.5, 1.5, 1.5);
   const haloTexture = makeHaloTexture();
   const mats = new Map();
   const labels = new Map(); // node id -> { sprite, texture, material, group }
@@ -212,11 +214,12 @@ function createKit(palette) {
     mats.clear();
     sphere.dispose();
     diamond.dispose();
+    cube.dispose();
     haloTexture.dispose();
   };
 
-  const geometryFor = (node) => (node.type === 'entity' ? diamond : sphere);
-  return { sphere, diamond, geometryFor, getMats, getLabel, dropLabel, dispose };
+  const geometryFor = (node) => (node.type === 'entity' ? diamond : node.type === 'document' ? cube : sphere);
+  return { sphere, diamond, cube, geometryFor, getMats, getLabel, dropLabel, dispose };
 }
 
 /** A weak pull towards each node's semantic (API) position, so the layout keeps its meaning. */
@@ -512,7 +515,7 @@ const BrainGraph3D = forwardRef(function BrainGraph3D(
       if (!cam || !width || !height) return false;
       const points = graphData.nodes.map((n) => ({ x: n.x, y: n.y, z: n.z, r: nodeRadius(n.weight) }));
       if (!points.some((p) => typeof p.x === 'number')) return false;
-      moveCamera(fitCamera({ points, fov: cam.fov, aspect: width / height, fill: 0.7, direction: direction || currentDirection() }), ms);
+      moveCamera(fitCamera({ points, fov: cam.fov, aspect: width / height, fill: 0.75, coreShare: 0.92, direction: direction || currentDirection() }), ms);
       lastFitIdsRef.current = new Set(graphData.nodes.map((n) => n.id));
       refitRef.current = false;
       return true;

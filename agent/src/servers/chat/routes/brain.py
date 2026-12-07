@@ -1,8 +1,11 @@
 """The Brain map API (JWT, scoped to the calling user).
 
 ``GET /api/brain/graph``: nodes, links and layout for the knowledge map
-(``include_episodes=true`` adds the user's per-chat episode summaries).
-``GET /api/brain/node/{id}``: one node with neighbours and ``can_forget``.
+(``include_episodes=true`` adds the user's per-chat episode summaries;
+``include_documents=true`` adds the caller's own uploaded documents as plain nodes).
+``GET /api/brain/node/{id}``: one node with neighbours and ``can_forget``
+(``include_documents=true`` also resolves the caller's own document ids and adds a
+``document`` object; passage text is never returned).
 ``DELETE /api/brain/node/{id}``: forget one of the caller's persona nodes,
 private conversation-derived domain nodes or own self nodes. Anything the caller may not see is a 404, never a 403.
 See ``knowledge_graph/brain.py`` for the visibility rules and the math.
@@ -54,6 +57,7 @@ async def get_graph(
     namespaces: Optional[str] = Query(None),
     limit: int = Query(brain.DEFAULT_LIMIT),
     include_episodes: bool = Query(False),
+    include_documents: bool = Query(False),
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     wanted = _parse_namespaces(namespaces)
@@ -61,6 +65,7 @@ async def get_graph(
     return await brain.get_graph(
         _store(), str(current_user.id), admin, wanted,
         max(1, min(brain.MAX_LIMIT, limit)), include_episodes=include_episodes,
+        include_documents=include_documents,
     )
 
 
@@ -68,11 +73,12 @@ async def get_graph(
 async def get_node(
     node_id: str,
     include_episodes: bool = Query(False),
+    include_documents: bool = Query(False),
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     admin = False  # no role changes what the map shows: self nodes are the caller's own
     body = await brain.get_node_detail(
-        _store(), str(current_user.id), admin, node_id, include_episodes
+        _store(), str(current_user.id), admin, node_id, include_episodes, include_documents
     )
     if body is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
