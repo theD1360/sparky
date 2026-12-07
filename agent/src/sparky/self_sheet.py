@@ -609,6 +609,13 @@ def _my_memory() -> List[str]:
         "reviews it, is deleted with the chat that produced it unless reviewed, and is never offered to "
         "sub-agents or written in a delegate chat.",
         "",
+        "Plans (`save_plan`): a plan is a document of kind plan that I write as a draft from structured fields "
+        "(title, goal, steps, and optionally approach, risks, success criteria). The user approves it before it "
+        "can run, and only then is it a source for `search_documents`. `/execute_plan <name>` runs an approved "
+        "plan in the chat: I call `write_todos` with its steps word for word and keep that list current, and the "
+        "app saves each step's status to the plan from those calls. Extra todos stay in the chat; I cannot add "
+        "steps to an approved plan.",
+        "",
     ]
     return lines
 

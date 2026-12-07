@@ -45,6 +45,7 @@ from ..chat_models import (
     split_model_name,
 )
 from ..context_assembler import SAFETY_DIRECTIVES
+from ..plan_sync import PlanSyncMiddleware
 from ..runtime_status import CURRENT_TURN_STATUS
 from ..gemini_schema import (
     gemini_automatic_function_calling_kwarg,
@@ -452,6 +453,8 @@ class LangChainProvider(LLMProvider):
             # Deep Agents 0.7 no longer includes the planning tool by default; the
             # stock LangChain middleware adds `write_todos` (todos: [{content, status}]).
             middleware.extend(planning_middleware())
+            # writes `write_todos` progress back to the plan the chat is running (if any)
+            middleware.append(PlanSyncMiddleware())
 
             if ToolRetryMiddleware is not None:
                 middleware.append(

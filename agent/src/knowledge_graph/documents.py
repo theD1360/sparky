@@ -598,6 +598,8 @@ def format_hits(hits: Sequence[dict], collection_names: Optional[Dict[str, str]]
                 "written by Sparky" + (f" {day}" if day else "")
                 + ("" if h.get("reviewed") else ", unreviewed")
             )
+        if h.get("kind") == "plan":
+            parts.append("plan, " + str(h.get("plan_status") or "draft").replace("_", " "))
         if score is not None:
             parts.append(f"score {float(score):.2f}")
         meta = "; ".join(parts)

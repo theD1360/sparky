@@ -127,6 +127,7 @@ KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 MEMORY_CONTROL_TOOL_NAMES = (
     "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views",
     "outside_view", "grounding_report", "search_documents", "save_document",
+    "save_plan",
 )
 
 
@@ -2142,6 +2143,20 @@ SAVE_DOCUMENT_DESCRIPTION = (
     "After saving, tell the user the file name and the collection."
 )
 
+SAVE_PLAN_DESCRIPTION = (
+    "Save a plan as a DRAFT in the user's document store: use it when the user asks you to "
+    "plan something (the /make_plan command does), after you have researched the problem. "
+    "`title` (1-120 characters), `goal` (what done looks like, up to 2,000 characters), "
+    "`steps` (a list of short, concrete steps, one action each, in order; at most 50, each "
+    "up to 300 characters; no numbering), optional `approach`, `risks` and `success_criteria` "
+    "(markdown) and an optional collection NAME (default: the 'Plans' collection, created on "
+    "first use). The tool writes the markdown itself, so every plan has the same shape. The "
+    "plan is a draft: the chat shows a plan card and the user approves it before it can run; "
+    "it is not searched or cited until then. Do NOT carry the plan out, do not call it again "
+    "to change it, and do not call write_todos for it. Afterwards tell the user the plan's "
+    "name and that /execute_plan <name> runs it once approved."
+)
+
 NODE_DESCRIPTION = (
     "Read one memory item in full by its id (as returned by search_knowledge)."
 )
@@ -2301,6 +2316,32 @@ def build_memory_tools(
             delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
         )
 
+    async def save_plan(
+        title: str,
+        goal: str,
+        steps: List[str],
+        approach: str = "",
+        risks: str = "",
+        success_criteria: str = "",
+        collection: str = "",
+    ) -> str:
+        from knowledge_graph import plans as _plans
+
+        user_id = CURRENT_USER_ID.get()
+        st = store or _default_store()
+        thread_id = CURRENT_THREAD_ID.get()
+        if embedder is not None:
+            embed_batch = lambda texts: [embedder(t) for t in texts]  # noqa: E731
+        else:
+            from database.embeddings import EmbeddingManager
+
+            embed_batch = EmbeddingManager.get_instance().embed_batch
+        return await _plans.save_plan(
+            title, goal, steps, approach, risks, success_criteria, collection,
+            user_id=user_id, thread_id=thread_id, store=st, embed_batch=embed_batch,
+            delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
+        )
+
     tools = [
         StructuredTool.from_function(
             coroutine=search_knowledge,
@@ -2331,6 +2372,10 @@ def build_memory_tools(
             coroutine=save_document,
             name="save_document",
             description=SAVE_DOCUMENT_DESCRIPTION,
+        ),
+        # a draft plan in the caller's own store (same rules as save_document)
+        StructuredTool.from_function(
+            coroutine=save_plan, name="save_plan", description=SAVE_PLAN_DESCRIPTION
         ),
     ]
     if reflect:
