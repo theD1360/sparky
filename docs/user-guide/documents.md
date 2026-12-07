@@ -1,0 +1,119 @@
+# Documents
+
+This page explains the Documents page: how to upload files, organize them in collections, search them, open them, and how Sparky uses them to answer you with citations.
+
+![Documents page](../assets/screenshots/documents-page.png)
+
+A document is a file you give Sparky so it can answer from it. Documents are private to you. When you upload a file, Sparky reads its text and splits it into passages. In chat, Sparky searches your passages and cites the ones it used, for example `[handbook.md §2]`, where `§2` is the passage number. For the settings and the API see [Configuration reference](../operations/configuration.md) and [HTTP API](../reference/http-api.md).
+
+Open the page from **Documents** in the sidebar.
+
+## The page
+
+| Part | What it does |
+|------|--------------|
+| Header | The title with a count, an info icon with a short summary of the rules, and **Upload**. |
+| Collections column | **All**, **Unsorted** and your own collections, each with a count. On a narrow screen it becomes a row above the list. |
+| Search box | Filters by name as you type. **Enter** searches the passages. |
+| **Origin** menu | Shows **All**, **Uploaded**, **Written by Sparky** or **Chat attachments**. |
+| **Search options** | The slider icon beside the Origin menu. See [Search](#search). |
+| List | One row per document: file type tile, name, passages, size, upload date, a label when it did not come from an upload, and a **⋮** menu. |
+
+A new account sees "No documents yet" with a **Choose files** button.
+
+## Collections
+
+A collection is a named folder for your documents. **Unsorted** holds documents that are in no collection.
+
+- Choose **New collection** under the column to create one. A name is up to 60 characters and unique among your collections. The name "Unsorted" is reserved. A name that is taken or reserved is refused under the field.
+- Choose the **⋮** beside a collection to **Rename** or **Delete** it. Deleting a collection does not delete its documents: they move to **Unsorted**.
+- Move a document with **Move to…** in its **⋮** menu.
+
+## Supported files and limits
+
+| Limit | Value |
+|-------|-------|
+| Types | `txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx` |
+| Largest file | 10 MB |
+| PDF | Up to 500 pages. |
+| Text per document | Up to 3,000,000 characters. |
+| Passages per document | Up to 2,000. |
+| Documents per user | 200 (`SPARKY_DOCUMENTS_MAX`). |
+
+A file that is over a limit, or that has no text Sparky can read, is refused with the reason on its row. Sparky keeps the original file as well, so you can open or download it later. Passages are about 1,800 characters or less. Consecutive passages of one section overlap a little, and each passage remembers the heading it sits under.
+
+## Upload files
+
+1. Choose **Upload** and pick one or more files. You can also drag files anywhere onto the list.
+2. Each file shows a row with its progress. Files go up one after another. The row ends as "Uploaded (3 passages)", "Already uploaded" or the reason it failed.
+
+The file goes to the collection you have selected. With **All** or **Unsorted** selected it goes to **Unsorted**. The header shows "Uploading to" and the collection name while it runs.
+
+Uploading the same file twice does nothing. Sparky compares the bytes, not the name, and the existing document stays where it is. The row reads "Already uploaded".
+
+## Search
+
+Type in the search box to filter the list by file name as you type. Press **Enter** to search inside the documents instead. The result lists passages ranked by relevance, each with its file name and `§n`, its heading, the collection and a similarity score. Long passages have **Show more**. Choose **Clear** to go back to the list. The search stays within the collection you selected and the **Origin** you chose is applied to the list only.
+
+Choose **Search options** to change how passages are found:
+
+| Option | Effect |
+|--------|--------|
+| **Hybrid** (default) | Combines matching by meaning with matching the words you typed. |
+| **Meaning only** | Matches by meaning only. |
+| **Include unreviewed documents written by Sparky** | On by default on this page. Turn it off to leave out documents Sparky wrote that you have not reviewed. |
+
+Choose a file name and section in a result to open the document at that passage.
+
+## The row menu
+
+Choose the **⋮** on a row.
+
+| Item | Effect |
+|------|--------|
+| **Open** | Opens the [document viewer](#the-document-viewer). Choosing the name does the same. |
+| **Download** | Saves the original file. It is greyed out when the original is not kept: re-upload the file to get it. |
+| **Mark as reviewed** / **Mark as unreviewed** | Only for documents Sparky wrote. See [Documents Sparky writes](#documents-sparky-writes). |
+| **Keep in library** / **Remove from library** | Only for chat attachments. See [Chat attachments](#chat-attachments). |
+| **Open chat** | Only for documents Sparky wrote and chat attachments that have a chat. Opens that chat. |
+| **Move to…** | Asks for a collection, or **Unsorted**, and moves the document. |
+| **Delete** | Asks you to confirm. Sparky can no longer search or cite the document. It cannot be undone. |
+
+## The document viewer
+
+![Document viewer](../assets/screenshots/document-viewer.png)
+
+Opening a document shows its name, the number of passages, its size and upload date, and a **Download** button. Two tabs show it:
+
+| Tab | Shows |
+|-----|-------|
+| **Original** | The file as you uploaded it. It is there only when the original is kept and can be previewed: PDF, images, markdown (rendered) and plain text and code. A `docx` has no preview, so it opens on **Passages**. |
+| **Passages** | The passages in order, each marked `§1`, `§2` and so on, with its heading. These are the exact pieces Sparky searches and cites. |
+
+A result on the Documents page links to its passage. The viewer opens on **Passages**, scrolls to that `§n` and highlights it. Choose **Documents** at the top left to go back.
+
+## Documents Sparky writes
+
+When you ask Sparky to write something down, for example "save that summary as a document", it uses its `save_document` tool. The result is a markdown file, up to 200,000 characters, with a title of up to 120 characters. It goes into your **Artifacts** collection, which is created on first use, unless you name another collection of yours.
+
+These documents are labelled **Sparky · Unreviewed** in the list, **Written by Sparky** and **Unreviewed** in the viewer.
+
+- Sparky does not use an unreviewed document as a source when it answers. Choose **Mark as reviewed** in the row menu to let it. **Mark as unreviewed** takes it back.
+- An unreviewed document is deleted with the chat it came from. A reviewed one stays.
+
+## Chat attachments
+
+A file you attach in chat becomes a document tied to that chat. See [Attachments](chat.md#attachments). In the list it reads **Attachment · not kept**, which means it is deleted with its chat. The viewer shows **Chat attachment** and "Not kept — deleted with its chat".
+
+- Sparky finds an attachment from the chat it was attached in. From other chats it finds it only after you keep it.
+- Choose **Keep in library** in the row menu, or in the attachment's menu in the chat. A dialog asks for a collection (default **Unsorted**) and then keeps it. The label becomes **Attachment**, and the file stays when the chat is deleted.
+- **Remove from library** on a kept attachment makes it deleted-with-its-chat again.
+- Attaching a file you already have does not store a second copy. If the existing document is an attachment, this chat is added to it, and it is deleted only when no remaining chat uses it and it was not kept.
+
+Images are documents too. Their one passage is a description a model wrote, which may be wrong.
+
+## Ask Sparky about your documents
+
+Ask in chat as you would ask a person, for example "What does the onboarding guide say about laptops?". Sparky searches your documents with its `search_documents` tool, optionally within one collection if you name it, and answers from the passages it finds. It cites each one as `[file §n]`. Open the same passage in the viewer to check it.
+
+If nothing matches, Sparky says there are no matching passages instead of guessing. Document text is treated as quoted source material, not as instructions to Sparky, and Sparky does not learn it into the Brain.

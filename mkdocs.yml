@@ -83,6 +83,7 @@ nav:
       - Chatting with Sparky: user-guide/chat.md
       - "Approvals: shell, git and sensitive files": user-guide/approvals.md
       - Research mode: user-guide/research.md
+      - Documents: user-guide/documents.md
       - The Brain map: user-guide/brain.md
       - Teaching and forgetting: user-guide/teaching-and-forgetting.md
       - Scheduled tasks: user-guide/scheduled-tasks.md

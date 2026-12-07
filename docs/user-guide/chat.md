@@ -23,7 +23,7 @@ A chat is created when you send its first message. Its name is taken from that m
 | Control | What it does |
 |---------|--------------|
 | Text area | Type your message. **Enter** sends it. **Shift+Enter** starts a new line. **Ctrl+S** also sends. |
-| **+** (Attach files) | Attach files to the message. You can also drag files onto the box. |
+| **+** (Attach files) | Attach files or images to the message. You can also drag them onto the box. See [Attachments](#attachments). |
 | **Research** | Turns research mode on for the next messages. See [Research mode](research.md). |
 | Model picker | Chooses the model for this chat. |
 | Microphone | Dictates a message. See [Voice input and output](voice.md). |
@@ -65,14 +65,37 @@ Type `@` to see resources your tool servers offer, for example `@knowledge://wor
 
 ## Attachments
 
-Choose **+** or drag files onto the box. Each file is uploaded when you add it and shows as a chip; remove it with the **x** on the chip. A chip that reads "(failed)" shows the reason when you hover it.
+Choose **+** or drag files onto the box. Each file is uploaded when you add it and shows as a tile above the text area:
+
+- An image shows as a thumbnail. Choose it, in the box or in a sent message, to see it full size.
+- Any other file shows as a small card with a file-type tile, its name, type and size.
+- A spinner shows while it uploads. Remove a file with the **x** on its tile before you send.
+- A tile that failed is marked "(failed)" or shows an error icon. Hover it to see the reason.
 
 | Limit | Value |
 |-------|-------|
 | Largest file | 10 MB |
-| Allowed types | `txt`, `pdf`, `doc`, `docx`, `xls`, `xlsx`, `csv`, `jpg`, `jpeg`, `png`, `gif`, `bmp`, `webp`, `mp3`, `wav`, `mp4`, `avi`, `mov`, `zip`, `tar`, `gz`, `json`, `xml`, `yaml`, `yml`, `py`, `js`, `ts`, `java`, `c`, `cpp`, `h`, `hpp`, `html`, `css`, `md`, `rst` |
+| Documents and text | `txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx` |
+| Data and config | `json`, `xml`, `yaml`, `yml`, `toml`, `ini`, `cfg`, `conf`, `log` |
+| Code and markup | `py`, `js`, `ts`, `java`, `c`, `cpp`, `h`, `hpp`, `go`, `rs`, `rb`, `php`, `sh`, `sql`, `html`, `css` |
+| Images | `png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp` |
 
-Sparky adds the content of text and code files (up to 10 MB) to your message. For other files, such as images, it receives the file's name, size, type and location on the server. It cannot look at images by itself.
+Other types, such as audio, video and archives, are refused.
+
+An attachment becomes a [document](documents.md) tied to this chat. Sparky can search it and cite it in this chat. When you delete the chat, the attachment is deleted with it, unless you keep it. Kept attachments are found from every chat. See [Chat attachments](documents.md#chat-attachments).
+
+Sparky can use images. A model writes a short description of each image, and Sparky searches that description. The description may be wrong, so it is labelled "Model-written description — may be wrong". If the description could not be made, the image has none. Read it in the full-size preview, or choose **View description** in the attachment's menu.
+
+Once uploaded, each attachment has a **⋮** menu, in the message box and in the sent message:
+
+| Item | Effect |
+|------|--------|
+| **View description** | Shows the model-written description. Only when the file has one. |
+| **Keep in library** | Asks for a collection, then keeps the file after the chat is deleted. It reads "Kept in library" once kept. |
+| **Open** | Opens the file in the [document viewer](documents.md#the-document-viewer). |
+| **Download** | Saves the original file. |
+
+Attachments from before the document library have no menu, because they are not documents.
 
 ## Model picker
 

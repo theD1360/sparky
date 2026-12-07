@@ -46,6 +46,7 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 | `POST /api/user/{user_id}/chats/{chat_id}/archive` and `/unarchive` | token | Archive or unarchive. |
 | `DELETE /api/user/{user_id}/chats/{chat_id}` | token | Delete the chat, its saved state, uploads and the private notes learned only from it. |
 | `GET /api/chats/{chat_id}/messages?limit=&offset=` | token | `{chat_id, messages: [{role, text, created_at, message_type, tool_name, tool_args, attachments, source, call_id, parent_call_id, agent, status}]}`. All messages unless `limit` is given. `source` is set for messages sent through MCP. `call_id`, `parent_call_id` and `agent` tie `tool_use`, `tool_result` and `thought` rows to the `task` call (sub-agent) that made them, as in the [WebSocket frames](websocket.md#message-types-messagetype); `status` (`success` or `error`) is set on `tool_result` rows. All four are `null` on rows saved before they were recorded. |
+| `POST /api/chats/{chat_id}/attachments` | token | Attach a file to a message in one of your chats. Multipart, field `file`, at most 10 MB. Accepts documents (`txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx`), text and code files, and images (`png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`; a vision model describes them). Returns `{id, filename, status, chunks, kind, bytes, description, kept, collection_id}`. `id` is the document id; send it as the message's `file_id`. `status` is `created`, or `unchanged` when the same bytes are already stored. `kind` is `text` or `image`. `404` for a chat that is not yours, `413` over 10 MB, `415` for another file type, `422` for a file that cannot be read, `500` if it could not be stored. The file is a [Documents](#documents-apidocuments) item with `source: "chat_upload"`. |
 
 ## Models, prompts and resources
 
@@ -59,18 +60,41 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
-| `POST /upload_file?chat_id=<id>` | token | Multipart upload, field `file`. Limit 10 MB, allowed extensions listed in [Chatting with Sparky](../user-guide/chat.md#attachments). Returns `{file_id, description, ...}`. `400` bad type or empty file, `413` too large. |
-| `GET /file_thumbnail/{file_id}?max_size=200` | none | A thumbnail of an uploaded image. |
+| `POST /upload_file?chat_id=<id>` | token | Legacy. The web UI no longer calls it; it attaches files with `POST /api/chats/{chat_id}/attachments`. It is a wrapper over that route: the file is stored as a chat attachment and `file_id` is its document id. Multipart, field `file`, limit 10 MB. Returns `{file_id, file_name, description}`. The uploader is always the signed-in user (a `user_id` query parameter is ignored). `400` for a missing `chat_id` or filename, `404` unless the chat is currently open on your WebSocket, `413`, `415` and `422` as for attachments. |
+| `GET /file_thumbnail/{file_id}?max_size=200` | none | A thumbnail of an uploaded image (a legacy `file:` id or the document id of an image attachment). |
+
+## Documents `/api/documents`
+
+The document library: files you upload for Sparky to search and cite. Every route needs a token and sees only your own documents and collections; anyone else's is a `404`. The routes and what a document is are explained on [Documents](../user-guide/documents.md).
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `POST /api/documents` | token | Upload a document. Multipart, field `file` (`txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx`, at most 10 MB) and optional form field `collection_id` (empty means Unsorted). The text is parsed, split into passages, embedded and stored as a private document, and the original file is kept on disk. Returns `{id, filename, status, chunks, collection_id}`. `status` is `created`, or `unchanged` when the same bytes are already stored (the document is not moved). `404` for an unknown collection, `409` when you are at the document limit (`SPARKY_DOCUMENTS_MAX`), `413` over 10 MB, `415` for another file type, `422` for a file that cannot be read. |
+| `GET /api/documents?collection_id=<id>\|unsorted&source=uploaded\|generated\|chat_upload` | token | Your documents: `[{id, filename, chunks, chars, uploaded_at, collection_id, stored, bytes, ext, source, reviewed, kept, chat_id}]`. Both filters are optional. `404` for a `collection_id` that is not yours, `422` for another `source`. |
+| `GET /api/documents/{id}` | token | One of your documents: the list fields plus `passages`, in order, each `{index, passage, heading, text}`. `passage` is `index + 1`, the section number in a citation. `404` if unknown or not yours. |
+| `GET /api/documents/{id}/file` | token | The original file. Types a browser can show safely are sent inline; everything else as a download. The response carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. `404` if the document is unknown, not yours, or has no stored original (`stored: false`). |
+| `GET /api/documents/search?q=&k=10&mode=hybrid\|vector&collection_id=<id>\|unsorted&include_generated=false&chat_id=<id>` | token | Ranked passages of your own documents: `[{doc_id, filename, chunk_index, passage, heading, text, similarity, score, source, reviewed, kept, chat_id}]`. `q` is 1 to 500 characters, `k` is 1 to 25 (default 10) and `mode` defaults to `SPARKY_DOCUMENT_SEARCH_MODE`. Documents Sparky wrote are left out until reviewed, unless `include_generated=true`. Chat attachments are found only when kept or attached to the `chat_id` you give. `404` for a collection or chat that is not yours, `422` for a blank or invalid `q`, `k` or `mode`, `503` when embedding the query fails. |
+| `PATCH /api/documents/{id}` | token | Move a document. Body `{"collection_id": "<id>"}`; `null` moves it to Unsorted. Returns the document. `404` for an unknown document or collection. |
+| `POST /api/documents/{id}/review` | token | Review a document Sparky wrote. Body `{"reviewed": true}`. Reviewed documents appear in search. Returns the document. `422` for any other source, `404` if unknown. |
+| `POST /api/documents/{id}/keep` | token | Keep or un-keep a chat attachment. Body `{"kept": true}`, and optionally `"collection_id"` (`null` is Unsorted), which also files it. Returns the document. `422` for any other source, `404` if unknown. |
+| `DELETE /api/documents/{id}` | token | Delete the document, its passages and its stored original. Returns `{deleted: true, id}`. `404` if unknown or not yours. |
+| `GET /api/documents/collections` | token | Your collections: `[{id, name, documents, created_at}]`. |
+| `POST /api/documents/collections` | token | Create a collection. Body `{name}`, 1 to 60 characters on one line. Names are unique per user, ignoring case. Returns the collection. `409` if the name exists or is `Unsorted` (reserved), `422` for an invalid name. |
+| `PATCH /api/documents/collections/{id}` | token | Rename. Body `{name}`, same rules. Returns the collection. `404` if unknown, `409`, `422` as for create. |
+| `DELETE /api/documents/collections/{id}` | token | Delete the collection. Its documents move to Unsorted. Returns `{deleted: true, id, moved}`, where `moved` is the number of documents moved. `404` if unknown. |
+
+`source` is `uploaded` (from `POST /api/documents`), `generated` (written by Sparky with its `save_document` tool) or `chat_upload` (attached to a message). The API cannot set it. The size limit is checked from the `Content-Length` header before the body is read, so an oversized upload is a `413` without being parsed. A chunked request with no `Content-Length` is only caught after it is read, so put a body-size limit on any reverse proxy.
 
 ## Personal MCP servers `/api/user/{user_id}/mcp`
 
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
-| `GET /api/user/{user_id}/mcp/servers` | token | Your servers (secrets masked) and the read-only system servers. |
+| `GET /api/user/{user_id}/mcp/servers` | token | `{system, extra, builtin_tools}`: the read-only system servers and your servers (secrets masked). Each server also has `status` (`connected`, `failed` or `not_loaded`), `error` and `tools` (`[{name, description}]`) from the last load of your tools; this call never loads them. `builtin_tools` lists Sparky's own tools. |
 | `POST /api/user/{user_id}/mcp/servers` | token | Add a server. Body `{name, url, type?, transport?, headers?, bearerToken?, description?}`. `201`. `400` for an invalid or disallowed URL, `409` if the name exists. Remote URL only. |
-| `PUT /api/user/{user_id}/mcp/servers/{name}` | token | Replace a server's definition. A masked secret keeps the stored value. |
+| `PUT /api/user/{user_id}/mcp/servers/{name}` | token | Replace a server's definition. `bearerToken` omitted or masked keeps the stored token (same origin only), `""` removes it, any other value replaces it. |
 | `DELETE /api/user/{user_id}/mcp/servers/{name}` | token | Remove a server. |
-| `POST /api/user/{user_id}/mcp/reload` | token | Rebuild your toolchain. |
+| `POST /api/user/{user_id}/mcp/reload` | token | Rebuild your toolchain. Returns `{success, tools_loaded}`. |
+| `POST /api/user/{user_id}/mcp/test` | token | Try a server definition without saving it. Body as for adding, plus optional `server_name` to reuse that saved server's token when `bearerToken` is omitted or masked. `200` `{ok, tools, error}` (10 s timeout); `422` for an invalid or disallowed URL, `404` for an unknown `server_name`. |
 
 ## Brain and self-model
 
