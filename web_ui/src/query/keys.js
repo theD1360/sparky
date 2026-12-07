@@ -31,6 +31,7 @@ export const qk = {
   scheduledTaskPreview: (schedule) => ['scheduled-task-preview', schedule],
   /** The user's uploaded documents. */
   documents: (userId) => ['documents', userId],
+  document: (userId, id) => ['documents', userId, 'item', id],
   documentCollections: (userId) => ['documents', userId, 'collections'],
   documentSearch: (userId, q, mode, k, collection, includeGenerated) => [
     'documents',

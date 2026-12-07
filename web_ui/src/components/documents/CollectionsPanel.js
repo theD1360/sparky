@@ -8,13 +8,14 @@ export const UNSORTED = 'unsorted';
 const itemSx = (active) => ({
   flex: 1,
   minWidth: 0,
-  height: 40,
+  height: 36,
   px: 1.25,
   gap: 1,
   justifyContent: 'space-between',
-  borderRadius: '10px',
+  borderRadius: '8px',
   fontSize: 14,
-  color: 'text.primary',
+  fontWeight: active ? 600 : 400,
+  color: active ? 'primary.main' : 'text.primary',
   bgcolor: active ? 'surface.hover' : 'transparent',
   '&:hover': { bgcolor: 'surface.hover' },
 });
@@ -30,13 +31,13 @@ export function CollectionsPanel({ collections, selected, onSelect, allCount, un
     <Box component="li" key={id} sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, minWidth: { xs: 140, md: 0 } }}>
       <ButtonBase onClick={() => onSelect(id)} aria-current={selected === id ? 'true' : undefined} sx={itemSx(selected === id)}>
         <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</Box>
-        <Box component="span" sx={{ fontSize: 12, color: 'text.muted' }}>{count}</Box>
+        <Box component="span" sx={{ fontSize: 12, fontWeight: 400, color: 'text.muted', fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>{count}</Box>
       </ButtonBase>
       {extra}
     </Box>
   );
   return (
-    <Box component="nav" aria-label="Collections" sx={{ width: { xs: '100%', md: 220 }, flexShrink: 0, minWidth: 0 }}>
+    <Box component="nav" aria-label="Collections" sx={{ width: { xs: '100%', md: 190 }, flexShrink: 0, minWidth: 0 }}>
       <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0, display: 'flex', flexDirection: { xs: 'row', md: 'column' }, overflowX: { xs: 'auto', md: 'visible' }, gap: 0.5 }}>
         {entry(ALL, 'All', allCount)}
         {entry(UNSORTED, 'Unsorted', unsortedCount)}
@@ -45,13 +46,13 @@ export function CollectionsPanel({ collections, selected, onSelect, allCount, un
             c.id,
             c.name,
             c.documents,
-            <IconButton size="small" aria-label={`Options for ${c.name}`} onClick={(e) => setMenu({ anchor: e.currentTarget, collection: c })}>
+            <IconButton size="small" aria-label={`Options for ${c.name}`} sx={{ color: 'text.muted' }} onClick={(e) => setMenu({ anchor: e.currentTarget, collection: c })}>
               <MoreIcon fontSize="small" />
             </IconButton>
           )
         )}
       </Box>
-      <Button size="small" startIcon={<AddIcon />} onClick={onCreate} sx={{ mt: 1 }}>
+      <Button size="small" color="inherit" startIcon={<AddIcon />} onClick={onCreate} sx={{ mt: 0.5, color: 'text.muted', textTransform: 'none', fontWeight: 400, '&:hover': { bgcolor: 'surface.hover' } }}>
         New collection
       </Button>
       <Menu anchorEl={menu.anchor} open={Boolean(menu.anchor)} onClose={closeMenu}>

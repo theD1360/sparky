@@ -328,7 +328,7 @@ export const setChatRead = async (userId, chatId, unread = false) =>
 /**
  * List system + personal MCP servers for the user
  * @param {string} userId
- * @returns {Promise<{system: Array, extra: Array}>}
+ * @returns {Promise<{system: Array, extra: Array, builtin_tools?: Array}>} servers carry status, error and tools
  */
 export const fetchUserMcpServers = async (userId) =>
   apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/servers`, { fallback: 'Failed to load MCP servers' });
@@ -369,6 +369,18 @@ export const reloadUserMcp = async (userId) =>
   apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/reload`, {
     method: 'POST',
     fallback: 'Failed to reload tools',
+  });
+
+/**
+ * Try an MCP server definition without saving it.
+ * Pass `server_name` when editing so the saved token is reused.
+ * @returns {Promise<{ok: boolean, tools: Array<{name: string, description: string}>, error: string|null}>}
+ */
+export const testUserMcpServer = async (userId, payload) =>
+  apiRequest(`/api/user/${encodeURIComponent(userId)}/mcp/test`, {
+    method: 'POST',
+    body: payload,
+    fallback: 'Failed to test the connection',
   });
 
 
@@ -416,6 +428,10 @@ const DOCUMENTS = '/api/documents';
 
 /** The caller's private documents: a bare array of { id, filename, chunks, chars, uploaded_at }. */
 export const fetchDocuments = async () => apiRequest(DOCUMENTS, { fallback: 'Failed to load documents' });
+
+/** One document: the list item plus `passages: [{ index, passage, heading, text }]` sorted by index. 404 when it is not the caller's. */
+export const fetchDocument = async (id) =>
+  apiRequest(`${DOCUMENTS}/${encodeURIComponent(id)}`, { fallback: 'Failed to load the document' });
 
 /** Resolves with { id, filename, status: 'created' | 'unchanged', chunks }. A rejection carries the server's `detail`. */
 export const uploadDocument = async (file, collectionId = null) => {

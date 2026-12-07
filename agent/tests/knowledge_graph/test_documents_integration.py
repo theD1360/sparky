@@ -715,3 +715,32 @@ async def test_purging_a_chat_deletes_its_unreviewed_generated_documents_only(st
     assert len(list((tmp_path / "docs" / ALICE).iterdir())) == 3  # originals of the dropped ones are gone
     hits = await store.search_doc_chunks(ALICE, unit(0), "text", k=20, mode="hybrid", include_generated=True, min_similarity=0.0)
     assert not [h for h in hits if h["provenance"]["filename"] in ("drop-me.md", "task-drop.md")]
+
+
+async def test_document_detail_endpoint_passages_and_scoping(store, client):
+    r = await ingest(store, ALICE, "runbook.md")
+    resp = await call(client, "get", f"/api/documents/{r.doc_id}")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["id"] == str(r.doc_id) and body["filename"] == "runbook.md" and body["chunks"] == 2
+    assert body["source"] == "uploaded"
+    passages = body["passages"]
+    assert [p["index"] for p in passages] == [0, 1]
+    assert [p["passage"] for p in passages] == [1, 2]
+    assert [p["heading"] for p in passages] == ["Runbook > Overview", "Runbook > Incidents"]
+    assert "payment worker restarts" in passages[0]["text"]
+    assert "INC-48213" in passages[1]["text"]
+    assert set(passages[0]) == {"index", "passage", "heading", "text"}
+    # literal routes are not shadowed
+    assert (await call(client, "get", "/api/documents/collections")).status_code == 200
+    # another user gets a 404 and no passage text
+    client.who["id"] = BOB
+    resp = await call(client, "get", f"/api/documents/{r.doc_id}")
+    assert resp.status_code == 404 and "INC-48213" not in resp.text
+    assert await store.list_doc_chunks(BOB, r.doc_id) == []
+    # malformed and unknown ids
+    assert (await call(client, "get", "/api/documents/not-a-uuid")).status_code == 404
+    client.who["id"] = ALICE
+    import uuid
+
+    assert (await call(client, "get", f"/api/documents/{uuid.uuid4()}")).status_code == 404

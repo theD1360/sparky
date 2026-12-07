@@ -25,6 +25,7 @@ const renderPage = () => {
           <Documents />
           <Routes>
             <Route path="/chat/:id" element={<Where />} />
+            <Route path="/documents/:docId" element={<Where />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -119,7 +120,8 @@ test('delete asks for confirmation first', async () => {
   api.fetchDocuments.mockResolvedValue([doc()]);
   api.deleteDocument.mockResolvedValue({ deleted: true, id: 'd1' });
   renderPage();
-  fireEvent.click(await screen.findByRole('button', { name: 'Delete report.pdf' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Options for report.pdf' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
   const dialog = await screen.findByRole('dialog');
   expect(api.deleteDocument).not.toHaveBeenCalled();
   api.fetchDocuments.mockResolvedValue([]);
@@ -132,8 +134,9 @@ describe('search', () => {
   const hit = (over = {}) => ({ doc_id: 'd1', filename: 'report.pdf', chunk_index: 2, passage: 3, heading: 'Budget', text: 'The annual budget grew.', similarity: 0.8123, score: 1, ...over });
   const search = (q) => {
     fireEvent.change(screen.getByLabelText('Search documents'), { target: { value: q } });
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.submit(screen.getByRole('search'));
   };
+  const openOptions = () => fireEvent.click(screen.getByRole('button', { name: 'Search options' }));
 
   test('submit renders hits with section number, heading, similarity and highlight', async () => {
     api.fetchDocuments.mockResolvedValue([doc()]);
@@ -144,6 +147,8 @@ describe('search', () => {
     expect(await screen.findByText('report.pdf §3')).toBeInTheDocument();
     expect(screen.getByText('Budget')).toBeInTheDocument();
     expect(screen.getByText('similarity 0.81')).toBeInTheDocument();
+    expect(screen.getByText('1 passage for “budget”')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Documents' })).toBeNull();
     const mark = document.querySelector('mark');
     expect(mark.textContent).toBe('budget');
     expect(api.searchDocuments).toHaveBeenCalledWith('budget', { k: 10, mode: 'hybrid', includeGenerated: true });
@@ -156,8 +161,11 @@ describe('search', () => {
     await screen.findByText('report.pdf');
     fireEvent.change(screen.getByLabelText('Search documents'), { target: { value: 'abc' } });
     expect(api.searchDocuments).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Meaning only' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    openOptions();
+    fireEvent.click(await screen.findByRole('button', { name: 'Meaning only' }));
+    fireEvent.keyDown(screen.getByRole('presentation'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('presentation')).toBeNull());
+    fireEvent.submit(screen.getByRole('search'));
     await waitFor(() => expect(api.searchDocuments).toHaveBeenCalledWith('abc', { k: 10, mode: 'vector', includeGenerated: true }));
   });
 
@@ -188,6 +196,18 @@ describe('search', () => {
     expect(screen.getByText('notes.md')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
     expect(screen.getByText('report.pdf')).toBeInTheDocument();
+  });
+
+  test('Clear in the results header brings the document list back', async () => {
+    api.fetchDocuments.mockResolvedValue([doc()]);
+    api.searchDocuments.mockResolvedValue([hit()]);
+    renderPage();
+    await screen.findByText('report.pdf');
+    search('budget');
+    await screen.findByText('report.pdf §3');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(await screen.findByRole('list', { name: 'Documents' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Search results' })).toBeNull();
   });
 
   test('long passages collapse behind Show more', async () => {
@@ -269,27 +289,33 @@ describe('collections', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(api.deleteDocumentCollection).toHaveBeenCalledWith('c1'));
     // the deleted collection was selected: the page falls back to All
-    await waitFor(() => expect(screen.getByLabelText('Search documents')).toHaveAttribute('placeholder', 'Search all documents'));
+    await waitFor(() => expect(screen.getByLabelText('Search documents')).toHaveAttribute('placeholder', 'Search names or passages…'));
   });
 
   test('uploads into the selected collection and says where an unchanged file already is', async () => {
     await setup();
     fireEvent.click(screen.getByRole('button', { name: /^Reports/ }));
-    expect(screen.getByLabelText('Upload to')).toHaveValue('c1');
     api.uploadDocument.mockResolvedValue({ id: 'd9', filename: 'a.txt', status: 'unchanged', chunks: 1, collection_id: 'c2' });
     pick(file('a.txt'));
     expect(await screen.findByText('Already uploaded (in Notes)')).toBeInTheDocument();
     expect(api.uploadDocument).toHaveBeenCalledWith(expect.any(File), 'c1');
   });
 
-  test('upload target can be changed and defaults to Unsorted on All', async () => {
+  test('uploads into Unsorted when All is selected', async () => {
     await setup();
-    expect(screen.getByLabelText('Upload to')).toHaveValue('');
-    fireEvent.change(screen.getByLabelText('Upload to'), { target: { value: 'c2' } });
-    api.uploadDocument.mockResolvedValue({ id: 'd9', filename: 'a.txt', status: 'created', chunks: 1, collection_id: 'c2' });
+    api.uploadDocument.mockResolvedValue({ id: 'd9', filename: 'a.txt', status: 'created', chunks: 1, collection_id: null });
     pick(file('a.txt'));
     await screen.findByText('Uploaded (1 passage)');
-    expect(api.uploadDocument).toHaveBeenCalledWith(expect.any(File), 'c2');
+    expect(api.uploadDocument).toHaveBeenCalledWith(expect.any(File), null);
+  });
+
+  test('the drag overlay names the target collection', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('button', { name: /^Reports/ }));
+    fireEvent.dragEnter(screen.getByTestId('drop-zone'), { dataTransfer: { types: ['Files'] } });
+    expect(screen.getByText('Drop files to upload to Reports')).toBeInTheDocument();
+    fireEvent.dragLeave(screen.getByTestId('drop-zone'), { dataTransfer: { types: ['Files'] } });
+    expect(screen.queryByText(/Drop files to upload/)).toBeNull();
   });
 
   test('moves a document to another collection', async () => {
@@ -318,31 +344,24 @@ describe('collections', () => {
     click.mockRestore();
   });
 
-  test('Open takes the tab synchronously, then points it at the blob; a failed fetch closes it', async () => {
+  test('Open navigates to the viewer, even when the original was not kept', async () => {
     await setup();
-    const win = { location: { href: '' }, close: jest.fn() };
-    const openSpy = jest.spyOn(window, 'open').mockReturnValue(win);
-    const blob = new Blob(['x']);
-    global.URL.createObjectURL = jest.fn(() => 'blob:abc');
-    global.URL.revokeObjectURL = jest.fn();
-    api.fetchDocumentFile.mockResolvedValueOnce(blob);
-    fireEvent.click(screen.getByRole('button', { name: 'Options for q3.pdf' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Options for loose.md' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Open' }));
-    expect(openSpy).toHaveBeenCalledWith('', '_blank');
-    await waitFor(() => expect(win.location.href).toBe('blob:abc'));
-    api.fetchDocumentFile.mockRejectedValueOnce(Object.assign(new Error('x'), { detail: 'File is gone' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Options for q3.pdf' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open' }));
-    expect(await screen.findByText('File is gone')).toBeInTheDocument();
-    expect(win.close).toHaveBeenCalled();
-    openSpy.mockRestore();
+    expect(await screen.findByTestId('where')).toHaveTextContent('/documents/d2');
+    expect(api.fetchDocumentFile).not.toHaveBeenCalled();
   });
 
-  test('download and open are disabled when the original was not kept', async () => {
+  test('filenames link to the viewer', async () => {
+    await setup();
+    expect(screen.getByRole('link', { name: 'q3.pdf' })).toHaveAttribute('href', '/documents/d1');
+  });
+
+  test('download is disabled when the original was not kept', async () => {
     await setup();
     fireEvent.click(screen.getByRole('button', { name: 'Options for loose.md' }));
     expect(await screen.findByRole('menuitem', { name: 'Download' })).toHaveAttribute('aria-disabled', 'true');
-    expect(screen.getByRole('menuitem', { name: 'Open' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('menuitem', { name: 'Open' })).not.toHaveAttribute('aria-disabled', 'true');
   });
 
   test('search is scoped to the selected collection and hits carry a collection chip', async () => {
@@ -352,7 +371,7 @@ describe('collections', () => {
     ]);
     fireEvent.click(screen.getByRole('button', { name: /^Reports/ }));
     fireEvent.change(screen.getByLabelText('Search documents'), { target: { value: 'budget' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.submit(screen.getByRole('search'));
     await screen.findByText('q3.pdf §1');
     const results = screen.getByRole('region', { name: 'Search results' });
     expect(within(results).getByText('Reports')).toBeInTheDocument();
@@ -370,23 +389,22 @@ describe('documents written by Sparky', () => {
   };
   const docsList = () => screen.getByRole('list', { name: 'Documents' });
 
-  test('badges show only on generated documents, Unreviewed only while unreviewed', async () => {
+  test('one status label: Sparky only on generated documents, Unreviewed only while unreviewed', async () => {
     await setup([up(), gen(), gen({ id: 'g2', filename: 'ok.md', reviewed: true })]);
     const rows = within(docsList()).getAllByRole('listitem');
-    expect(within(rows[0]).queryByText('Written by Sparky')).toBeNull();
-    expect(within(rows[1]).getByText('Written by Sparky')).toBeInTheDocument();
-    expect(within(rows[1]).getByText('Unreviewed')).toBeInTheDocument();
-    expect(within(rows[2]).getByText('Written by Sparky')).toBeInTheDocument();
-    expect(within(rows[2]).queryByText('Unreviewed')).toBeNull();
+    expect(within(rows[0]).queryByText(/Sparky/)).toBeNull();
+    expect(within(rows[1]).getByText('Sparky · Unreviewed')).toBeInTheDocument();
+    expect(within(rows[2]).getByText('Sparky')).toBeInTheDocument();
+    expect(within(rows[2]).queryByText(/Unreviewed/)).toBeNull();
   });
 
   test('origin filter', async () => {
     await setup();
-    const group = screen.getByRole('group', { name: 'Origin' });
-    fireEvent.click(within(group).getByRole('button', { name: 'Uploaded' }));
+    const origin = screen.getByLabelText('Origin');
+    fireEvent.change(origin, { target: { value: 'uploaded' } });
     expect(screen.queryByText('draft.md')).toBeNull();
     expect(screen.getByText('mine.pdf')).toBeInTheDocument();
-    fireEvent.click(within(group).getByRole('button', { name: 'Written by Sparky' }));
+    fireEvent.change(origin, { target: { value: 'generated' } });
     expect(screen.queryByText('mine.pdf')).toBeNull();
     expect(screen.getByText('draft.md')).toBeInTheDocument();
   });
@@ -419,15 +437,19 @@ describe('documents written by Sparky', () => {
     api.searchDocuments.mockResolvedValue([
       { doc_id: 'g1', filename: 'draft.md', chunk_index: 0, passage: 1, heading: null, text: 'hello', similarity: 0.4, score: 1, source: 'generated', reviewed: false },
     ]);
-    const box = screen.getByLabelText('Include unreviewed documents written by Sparky');
+    fireEvent.click(screen.getByRole('button', { name: 'Search options' }));
+    const box = await screen.findByLabelText('Include unreviewed documents written by Sparky');
     expect(box).toBeChecked();
+    fireEvent.keyDown(screen.getByRole('presentation'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('presentation')).toBeNull());
     fireEvent.change(screen.getByLabelText('Search documents'), { target: { value: 'hello' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.submit(screen.getByRole('search'));
     await waitFor(() => expect(api.searchDocuments).toHaveBeenLastCalledWith('hello', { k: 10, mode: 'hybrid', includeGenerated: true }));
     const results = await screen.findByRole('region', { name: 'Search results' });
     await within(results).findByText('draft.md §1');
-    expect(within(results).getByText('Unreviewed')).toBeInTheDocument();
-    fireEvent.click(box);
+    expect(within(results).getByText('Sparky · Unreviewed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Search options' }));
+    fireEvent.click(await screen.findByLabelText('Include unreviewed documents written by Sparky'));
     await waitFor(() => expect(api.searchDocuments).toHaveBeenLastCalledWith('hello', { k: 10, mode: 'hybrid', includeGenerated: false }));
   });
 });
@@ -440,23 +462,22 @@ describe('chat attachments in the library', () => {
     await screen.findByText('mine.pdf');
   };
 
-  test('chips: Chat attachment, and Not kept only when kept is false', async () => {
+  test('one label: Attachment, with not kept only when kept is false', async () => {
     await setup();
     const rows = within(screen.getByRole('list', { name: 'Documents' })).getAllByRole('listitem');
-    expect(within(rows[0]).queryByText('Chat attachment')).toBeNull();
-    expect(within(rows[1]).getByText('Chat attachment')).toBeInTheDocument();
-    expect(within(rows[1]).getByText('Not kept — deleted with its chat')).toBeInTheDocument();
-    expect(within(rows[2]).getByText('Chat attachment')).toBeInTheDocument();
-    expect(within(rows[2]).queryByText(/Not kept/)).toBeNull();
+    expect(within(rows[0]).queryByText(/Attachment/)).toBeNull();
+    expect(within(rows[1]).getByText('Attachment · not kept')).toBeInTheDocument();
+    expect(within(rows[2]).getByText('Attachment')).toBeInTheDocument();
+    expect(within(rows[2]).queryByText(/not kept/)).toBeNull();
   });
 
   test('origin filter has Chat attachments; Uploaded excludes them', async () => {
     await setup();
-    const group = screen.getByRole('group', { name: 'Origin' });
-    fireEvent.click(within(group).getByRole('button', { name: 'Chat attachments' }));
+    const origin = screen.getByLabelText('Origin');
+    fireEvent.change(origin, { target: { value: 'chat_upload' } });
     expect(screen.queryByText('mine.pdf')).toBeNull();
     expect(screen.getByText('photo.png')).toBeInTheDocument();
-    fireEvent.click(within(group).getByRole('button', { name: 'Uploaded' }));
+    fireEvent.change(origin, { target: { value: 'uploaded' } });
     expect(screen.queryByText('photo.png')).toBeNull();
     expect(screen.getByText('mine.pdf')).toBeInTheDocument();
   });

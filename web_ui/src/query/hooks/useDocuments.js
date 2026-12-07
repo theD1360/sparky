@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   fetchDocuments,
+  fetchDocument,
   uploadDocument,
   deleteDocument,
   searchDocuments,
@@ -32,6 +33,16 @@ export function useDocuments() {
     queryFn: fetchDocuments,
   });
   return { ...query, documents: Array.isArray(query.data) ? query.data : EMPTY };
+}
+
+/** One document with its passages. The error carries `status` (a 404 is not retried by the shared query client). */
+export function useDocument(id) {
+  const { userId, enabledBase } = useUserId();
+  return useQuery({
+    queryKey: qk.document(userId, id),
+    enabled: enabledBase && Boolean(id),
+    queryFn: () => fetchDocument(id),
+  });
 }
 
 /** mutateAsync({ file, collectionId }) resolves with { id, filename, status, chunks, collection_id }. */

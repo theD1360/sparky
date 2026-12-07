@@ -54,6 +54,12 @@ describe('document collections api', () => {
     expect(global.fetch.mock.calls[1][1].body.has('collection_id')).toBe(false);
   });
 
+  test('fetchDocument gets one document by id', async () => {
+    global.fetch = ok({ id: 'd 1', passages: [] });
+    expect(await api.fetchDocument('d 1')).toEqual({ id: 'd 1', passages: [] });
+    expect(global.fetch.mock.calls[0][0]).toMatch(/\/api\/documents\/d%201$/);
+  });
+
   test('search scopes by collection and move patches collection_id', async () => {
     global.fetch = ok([]);
     await api.searchDocuments('q', { collectionId: 'unsorted' });
@@ -102,5 +108,36 @@ describe('chat attachment api', () => {
     expect(global.fetch.mock.calls[0][0]).toMatch(/\/file_thumbnail\/file:abc$/);
     expect(global.fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer tok');
     localStorage.removeItem('access_token');
+  });
+});
+
+describe('user MCP api', () => {
+  const api = require('./api');
+  afterEach(() => {
+    delete global.fetch;
+  });
+
+  test('testUserMcpServer posts the definition', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, text: async () => '{"ok":true,"tools":[],"error":null}' });
+    const result = await api.testUserMcpServer('u 1', { url: 'https://x/mcp', transport: 'sse', server_name: 'a' });
+    expect(result.ok).toBe(true);
+    const [url, init] = global.fetch.mock.calls[0];
+    expect(url).toMatch(/\/api\/user\/u%201\/mcp\/test$/);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ url: 'https://x/mcp', transport: 'sse', server_name: 'a' });
+  });
+
+  test('testUserMcpServer surfaces a 422 detail', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 422, text: async () => '{"detail":"Invalid URL"}' });
+    await expect(api.testUserMcpServer('u1', { url: 'x' })).rejects.toMatchObject({ status: 422, detail: 'Invalid URL' });
+  });
+
+  test('updateUserMcpServer sends an empty bearerToken to remove it', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, text: async () => '{}' });
+    await api.updateUserMcpServer('u1', 'a b', { url: 'https://x', bearerToken: '' });
+    const [url, init] = global.fetch.mock.calls[0];
+    expect(url).toMatch(/\/mcp\/servers\/a%20b$/);
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body).bearerToken).toBe('');
   });
 });

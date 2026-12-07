@@ -2760,6 +2760,30 @@ class KGStore:
             row = (await s.execute(sql, {"user_id": user_id, "id": doc_id})).mappings().first()
         return dict(row) if row else None
 
+    async def list_doc_chunks(
+        self, user_id: str, doc_id: uuid.UUID, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """The passages of one of the caller's documents, by ``chunk_index`` ascending.
+        Rows: ``chunk_index``, ``heading`` (None when absent), ``text``. Only chunks of
+        the caller's own (``user_id``) are ever returned."""
+        if not user_id:
+            raise ValueError("list_doc_chunks requires a user_id")
+        sql = text(
+            """
+            SELECT COALESCE((provenance->>'chunk_index')::int, 0) AS chunk_index,
+                   NULLIF(provenance->>'heading', '') AS heading,
+                   summary AS text
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'doc_chunk'
+              AND provenance->>'doc_id' = :sid
+            ORDER BY COALESCE((provenance->>'chunk_index')::int, 0), id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, {"user_id": user_id, "sid": str(doc_id)})).mappings().all()
+        return [dict(r) for r in rows]
+
     async def mark_document_stored(
         self, user_id: str, doc_id: uuid.UUID, info: Dict[str, Any], *, session: Any = None
     ) -> None:

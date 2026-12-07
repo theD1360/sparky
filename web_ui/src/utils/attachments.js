@@ -20,3 +20,11 @@ export function attachmentProblem(file) {
 }
 
 export const isImageAttachment = (file) => file.kind === 'image' || Boolean(file.name && IMAGE_RE.test(file.name));
+
+/** "12 KB" style size, or '' when the size is unknown. */
+export function formatBytes(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}

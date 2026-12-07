@@ -8,6 +8,8 @@ no-op (``status: "unchanged"``, the document is not moved). Returns ``id``, ``fi
 ``status`` (``created`` | ``unchanged``), ``chunks`` and ``collection_id``.
 ``GET /api/documents[?collection_id=<id>|unsorted]``: the caller's documents (id, filename,
 chunks, chars, uploaded_at, collection_id, stored, bytes, ext).
+``GET /api/documents/{id}``: one of the caller's OWN documents (the list fields) plus its
+``passages`` (``index``, ``passage`` = index + 1, ``heading``, ``text``), in order; 404 otherwise.
 ``PATCH /api/documents/{id}`` ``{"collection_id": str|null}``: move a document; returns the item.
 ``GET /api/documents/{id}/file``: the original file (own documents only; 404 when not stored).
 ``GET /api/documents/search?q=&k=10&mode=hybrid|vector[&collection_id=<id>|unsorted]``: ranked
@@ -349,6 +351,31 @@ async def search_documents(
             "chat_id": h.get("chat_id"),
         })
     return out
+
+
+@router.get("/{doc_id}")
+async def get_document_detail(
+    doc_id: str, current_user: User = Depends(get_current_active_user)
+) -> Dict[str, Any]:
+    store = _store()
+    uid = str(current_user.id)
+    parsed = _uuid_or_404(doc_id, "Document")
+    row = await store.get_document(uid, parsed)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    chunks = await store.list_doc_chunks(uid, parsed)
+    return {
+        **_document_item(row),
+        "passages": [
+            {
+                "index": int(c["chunk_index"]),
+                "passage": int(c["chunk_index"]) + 1,
+                "heading": c.get("heading") or None,
+                "text": c.get("text") or "",
+            }
+            for c in chunks
+        ],
+    }
 
 
 @router.patch("/{doc_id}")

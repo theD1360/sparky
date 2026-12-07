@@ -18,6 +18,7 @@ import { SplashScreen, ConfirmDialog } from './components/common';
 import Home from './pages/Home';
 import Tasks from './pages/Tasks';
 import Documents from './pages/Documents';
+import DocumentViewer from './pages/DocumentViewer';
 import { ToastStack } from './components/common/ToastStack';
 import RunToast from './components/tasks/RunToast';
 import ChatUnreadManager, { holdUnread, suppressToastFor } from './components/chat/ChatUnreadManager';
@@ -1961,6 +1962,7 @@ function App({ onAppearanceChange }) {
               tokenUsage={tokenUsage}
               estimatedTokens={estimatedTokens}
               maxTokens={MAX_TOKENS}
+              showContext={isOnChatRoute}
               isSmallMobile={isSmallMobile}
               learningEnabled={isOnTasksRoute || isOnBrainRoute || isOnDocumentsRoute || isLearningEnabled(titleChat)}
               speaker={isOnTasksRoute || isOnBrainRoute || isOnDocumentsRoute ? '' : chatSpeaker(titleChat)}
@@ -1980,7 +1982,7 @@ function App({ onAppearanceChange }) {
                 <Brain socketUp={isConnected} />
               </React.Suspense>
             ) : isOnDocumentsRoute ? (
-              <Documents />
+              /^\/documents\/[^/]+/.test(location.pathname) ? <DocumentViewer /> : <Documents />
             ) : (
               <React.Fragment>
             {!isEmptyChat && (
