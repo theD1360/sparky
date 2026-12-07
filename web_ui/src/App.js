@@ -34,6 +34,8 @@ import { qk } from './query/keys';
 import { applyResourceEvent } from './query/resourceEvents';
 import { addOptimisticRow, chatSpeaker, isLearningEnabled, removeOptimisticRow, setModelInList } from './query/chatCache';
 import { useChats } from './query/hooks/useChats';
+import { useChatPlan } from './query/hooks/usePlans';
+import { PlanRunContext } from './components/chat/PlanRunContext';
 import { useModels } from './query/hooks/useModels';
 import {
   useRenameChat,
@@ -1687,6 +1689,27 @@ function App({ onAppearanceChange }) {
   });
   const onTranscript = useCallback((transcript) => speechHandlerRef.current(transcript), []);
 
+  // Plans: the Run button of a plan card sends /execute_plan to this chat. The document viewer's "Run in a new
+  // chat" arrives as router state ({ runPlan: name }) and starts a fresh chat with the same message.
+  const runPlanHandlerRef = useRef(null);
+  runPlanHandlerRef.current = (name) => {
+    const text = `/execute_plan ${name}`;
+    dispatchUserMessage({ text }, { role: 'user', text });
+  };
+  const runPlanInChat = useCallback((name) => runPlanHandlerRef.current(name), []);
+  const planRunValue = useMemo(
+    () => ({ runPlan: isConnected && !isTyping ? runPlanInChat : null }),
+    [isConnected, isTyping, runPlanInChat]
+  );
+  const runPlanRequest = location.state && location.state.runPlan;
+  const handledRunRef = useRef(null);
+  useEffect(() => {
+    if (!runPlanRequest || !isOnChatRoute || !isConnected || handledRunRef.current === location.key) return;
+    handledRunRef.current = location.key;
+    handleNewChatRef.current({ skipNavigate: true });
+    runPlanHandlerRef.current(runPlanRequest);
+  }, [runPlanRequest, isOnChatRoute, isConnected, location.key]);
+
   const handleKeyDown = (event) => {
     if (autocompleteType && autocompleteItems.length > 0) {
       if (event.key === 'ArrowDown') {
@@ -1776,10 +1799,16 @@ function App({ onAppearanceChange }) {
   useEffect(() => {
     nestedRef.current = nestedMessages;
   }, [nestedMessages]);
-  const rail = useMemo(
+  const derivedRail = useMemo(
     () => deriveRail(chatMessages, { active: isTyping, nested: nestedMessages }),
     [chatMessages, isTyping, nestedMessages]
   );
+  // The plan this chat is running, if any; read again whenever its progress list or the turn changes.
+  const chatPlan = useChatPlan(
+    isOnChatRoute ? currentChatId : null,
+    `${(derivedRail.progress || []).map((t) => t.status[0]).join('')}|${isTyping ? 1 : 0}`
+  );
+  const rail = useMemo(() => ({ ...derivedRail, plan: chatPlan }), [derivedRail, chatPlan]);
   const revealInChat = (id) => {
     setRevealRequest((prev) => ({ id, nonce: (prev ? prev.nonce : 0) + 1 }));
     if (isMobile) setMobileRailOpen(false);
@@ -1987,7 +2016,9 @@ function App({ onAppearanceChange }) {
               <React.Fragment>
             {!isEmptyChat && (
               <Box sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                <MessageList messages={chatMessages} nested={nestedMessages} isTyping={isTyping} scrollRef={chatScrollRef} loading={isLoadingChat} onApprovalDecision={handleApprovalDecision} revealRequest={revealRequest} />
+                <PlanRunContext.Provider value={planRunValue}>
+                  <MessageList messages={chatMessages} nested={nestedMessages} isTyping={isTyping} scrollRef={chatScrollRef} loading={isLoadingChat} onApprovalDecision={handleApprovalDecision} revealRequest={revealRequest} />
+                </PlanRunContext.Provider>
                 {showLoader && (
                   <Box
                     role="status"
