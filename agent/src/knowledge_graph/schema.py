@@ -736,7 +736,11 @@ class NodeCandidate(BaseModel):
     )
     summary: str = Field(
         default="",
-        description="One or two sentences describing the node, self-contained.",
+        description=(
+            "One to four sentences describing the node, self-contained. For a "
+            "concept, include how or why it works and one concrete example when "
+            "the text gives them."
+        ),
     )
     source_urls: List[str] = Field(
         default_factory=list,

@@ -263,6 +263,26 @@ DOMAIN namespace (objective knowledge), two kinds of node:
     questions, opinions, anything the user said about themself (that is a
     persona item) or anything already captured as a persona item. At most
     {MAX_CONVERSATION_NODES_PER_COMPILE} per conversation.
+    DEPTH: a concept's summary must let a later reader use it, not just
+    recognise its name. When the conversation gives them, include (1) HOW or
+    WHY it works (the mechanism, and what goes wrong without it) and (2) one
+    concrete example it was explained with (names, dates, numbers). Up to four
+    sentences. If a statement was corrected later in the conversation, record
+    only the corrected version. If the speaker marked a factual statement as
+    uncertain ("I believe", "less confident"), keep that hedge in the summary
+    (a hedged fact is not speculation; an unanswered guess still is).
+    CONNECTIONS: when the user or the assistant explains how two or more
+    concepts share a mechanism or bear on each other, that explanation is a
+    conclusion they reached. Record it as its own 'concept' node (summary: what
+    the connection is and why it holds), re-emit each concept it links under
+    its short canonical name (so it merges with the existing node), each with
+    its own exact quote, and connect the connection node to each of them. A
+    re-emitted concept that was not newly explained here gets a one-sentence
+    summary of what it is (it is merged, not rewritten). Every node, including
+    re-emitted ones, counts toward the cap above, so list the connection's
+    concepts right after it and prefer one well-linked connection over several
+    partial ones. A vague "maybe X relates to Y" with no stated mechanism is
+    speculation: skip it.
 - Connect domain nodes with {_kg_types.format_relations('domain')} edges,
   referencing nodes by key. Never connect a cited node to a conversation-derived
   one.
