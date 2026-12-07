@@ -77,7 +77,7 @@ function BotMessage({ text }) {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column' }}>
-      <Markdown>{text}</Markdown>
+      <Markdown citations>{text}</Markdown>
       <Box sx={{ display: 'flex', gap: '2px', ml: '-12px', mt: 0.5 }}>
         <Tooltip title={copied ? 'Copied' : 'Copy answer'}>
           <IconButton aria-label="Copy answer" onClick={handleCopy}>
