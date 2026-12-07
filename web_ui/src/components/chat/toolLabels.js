@@ -26,6 +26,7 @@ const LABELS = {
   git_create_branch: 'Git create branch',
   git_branch: 'Git branches',
   git_remote: 'Git remotes',
+  use_skill: 'Use a skill',
 };
 
 // Names used before the rename: server-prefixed.
@@ -45,4 +46,22 @@ export function toolLabel(name) {
   if (typeof name !== 'string' || !name) return name;
   const key = LEGACY[name] || name.replace(/^git_git_/, 'git_');
   return LABELS[key] || name;
+}
+
+const SKILL_FILE = /^\/skills\/(built-in|server|user)\/([a-z0-9][a-z0-9-]*)\/SKILL\.md$/;
+
+/**
+ * The skill a tool step used, or null. A skill is used when the agent reads its SKILL.md
+ * (`read_file /skills/<source>/<name>/SKILL.md`) or when the user pinned it with `/name` (a `use_skill` step).
+ * Returns { name, source, pinned }; `source` is null for a pinned skill.
+ */
+export function usedSkill(toolName, args) {
+  if (toolName === 'use_skill' && args && typeof args.name === 'string' && args.name) {
+    return { name: args.name, source: null, pinned: true };
+  }
+  if (toolName === 'read_file' && args && typeof args.file_path === 'string') {
+    const match = SKILL_FILE.exec(args.file_path);
+    if (match) return { name: match[2], source: match[1], pinned: false };
+  }
+  return null;
 }

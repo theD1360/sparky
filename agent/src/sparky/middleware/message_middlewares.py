@@ -30,11 +30,24 @@ class CommandPromptMiddleware(BaseMiddleware):
     # Pattern to match /<command> with optional input
     # Captures: /command or /command with text
     COMMAND_PATTERN = re.compile(r"^/(\w+)(?:\s+(.+))?$", re.DOTALL)
+    # ``/skill-name [input]``: skill names use lowercase letters, digits and hyphens
+    SKILL_COMMAND_PATTERN = re.compile(r"^/([a-z0-9][a-z0-9_-]*)(?:\s+(.+))?$", re.DOTALL)
 
     async def __call__(
         self, context: MessageContext, next_call: NextMessageMiddleware
     ) -> MessageContext:
         """Process command-style messages."""
+        # An enabled skill of this name wins over an MCP prompt: pin it for the turn.
+        skill_match = self.SKILL_COMMAND_PATTERN.match(context.message.strip())
+        if skill_match:
+            skill = await self._skill_for_command(context, skill_match.group(1))
+            if skill:
+                context.pinned_skills = [skill]
+                context.modified_message = (
+                    (skill_match.group(2) or "").strip() or f"Use the '{skill}' skill."
+                )
+                return await next_call(context)
+
         match = self.COMMAND_PATTERN.match(context.message.strip())
 
         if not match:
@@ -129,6 +142,27 @@ class CommandPromptMiddleware(BaseMiddleware):
             # Fall back to processing the input normally
             context.modified_message = command_input
             return await next_call(context)
+
+
+    @staticmethod
+    async def _skill_for_command(context: MessageContext, command_name: str):
+        """The enabled skill ``/command_name`` names for this user, else None.
+
+        ``/deep_dive`` also finds the skill ``deep-dive`` (skill names use hyphens). A
+        failing lookup never blocks the message: it just is not a skill command.
+        """
+        try:
+            from sparky.skills.service import get_service
+
+            bot = context.bot_instance
+            user_id = bot._context_user_id() if bot is not None else None
+            effective = await get_service().effective_names(user_id)
+            for candidate in (command_name, command_name.replace("_", "-")):
+                if candidate in effective:
+                    return candidate
+        except Exception as e:
+            logger.warning("Skill lookup for /%s failed: %s", command_name, e)
+        return None
 
 
 class ResourceFetchingMiddleware(BaseMiddleware):

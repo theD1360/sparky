@@ -5,7 +5,7 @@ import {
   ErrorOutline as ErrorIcon,
   ExpandMore as ExpandMoreIcon,
 } from '@mui/icons-material';
-import { toolLabel } from './toolLabels';
+import { toolLabel, usedSkill } from './toolLabels';
 import { stepDomId } from './domIds';
 
 /** One line summary of the arguments: first string value, otherwise compact JSON. */
@@ -79,6 +79,7 @@ const ToolMessage = React.memo(function ToolMessage({ step }) {
   const [open, setOpen] = useState(false);
   const { name, args, result, toolData, state, callId } = step;
   const detailId = React.useId();
+  const skill = usedSkill(name, args);
 
   // Parsing and pretty-printing large JSON results is only needed once the step is expanded,
   // and only again when the step data changes.
@@ -117,14 +118,32 @@ const ToolMessage = React.memo(function ToolMessage({ step }) {
         }}
       >
         <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0 }}>
-          <Box component="span" sx={{ fontFamily: 'var(--sp-font-mono)', color: 'text.muted', flexShrink: 0 }}>
-            {toolLabel(name)}
-          </Box>
+          {skill ? (
+            <Box
+              component="span"
+              sx={{
+                flexShrink: 0,
+                px: 1,
+                py: '1px',
+                border: '1px solid',
+                borderColor: 'border.strong',
+                borderRadius: '999px',
+                fontSize: 12.5,
+                color: 'text.primary',
+              }}
+            >
+              {`Used skill: ${skill.name}`}
+            </Box>
+          ) : (
+            <Box component="span" sx={{ fontFamily: 'var(--sp-font-mono)', color: 'text.muted', flexShrink: 0 }}>
+              {toolLabel(name)}
+            </Box>
+          )}
           <Box
             component="span"
-            sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'text.primary' }}
+            sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: skill ? 'text.muted' : 'text.primary' }}
           >
-            {summarizeArgs(args)}
+            {skill ? (skill.pinned ? 'pinned by you' : skill.source) : summarizeArgs(args)}
           </Box>
         </Box>
         <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>

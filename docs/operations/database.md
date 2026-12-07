@@ -24,7 +24,7 @@ docker compose exec server sparky db migrate
 
 `sparky db migrate` applies all pending migrations and then creates or updates the tables LangGraph uses for checkpoints. Run it after your first start and after every pull that adds a migration. See the [CLI reference](../reference/cli.md#sparky-db) for the other commands (`status`, `current`, `history`, `downgrade`).
 
-Two migrations belong to [documents](../user-guide/documents.md). **023** adds a full-text index on passages and a lookup by content hash, used for search and to spot a file you already uploaded. **024** creates the `document_collections` table. Both are PostgreSQL only.
+Two migrations belong to [documents](../user-guide/documents.md). **023** adds a full-text index on passages and a lookup by content hash, used for search and to spot a file you already uploaded. **024** creates the `document_collections` table. Both are PostgreSQL only. **025** creates `user_skills` and `user_skill_files`, the [skills](../user-guide/skills.md) users add (also PostgreSQL only). They are in the database dump; the built-in skills are in the repository and the server skills are in `SPARKY_SKILLS_DIR`, so back up that folder too.
 
 Three migrations deserve care:
 

@@ -43,7 +43,7 @@ The header shows how much of the model's context is in use, as "12% of context".
 
 ![The slash command list after typing a slash](../assets/screenshots/slash-autocomplete.png)
 
-Type `/` at the start of a message to see the prompts that Sparky's tool servers offer. The list shows only their names and filters as you type. Use the arrow keys to move through it and **Enter** to insert the choice. With the list open, **Enter** inserts the choice instead of sending, and **Esc** closes it.
+Type `/` at the start of a message to see your [skills](skills.md) (marked **skill**, with their descriptions) and then the prompts that Sparky's tool servers offer (names only). The list filters as you type. `/deep-dive black holes` makes Sparky follow the skill for that message; a skill wins over a prompt of the same name. Use the arrow keys to move through it and **Enter** to insert the choice. With the list open, **Enter** inserts the choice instead of sending, and **Esc** closes it.
 
 Sparky ships these prompts (from the `knowledge` server):
 

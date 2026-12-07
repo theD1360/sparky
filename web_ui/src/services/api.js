@@ -516,6 +516,53 @@ export const keepDocument = async (id, kept, collectionId) =>
 export const deleteDocument = async (id) =>
   apiRequest(`${DOCUMENTS}/${encodeURIComponent(id)}`, { method: 'DELETE', fallback: 'Could not delete the document' });
 
+const SKILLS = '/api/skills';
+
+/**
+ * The caller's skills: a bare array of { name, description, source: 'built-in' | 'server' | 'user', enabled,
+ * in_prompt, overridden_by, refused, files, bytes } (own skills also carry origin, source_ref, allow_unattended,
+ * version, updated_at).
+ */
+export const fetchSkills = async () => apiRequest(SKILLS, { fallback: 'Failed to load skills' });
+
+/** One skill: the list item plus `skill_md` (text) and `file_list: [{ path, size }]`. */
+export const fetchSkill = async (source, name) =>
+  apiRequest(`${SKILLS}/${encodeURIComponent(source)}/${encodeURIComponent(name)}`, { fallback: 'Failed to load the skill' });
+
+function skillRequest(input, fallback) {
+  if (input && input.file) {
+    const form = new FormData();
+    form.append('file', input.file);
+    return { method: 'POST', form, fallback };
+  }
+  return { method: 'POST', body: input, fallback };
+}
+
+/**
+ * A preview, nothing is saved. `input` is { file } (a .zip, .skill or SKILL.md) or the editor's fields
+ * { name, description, body }. Resolves with { name, description, skill_md, files, warnings, source,
+ * source_ref, total_bytes, replaces, exists }; a rejection carries the reason in `detail`.
+ */
+export const previewSkill = async (input) => apiRequest(`${SKILLS}/import`, skillRequest(input, 'Could not read the skill'));
+
+/** Saves a reviewed skill, DISABLED. Same `input` as previewSkill. Resolves with the list item. */
+export const saveSkill = async (input) => apiRequest(SKILLS, skillRequest(input, 'Could not save the skill'));
+
+/** Edit one of your skills: { skill_md } (the whole file) or { description, body }, plus optional files. */
+export const updateSkill = async (name, body) =>
+  apiRequest(`${SKILLS}/user/${encodeURIComponent(name)}`, { method: 'PUT', body, fallback: 'Could not save the skill' });
+
+/** `flags`: { enabled?, allow_unattended? }. */
+export const patchSkill = async (source, name, flags) =>
+  apiRequest(`${SKILLS}/${encodeURIComponent(source)}/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    body: flags,
+    fallback: 'Could not change the skill',
+  });
+
+export const deleteSkill = async (name) =>
+  apiRequest(`${SKILLS}/user/${encodeURIComponent(name)}`, { method: 'DELETE', fallback: 'Could not delete the skill' });
+
 const TASKS = '/api/scheduled-tasks';
 const taskPath = (id) => `${TASKS}/${encodeURIComponent(id)}`;
 

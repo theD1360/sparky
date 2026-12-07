@@ -6,6 +6,7 @@ import logging.handlers
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Coroutine, Dict, List, Optional
 
@@ -1267,6 +1268,8 @@ class AgentOrchestrator:
             )
             await self.events.async_dispatch(BotEvents.MESSAGE_SENT, message)
             stored = True
+            pinned_skills = list(getattr(message_context, "pinned_skills", None) or [])
+            await self._announce_pinned_skills(pinned_skills)
 
             executed_tool_calls = []
 
@@ -1310,8 +1313,29 @@ class AgentOrchestrator:
                 thread_id=self._thread_id,
                 system_context=system_context,
                 **({"seed_messages": seed_messages} if seed_messages else {}),
+                **({"pinned_skills": pinned_skills} if pinned_skills else {}),
             ),
         )
+
+    async def _announce_pinned_skills(self, names: List[str]) -> None:
+        """Show each skill the user pinned in the turn's tool list ("Used skill: name").
+
+        A pinned skill is added to the conversation without a tool call, so the chat gets
+        a ``use_skill`` step (use + result events, saved like any tool step) instead.
+        """
+        for name in names:
+            call_id = f"skill-{uuid.uuid4().hex[:12]}"
+            args = {"name": name, "pinned": True}
+            await self.events.async_dispatch(
+                BotEvents.TOOL_USE, "use_skill", args, call_id=call_id
+            )
+            await self.events.async_dispatch(
+                BotEvents.TOOL_RESULT,
+                "use_skill",
+                f"Pinned the skill '{name}' for this message",
+                "success",
+                call_id=call_id,
+            )
 
     async def record_unstarted_turn(
         self,
