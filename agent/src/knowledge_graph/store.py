@@ -383,6 +383,77 @@ class KGStore:
             rows = (await s.execute(sql, params)).mappings().all()
         return [dict(r) for r in rows if normalize_label(r["label"]) == wanted]
 
+    async def find_exact_private_label(
+        self,
+        user_id: str,
+        label: str,
+        *,
+        session: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """The user's private domain nodes (mergeable types) with the same
+        normalised label (casefold, whitespace collapsed), oldest first."""
+        _check_scope("domain", user_id, True)
+        wanted = normalize_label(label)
+        if not wanted:
+            return []
+        sql = text(
+            """
+            SELECT id, node_type, label, summary, provenance, created_at
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id
+              AND node_type = ANY(:node_types)
+              AND lower(regexp_replace(btrim(label), '\\s+', ' ', 'g')) = :lowered
+            ORDER BY created_at, id
+            """
+        )
+        params = {
+            "user_id": user_id,
+            "node_types": list(_MERGEABLE_TYPES),
+            "lowered": wanted.lower(),
+        }
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [dict(r) for r in rows if normalize_label(r["label"]) == wanted]
+
+    async def find_mentioned_private_labels(
+        self,
+        user_id: str,
+        content: str,
+        *,
+        limit: int = 20,
+        session: Any = None,
+    ) -> List[str]:
+        """Labels of this user's private domain concept/fact nodes that occur
+        (case-insensitively, at least 4 characters) in ``content``; longest label
+        first, then most recently updated."""
+        _check_scope("domain", user_id, True)
+        lowered = (content or "").lower()
+        if not lowered.strip():
+            return []
+        sql = text(
+            """
+            SELECT label
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id
+              AND node_type = ANY(:node_types)
+              AND length(btrim(label)) >= 4
+              AND position(lower(btrim(label)) in :lowered) > 0
+            ORDER BY length(btrim(label)) DESC, updated_at DESC
+            LIMIT :limit
+            """
+        )
+        params = {
+            "user_id": user_id,
+            "node_types": ["concept", "fact"],
+            "lowered": lowered,
+            "limit": limit,
+        }
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, params)).mappings().all()
+        return [r["label"] for r in rows]
+
     async def insert_node(
         self,
         namespace: str,
@@ -488,6 +559,14 @@ class KGStore:
                     label,
                     subject_key_of(provenance),
                     session=s,
+                )
+            if namespace == "domain" and private and not matches:
+                # Persona already merges on an identical label. A private note
+                # re-emitted under the exact label of an existing one (the
+                # compiler hints known labels) must merge even when its new
+                # summary embeds too far away for the similarity fallback.
+                matches = await self.find_exact_private_label(
+                    user_id, label, session=s
                 )
             if namespace == "self" and not matches:
                 matches = await self._find_self_label(
