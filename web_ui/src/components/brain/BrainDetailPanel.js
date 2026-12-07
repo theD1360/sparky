@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Alert, Box, Button, ButtonBase, Chip, IconButton, Skeleton, Typography } from '@mui/material';
+import { Link as RouterLink } from 'react-router-dom';
 import { Close as CloseIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../common';
 import { announce } from '../chat/announce';
 import { useBrainNode, useForgetBrainNode } from '../../query/hooks/useBrain';
 import {
+  documentSourceLabel,
   entityNoteGroups,
   filterNeighboursByMinRelevance,
   forgetMessage,
@@ -29,15 +31,57 @@ const formatDate = (iso) => {
   return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : null;
 };
 
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const sizeLabel = (chars) => (typeof chars === 'number' ? `${chars.toLocaleString()} characters` : null);
+
+/** What a document node shows: where it came from, how big it is, and a way to open it. */
+function DocumentSection({ doc }) {
+  const size = [
+    typeof doc.passages === 'number' ? plural(doc.passages, 'passage', 'passages') : null,
+    sizeLabel(doc.chars),
+  ].filter(Boolean).join(' · ');
+  const rows = [
+    ['Size', size || null],
+    ['Collection', doc.collection_name || null],
+    ['Source', documentSourceLabel(doc)],
+    ['Added', formatDate(doc.uploaded_at) || null],
+  ].filter(([, value]) => value);
+  return (
+    <>
+      <Box
+        component="dl"
+        aria-label="Document details"
+        sx={{ m: 0, display: 'grid', gridTemplateColumns: 'auto 1fr', columnGap: 1.5, rowGap: 0.5, fontSize: 13 }}
+      >
+        {rows.map(([label, value]) => (
+          <React.Fragment key={label}>
+            <Box component="dt" sx={{ color: 'text.muted' }}>{label}</Box>
+            <Box component="dd" sx={{ m: 0, overflowWrap: 'anywhere' }}>{value}</Box>
+          </React.Fragment>
+        ))}
+      </Box>
+      <Typography sx={{ fontSize: 12, color: 'text.muted' }}>
+        Sparky reads documents only through document search; they are not part of what it has learned.
+      </Typography>
+      <Box>
+        <Button variant="contained" component={RouterLink} to={`/documents/${encodeURIComponent(doc.id)}`}>
+          Open document
+        </Button>
+      </Box>
+    </>
+  );
+}
+
 /** Detail of the selected node: summary, evidence, sources, neighbours, and Forget when allowed. */
-function BrainDetailPanel({ id, includeEpisodes = false, minRelevance = 0, palette, sx, onClose, onSelectNeighbour, onForgotten }) {
-  const { data, isPending, isError, error, refetch } = useBrainNode(id, includeEpisodes);
+function BrainDetailPanel({ id, includeEpisodes = false, includeDocuments = false, minRelevance = 0, palette, sx, onClose, onSelectNeighbour, onForgotten }) {
+  const { data, isPending, isError, error, refetch } = useBrainNode(id, includeEpisodes, includeDocuments);
   const forget = useForgetBrainNode();
   const [confirm, setConfirm] = useState(false);
   const [actionError, setActionError] = useState('');
 
   const node = data && data.node;
   const allNeighbors = (data && data.neighbors) || [];
+  const doc = data && data.document && typeof data.document === 'object' ? data.document : null;
   const isEntity = Boolean(node && node.type === 'entity');
   // The list follows the "Minimum connection strength" slider, like the lines on the map.
   const neighbors = filterNeighboursByMinRelevance(allNeighbors, minRelevance);
@@ -67,7 +111,7 @@ function BrainDetailPanel({ id, includeEpisodes = false, minRelevance = 0, palet
     >
       <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, p: 2, pb: 1 }}>
         <Typography component="h2" sx={{ flex: 1, fontSize: 16, fontWeight: 600, overflowWrap: 'anywhere' }}>
-          {node ? node.label : notFound ? 'Not available' : 'Loading'}
+          {node ? (doc && doc.filename) || node.label : notFound ? 'Not available' : 'Loading'}
         </Typography>
         <IconButton size="small" aria-label="Close details" onClick={onClose}>
           <CloseIcon fontSize="small" />
@@ -96,20 +140,23 @@ function BrainDetailPanel({ id, includeEpisodes = false, minRelevance = 0, palet
                 label={namespaceLabel(node.namespace)}
                 icon={<Box aria-hidden="true" sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: namespaceColor(node.namespace, palette), ml: '8px !important' }} />}
               />
-              <Chip size="small" variant="outlined" label={isEntity ? `Entity: ${node.kind || 'other'}` : typeLabel(node.type)} />
+              <Chip size="small" variant="outlined" label={isEntity ? `Entity: ${node.kind || 'other'}` : typeLabel(doc ? 'document' : node.type)} />
               {node.active === false && <Chip size="small" variant="outlined" label="Pending" />}
             </Box>
-            {node.summary && <Typography sx={{ fontSize: 14, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{node.summary}</Typography>}
+            {doc && <DocumentSection doc={doc} />}
+            {!doc && node.summary && <Typography sx={{ fontSize: 14, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{node.summary}</Typography>}
             {isEntity && (node.aliases || []).length > 0 && (
               <Typography sx={{ fontSize: 13, color: 'text.muted', overflowWrap: 'anywhere' }}>
                 {`Also called ${node.aliases.join(', ')}`}
               </Typography>
             )}
+            {!doc && (
             <Typography sx={{ fontSize: 12, color: 'text.muted' }}>
               {`Seen ${node.evidence ?? 0} ${node.evidence === 1 ? 'time' : 'times'}`}
               {formatDate(node.updated_at) ? ` · Updated ${formatDate(node.updated_at)}` : ''}
               {formatDate(node.created_at) ? ` · Learned ${formatDate(node.created_at)}` : ''}
             </Typography>
+            )}
 
             {(node.sources || []).length > 0 && (
               <Box component="section" aria-label="Sources">
@@ -208,7 +255,7 @@ function BrainDetailPanel({ id, includeEpisodes = false, minRelevance = 0, palet
               </Typography>
             )}
 
-            {data.can_forget && (
+            {data.can_forget && !doc && (
               <Box>
                 <Button variant="outlined" color="error" onClick={() => setConfirm(true)}>
                   Forget

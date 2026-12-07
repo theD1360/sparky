@@ -25,6 +25,8 @@ export const DIM_OPACITY = 0.28;
 export const PENDING_DIM_OPACITY = 0.2;
 export const FILTERS_KEY = 'sparky_brain_filters';
 export const EPISODES_KEY = 'sparky_brain_show_episodes';
+export const DOCUMENTS_KEY = 'sparky_brain_show_documents';
+export const LEGEND_KEY = 'sparky_brain_legend_open';
 export const DEFAULT_FILTERS = {
   namespaces: { domain: true, persona: true, self: true },
   hiddenTypes: [],
@@ -109,6 +111,7 @@ export function namespaceColor(namespace, palette) {
  */
 export function typeColor(namespace, type, palette) {
   if (namespace === 'persona' && type === 'episode' && palette && palette.episode) return palette.episode;
+  if (type === 'document' && palette && palette.document) return palette.document;
   if (String(type).startsWith(ENTITY_PREFIX)) {
     // Entities have their own token colour, shaded by kind (the shape differs too, see BrainGraph3D).
     const kindIndex = Math.max(0, ENTITY_KINDS.indexOf(String(type).slice(ENTITY_PREFIX.length)));
@@ -146,6 +149,8 @@ export function readBrainPalette(el, mode = 'dark') {
     self: get('--sp-brain-self', fallback.brainSelf),
     episode: get('--sp-brain-episode', fallback.brainEpisode),
     entity: get('--sp-brain-entity', fallback.brainEntity),
+    // Documents are neutral (not a blue, purple, teal, orange or pink), and a cube on the map.
+    document: get('--sp-text-secondary', fallback.textSecondary),
     muted: get('--sp-text-muted', fallback.textMuted),
     text: get('--sp-text', fallback.text),
     bg: get('--sp-bg', fallback.bg),
@@ -440,8 +445,21 @@ export function distanceToFit(radius, fovDeg, aspect, fill = 1) {
  * Fit-to-bounds of the visible nodes: look at the middle of the cloud from `direction`, far enough that the
  * cloud fills about `fill` of the canvas. Returns { position, lookAt, distance }.
  */
-export function fitCamera({ points, fov, aspect, fill = 0.7, direction = DEFAULT_VIEW_DIRECTION, minDistance = 80 }) {
-  const { center, radius } = boundingSphere(points);
+export function fitCamera({ points, fov, aspect, fill = 0.7, direction = DEFAULT_VIEW_DIRECTION, minDistance = 80, coreShare = 1 }) {
+  // `coreShare` < 1 frames only that share of the points closest to the middle, so a few stray nodes
+  // far from the cloud do not shrink everything else to a dot (they stay reachable by zooming out).
+  let framed = points;
+  if (coreShare < 1 && points.length >= 10) {
+    const { center: mid } = boundingSphere(points);
+    const finite = points.filter((p) => p && [p.x, p.y, p.z].every((v) => typeof v === 'number' && Number.isFinite(v)));
+    const keep = Math.max(1, Math.ceil(finite.length * coreShare));
+    framed = finite
+      .map((p) => ({ p, d: vlen({ x: p.x - mid.x, y: p.y - mid.y, z: p.z - mid.z }) }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, keep)
+      .map((e) => e.p);
+  }
+  const { center, radius } = boundingSphere(framed);
   const distance = Math.max(minDistance, distanceToFit(Math.max(radius, 1), fov, aspect, fill));
   const d = vnorm(direction);
   return { position: vadd(center, d, distance), lookAt: center, distance };
@@ -715,10 +733,11 @@ export function withAlpha(color, alpha) {
 // ---------------------------------------------------------------- episodes
 
 /** Params of the graph request; the flag is part of the query key, so each setting caches on its own. */
-export const brainGraphParams = (includeEpisodes) => ({
+export const brainGraphParams = (includeEpisodes, includeDocuments = false) => ({
   namespaces: 'domain,persona,self',
   limit: GRAPH_LIMIT,
   include_episodes: Boolean(includeEpisodes),
+  include_documents: Boolean(includeDocuments),
 });
 
 export function readShowEpisodes(storage = typeof window !== 'undefined' ? window.localStorage : null) {
@@ -735,6 +754,48 @@ export function writeShowEpisodes(on, storage = typeof window !== 'undefined' ? 
   } catch (e) {
     /* storage unavailable: the choice just does not persist */
   }
+}
+
+export function readShowDocuments(storage = typeof window !== 'undefined' ? window.localStorage : null) {
+  try {
+    return storage.getItem(DOCUMENTS_KEY) === 'true';
+  } catch (e) {
+    return false;
+  }
+}
+
+export function writeShowDocuments(on, storage = typeof window !== 'undefined' ? window.localStorage : null) {
+  try {
+    storage.setItem(DOCUMENTS_KEY, on ? 'true' : 'false');
+  } catch (e) {
+    /* storage unavailable: the choice just does not persist */
+  }
+}
+
+/** The remembered legend state: true/false, or null when the user never chose (the page then picks by screen size). */
+export function readLegendOpen(storage = typeof window !== 'undefined' ? window.localStorage : null) {
+  try {
+    const v = storage.getItem(LEGEND_KEY);
+    return v === 'true' ? true : v === 'false' ? false : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+export function writeLegendOpen(open, storage = typeof window !== 'undefined' ? window.localStorage : null) {
+  try {
+    storage.setItem(LEGEND_KEY, open ? 'true' : 'false');
+  } catch (e) {
+    /* storage unavailable: the choice just does not persist */
+  }
+}
+
+/** Source line of a document node's detail: "Uploaded", "Written by Sparky · Unreviewed", "Chat attachment · Kept". */
+export function documentSourceLabel(doc) {
+  if (!doc) return '';
+  if (doc.source === 'generated') return `Written by Sparky · ${doc.reviewed ? 'Reviewed' : 'Unreviewed'}`;
+  if (doc.source === 'chat_upload') return `Chat attachment · ${doc.kept ? 'Kept' : 'Not kept'}`;
+  return 'Uploaded';
 }
 
 /** Group nodes for the accessible list: namespace -> type -> nodes (heaviest first). */

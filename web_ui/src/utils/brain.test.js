@@ -441,6 +441,19 @@ describe('camera framing', () => {
     expect(fitCamera({ points: [{ x: 0, y: 0, z: 0 }], fov: 75, aspect: 1 }).distance).toBeGreaterThanOrEqual(80);
   });
 
+  test('coreShare frames the main cloud and ignores a far stray node', () => {
+    const cloud = Array.from({ length: 20 }, (_, i) => ({ x: (i % 5) * 10, y: Math.floor(i / 5) * 10, z: 0 }));
+    const stray = { x: 5000, y: 0, z: 0 };
+    const all = fitCamera({ points: [...cloud, stray], fov: 75, aspect: 1, minDistance: 0 });
+    const core = fitCamera({ points: [...cloud, stray], fov: 75, aspect: 1, minDistance: 0, coreShare: 0.9 });
+    expect(core.distance).toBeLessThan(all.distance / 10);
+    expect(core.lookAt.x).toBeLessThan(100);
+    // Too few points to tell a stray from the cloud: unchanged.
+    expect(fitCamera({ points: cloud.slice(0, 5), fov: 75, aspect: 1, coreShare: 0.5 })).toEqual(
+      fitCamera({ points: cloud.slice(0, 5), fov: 75, aspect: 1 })
+    );
+  });
+
   const base = { fov: 75, width: 1360, height: 850 };
   const near = { x: 10, y: 0, z: 0, weight: 0.5 };
 

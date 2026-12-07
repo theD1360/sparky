@@ -668,3 +668,109 @@ async def test_links_between_self_views_show_only_between_active_views(store, wo
     detail = await brain.get_node_detail(store, A, False, world.s_active)
     got = {(n["id"], n["relation"]) for n in detail["neighbors"] if n["kind"] == "edge"}
     assert (mine2, "IN_TENSION_WITH") in got and (pend, "SUPPORTS") not in got
+
+
+async def add_private(store, ns, typ, label, vec, *, user, prov):
+    return str(await store.insert_node(ns, typ, label, "s", vec, prov, user_id=user, private=True))
+
+
+# -- documents on the map (opt-in) ---------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def docs(store, world, db_manager):
+    ids = SimpleNamespace()
+    coll = uuid.uuid4()
+    async with db_manager.get_session() as s:
+        await s.execute(
+            text("INSERT INTO document_collections (id, user_id, name) VALUES (:i, :u, 'Artifacts')"),
+            {"i": coll, "u": A},
+        )
+    ids.coll = str(coll)
+    ids.filed = await add_private(
+        store, "domain", "document", "plan.md", unit(7), user=A,
+        prov={"chunks": 6, "chars": 900, "source": "uploaded", "collection_id": ids.coll,
+              "uploaded_at": "2026-01-02T03:04:05+00:00", "ext": "md"})
+    ids.gen = await add_private(
+        store, "domain", "document", "notes.md", unit(8), user=A,
+        prov={"chunks": 1, "chars": 10, "source": "generated", "reviewed": False, "chat_id": "c1"})
+    ids.att = await add_private(
+        store, "domain", "document", "pic.txt", None, user=A,
+        prov={"chunks": 2, "source": "chat_upload", "kept": False})
+    ids.chunk = await add_private(store, "domain", "doc_chunk", "plan.md part 1", unit(7), user=A,
+                               prov={"doc_id": ids.filed, "chunk_index": 0})
+    ids.foreign = await add_private(store, "domain", "document", "bobs.md", unit(9), user=B,
+                                 prov={"chunks": 3, "source": "uploaded"})
+    await add_edge(store, ids.chunk, ids.filed, "domain", "PART_OF")
+    return ids
+
+
+def doc_nodes(body):
+    return [n for n in body["nodes"] if n["type"] == "document"]
+
+
+async def test_documents_and_chunks_are_off_the_map_by_default(store, docs):
+    body = await graph(store, A)
+    assert not {docs.filed, docs.gen, docs.att, docs.chunk, docs.foreign} & ids_of(body)
+    assert "document" not in body["stats"]["by_type"] and "doc_chunk" not in body["stats"]["by_type"]
+
+
+async def test_include_documents_adds_only_own_documents_without_links(store, docs):
+    body = await brain.build_graph(store, A, False, ALL, 1500, include_documents=True)
+    got = {n["id"]: n for n in doc_nodes(body)}
+    assert set(got) == {docs.filed, docs.gen, docs.att}
+    assert docs.chunk not in ids_of(body) and docs.foreign not in ids_of(body)
+    f = got[docs.filed]
+    assert (f["namespace"], f["label"], f["summary"]) == ("domain", "plan.md", "6 passages · Artifacts")
+    assert got[docs.gen]["summary"] == "1 passage · Unsorted · written by Sparky, unreviewed"
+    assert got[docs.att]["summary"] == "2 passages · Unsorted · chat attachment, not kept"
+    assert not any(docs.filed in (l["source"], l["target"]) or docs.gen in (l["source"], l["target"])
+                   for l in body["links"])
+    assert body["stats"]["by_type"]["document"] == 3
+    assert body["stats"]["nodes"] == len(body["nodes"])
+    other = await brain.build_graph(store, B, False, ALL, 1500, include_documents=True)
+    assert {n["id"] for n in doc_nodes(other)} == {docs.foreign}
+    # the other nodes are the default graph's, unchanged
+    base = await graph(store, A)
+    assert ids_of(base) <= ids_of(body)
+    assert ids_of(body) - ids_of(base) == {docs.filed, docs.gen, docs.att}
+
+
+async def test_documents_survive_a_small_limit(store, docs):
+    body = await brain.build_graph(store, A, False, ALL, 1, include_documents=True)
+    assert {n["id"] for n in doc_nodes(body)} == {docs.filed, docs.gen, docs.att}
+    assert len(body["nodes"]) == 4
+    assert all(0 < n["weight"] <= 1 for n in doc_nodes(body))
+
+
+async def test_documents_endpoint_flag_and_cache_bypass(api, docs, fake_redis):
+    default = (await api.get("/api/brain/graph")).json()
+    assert docs.filed not in {n["id"] for n in default["nodes"]}
+    on = (await api.get("/api/brain/graph?include_documents=true")).json()
+    assert {n["id"] for n in on["nodes"] if n["type"] == "document"} == {docs.filed, docs.gen, docs.att}
+    again = (await api.get("/api/brain/graph")).json()  # cached default is not polluted
+    assert docs.filed not in {n["id"] for n in again["nodes"]}
+
+
+async def test_document_node_detail_needs_the_flag_and_the_owner(api, docs, world):
+    assert (await api.get(f"/api/brain/node/{docs.filed}")).status_code == 404
+    r = await api.get(f"/api/brain/node/{docs.filed}?include_documents=true")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["neighbors"] == [] and body["can_forget"] is False
+    assert body["node"]["type"] == "document" and body["node"]["label"] == "plan.md"
+    assert body["document"] == {
+        "id": docs.filed, "filename": "plan.md", "passages": 6, "chars": 900,
+        "collection_id": docs.coll, "collection_name": "Artifacts", "source": "uploaded",
+        "reviewed": None, "kept": None, "chat_id": None,
+        "uploaded_at": "2026-01-02T03:04:05+00:00", "ext": "md",
+    }
+    gen = (await api.get(f"/api/brain/node/{docs.gen}?include_documents=true")).json()["document"]
+    assert (gen["collection_name"], gen["reviewed"], gen["chat_id"]) == ("Unsorted", False, "c1")
+    for hidden in (docs.chunk, docs.foreign):
+        assert (await api.get(f"/api/brain/node/{hidden}?include_documents=true")).status_code == 404
+    # ordinary nodes carry no document object
+    plain = (await api.get(f"/api/brain/node/{world.d1}?include_documents=true"))
+    assert plain.status_code == 200 and "document" not in plain.json()
+    api.as_user(B)
+    assert (await api.get(f"/api/brain/node/{docs.filed}?include_documents=true")).status_code == 404
