@@ -90,8 +90,10 @@ test('#p-2 opens Passages and highlights that passage', async () => {
   Element.prototype.scrollIntoView = scroll;
   renderPage('/documents/d1#p-2');
   await screen.findByText('First passage text');
+  // eslint-disable-next-line testing-library/no-node-access -- the #p-N anchor ids are what the URL hash targets
   const target = document.getElementById('p-2');
   expect(target).toHaveAttribute('data-active', 'true');
+  // eslint-disable-next-line testing-library/no-node-access
   expect(document.getElementById('p-1')).not.toHaveAttribute('data-active');
   expect(screen.getByRole('tab', { name: 'Passages' })).toHaveAttribute('aria-selected', 'true');
   await waitFor(() => expect(scroll).toHaveBeenCalled());

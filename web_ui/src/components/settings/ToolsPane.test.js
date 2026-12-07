@@ -167,7 +167,7 @@ test('save errors stay in the dialog', async () => {
   expect(await within(dialog).findByText('URL not allowed')).toBeInTheDocument();
 });
 
-test('test connection shows success and passes server_name when editing', async () => {
+test('the connection check shows success and passes server_name when editing', async () => {
   api.testUserMcpServer.mockResolvedValue({ ok: true, tools: [tool('t1'), tool('t2')], error: null });
   renderPane();
   const dialog = await openEdit();
@@ -178,7 +178,7 @@ test('test connection shows success and passes server_name when editing', async 
   expect('bearerToken' in api.testUserMcpServer.mock.calls[0][1]).toBe(false);
 });
 
-test('test connection shows a failure and a 422 detail', async () => {
+test('the connection check shows a failure and a 422 detail', async () => {
   api.testUserMcpServer.mockResolvedValueOnce({ ok: false, tools: [], error: 'Timed out' });
   renderPane();
   const dialog = await openEdit();

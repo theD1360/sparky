@@ -149,8 +149,7 @@ describe('search', () => {
     expect(screen.getByText('similarity 0.81')).toBeInTheDocument();
     expect(screen.getByText('1 passage for “budget”')).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'Documents' })).toBeNull();
-    const mark = document.querySelector('mark');
-    expect(mark.textContent).toBe('budget');
+    expect(screen.getByText('budget', { selector: 'mark' })).toBeInTheDocument();
     expect(api.searchDocuments).toHaveBeenCalledWith('budget', { k: 10, mode: 'hybrid', includeGenerated: true });
   });
 

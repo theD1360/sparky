@@ -47,6 +47,7 @@ test('image thumbnail is fetched as a blob and shown through an object URL', asy
   const blob = new Blob(['x']);
   api.fetchFileThumbnail.mockResolvedValue(blob);
   const { container } = wrap(<AttachmentThumb file={{ name: 'p.png', file_id: 'doc-1' }} />);
+  // eslint-disable-next-line testing-library/no-container, testing-library/no-node-access -- decorative img (alt="") has no accessible name
   await waitFor(() => expect(container.querySelector('img')).toHaveAttribute('src', 'blob:thumb'));
   expect(api.fetchFileThumbnail).toHaveBeenCalledWith('doc-1');
 });
@@ -54,6 +55,7 @@ test('image thumbnail is fetched as a blob and shown through an object URL', asy
 test('a legacy file: id still gets its thumbnail through the same blob path', async () => {
   api.fetchFileThumbnail.mockResolvedValue(new Blob(['x']));
   const { container } = wrap(<AttachmentThumb file={{ name: 'old.jpg', file_id: 'file:abc' }} />);
+  // eslint-disable-next-line testing-library/no-container, testing-library/no-node-access -- decorative img (alt="") has no accessible name
   await waitFor(() => expect(container.querySelector('img')).toBeInTheDocument());
   expect(api.fetchFileThumbnail).toHaveBeenCalledWith('file:abc');
 });
@@ -72,8 +74,8 @@ test('description is labelled as model-written and possibly wrong, never "AI ana
 });
 
 test('no description renders nothing', () => {
-  const { container } = wrap(<AttachmentDescription description={null} />);
-  expect(container.querySelector('[data-testid="loc"]').previousSibling).toBeNull();
+  wrap(<AttachmentDescription description={null} />);
+  expect(screen.queryByText(/Model-written description/)).toBeNull();
 });
 
 test('keep dialog picks a collection and calls keep; the menu then says Kept in library', async () => {
