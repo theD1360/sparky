@@ -109,12 +109,23 @@ def normalize_remote_definition(
                 "supply the bearer token and header values in full instead of a masked value"
             )
 
+    # Token semantics on update: omitted or masked -> keep the saved token (only on the
+    # same origin); "" -> remove it; anything else -> replace it.
     token = clean.get("bearerToken")
-    if isinstance(token, str) and token.startswith("***") and existing:
-        if existing.get("bearerToken"):
-            clean["bearerToken"] = existing["bearerToken"]
-        else:
-            clean.pop("bearerToken", None)
+    if existing:
+        saved = existing.get("bearerToken")
+        omitted = definition.get("bearerToken") is None
+        if isinstance(token, str) and token.startswith("***"):
+            if saved:
+                clean["bearerToken"] = saved
+            else:
+                clean.pop("bearerToken", None)
+        elif (
+            omitted
+            and saved
+            and url_origin(clean["url"]) == url_origin(existing.get("url"))
+        ):
+            clean["bearerToken"] = saved
 
     # A masked header value sent back unchanged keeps the stored one.
     headers = clean.get("headers")
@@ -148,3 +159,109 @@ def extras_list_to_map(extras: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]
 def map_to_extras_list(servers: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Convert name → definition map back to preference list."""
     return [{"name": name, **cfg} for name, cfg in servers.items()]
+
+
+# ---------------------------------------------------------------------------
+# Status / tool listings and connection test
+# ---------------------------------------------------------------------------
+
+_ERROR_CAP = 300
+
+
+def short_tool_description(text: Any, limit: int = 200) -> str:
+    """First non-empty line of a tool description, capped. The agent-facing workspace-root note that
+    git tools carry is dropped: it is guidance for the model, not a description for people."""
+    from sparky.workspace_paths import ROOT_NOTE
+
+    for line in str(text or "").replace(ROOT_NOTE, "").splitlines():
+        line = line.strip()
+        if line:
+            return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+    return ""
+
+
+def tool_summaries(tools: Any) -> List[Dict[str, str]]:
+    """``[{name, description}]`` sorted by name for a list of tool objects."""
+    out = [
+        {
+            "name": str(getattr(t, "name", "") or ""),
+            "description": short_tool_description(getattr(t, "description", "")),
+        }
+        for t in tools or []
+    ]
+    return sorted(out, key=lambda t: t["name"])
+
+
+def definition_secrets(definition: Optional[Dict[str, Any]]) -> List[str]:
+    """Secret strings of a definition (token and header values) to scrub from messages."""
+    d = definition or {}
+    secrets = [d.get("bearerToken")]
+    for field in ("headers", "env"):
+        if isinstance(d.get(field), dict):
+            secrets.extend(d[field].values())
+    return [s for s in secrets if isinstance(s, str) and len(s) >= 4]
+
+
+def describe_load_error(exc: BaseException, secrets: Any = ()) -> str:
+    """One short line about a failed MCP connection: no stack trace, no secrets."""
+    import re
+
+    leaf: BaseException = exc
+    while getattr(leaf, "exceptions", None):  # ExceptionGroup from anyio task groups
+        leaf = leaf.exceptions[0]
+    msg = " ".join(str(leaf).split())
+    text = f"{type(leaf).__name__}: {msg}" if msg else type(leaf).__name__
+    for secret in secrets or ():
+        if isinstance(secret, str) and secret:
+            text = text.replace(secret, "***")
+    text = re.sub(r"(?i)(bearer|authorization:?)\s+\S+", r"\1 ***", text)
+    return text if len(text) <= _ERROR_CAP else text[: _ERROR_CAP - 1].rstrip() + "…"
+
+
+async def probe_remote_server(
+    name: str, definition: Dict[str, Any], *, timeout_s: float = 10.0
+) -> Dict[str, Any]:
+    """Connect to one remote MCP server, list its tools, and close.
+
+    Returns ``{"ok", "tools", "error"}``; never raises for connection problems.
+    """
+    import asyncio
+
+    from badmcp.config import MCPServerConfig
+    from sparky.langchain_toolchain import LangChainToolchain
+
+    secrets = definition_secrets(definition)
+    toolchain = None
+    try:
+        cfg = MCPServerConfig(
+            name=name,
+            command=None,
+            args=None,
+            type=definition.get("type"),
+            transport=definition.get("transport"),
+            url=definition.get("url"),
+            env=None,
+            headers=definition.get("headers"),
+            bearerToken=definition.get("bearerToken"),
+            description=definition.get("description"),
+            disabled=False,
+        )
+        toolchain = LangChainToolchain.from_mcp_config({name: cfg}, user_servers=[name])
+        tools = await asyncio.wait_for(
+            toolchain.client.get_tools(server_name=name), timeout=timeout_s
+        )
+        return {"ok": True, "tools": tool_summaries(tools), "error": None}
+    except asyncio.TimeoutError:
+        return {
+            "ok": False,
+            "tools": [],
+            "error": f"Timed out after {timeout_s:.0f}s waiting for the server",
+        }
+    except Exception as exc:
+        return {"ok": False, "tools": [], "error": describe_load_error(exc, secrets)}
+    finally:
+        if toolchain is not None:
+            try:
+                await toolchain.cleanup()
+            except Exception:  # pragma: no cover
+                pass

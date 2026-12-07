@@ -1,4 +1,3 @@
-import { useLoadErrorAlert } from '../../query/hooks/useLoadErrorAlert';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Dialog,
@@ -20,7 +19,6 @@ import {
   LinearProgress,
   Chip,
   CircularProgress,
-  TextField,
   Stack,
   ToggleButton,
   ToggleButtonGroup,
@@ -32,9 +30,6 @@ import {
   CheckCircle as CheckCircleIcon,
   Download as DownloadIcon,
   Delete as DeleteIcon,
-  Refresh as RefreshIcon,
-  Add as AddIcon,
-  Edit as EditIcon,
 } from '@mui/icons-material';
 import { useSettings } from '../../hooks';
 import { ACCENTS, resolveAccent } from '../../styles/themes';
@@ -42,24 +37,10 @@ import * as tts from '@diffusionstudio/vits-web';
 import { useAuth } from '../auth/AuthProvider';
 import { ConfirmDialog } from '../common';
 import ConnectedAppsPane from './ConnectedAppsPane';
-import {
-  useUserMcpServers,
-  useAddUserMcpServer,
-  useUpdateUserMcpServer,
-  useDeleteUserMcpServer,
-  useReloadUserMcp,
-} from '../../query/hooks/useUserMcpServers';
+import ToolsPane from '../settings/ToolsPane';
 
 const SECTIONS = ['General', 'Appearance', 'Tools', 'Connected apps', 'Privacy'];
 const CONNECTED_APPS_TAB = 3;
-
-const EMPTY_MCP_FORM = {
-  name: '',
-  url: '',
-  transport: 'streamable_http',
-  bearerToken: '',
-  description: '',
-};
 
 const SPEECH_LANGUAGES = [
   ['en-US', 'English (US)'],
@@ -138,23 +119,6 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
   const [voicesLoading, setVoicesLoading] = useState(true);
   const [voicesDialogOpen, setVoicesDialogOpen] = useState(false);
   const [voiceToRemove, setVoiceToRemove] = useState(null);
-
-  // User MCP extras: the server list is cached by TanStack Query; only the form state is local.
-  const mcpQuery = useUserMcpServers({ enabled: isOpen && currentTab === 2 });
-  const systemMcp = mcpQuery.system;
-  const extraMcp = mcpQuery.extra;
-  const addMcp = useAddUserMcpServer();
-  const updateMcp = useUpdateUserMcpServer();
-  const deleteMcp = useDeleteUserMcpServer();
-  const reloadMcp = useReloadUserMcp();
-  const mcpLoading = mcpQuery.isFetching;
-  const mcpSaving = addMcp.isPending || updateMcp.isPending || deleteMcp.isPending || reloadMcp.isPending;
-  const [mcpForm, setMcpForm] = useState(EMPTY_MCP_FORM);
-  const [editingMcpName, setEditingMcpName] = useState(null);
-  const [mcpToRemove, setMcpToRemove] = useState(null);
-
-  // Only a failed first load or a failed Refresh raises the alert; a background refetch keeps the list.
-  const loadUserMcp = useLoadErrorAlert(mcpQuery, (error) => error.message || 'Failed to load MCP servers');
 
   const requestNotificationPermission = async () => {
     if (!('Notification' in window)) {
@@ -364,57 +328,6 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
     const countryName = country ? ` (${country})` : '';
 
     return `${langName}${countryName} - ${voiceType.charAt(0).toUpperCase() + voiceType.slice(1)} - ${quality.charAt(0).toUpperCase() + quality.slice(1)}`;
-  };
-
-  const resetMcpForm = () => {
-    setEditingMcpName(null);
-    setMcpForm(EMPTY_MCP_FORM);
-  };
-
-  const handleReloadTools = async () => {
-    if (!user?.id) return;
-    try {
-      await reloadMcp.mutateAsync();
-    } catch (error) {
-      alert(error.message || 'Failed to reload tools');
-    }
-  };
-
-  const handleSaveMcp = async () => {
-    try {
-      const payload = {
-        url: mcpForm.url.trim(),
-        transport: mcpForm.transport,
-        bearerToken: mcpForm.bearerToken || undefined,
-        description: mcpForm.description || undefined,
-      };
-      if (editingMcpName) {
-        await updateMcp.mutateAsync({ name: editingMcpName, payload });
-      } else {
-        await addMcp.mutateAsync({
-          name: mcpForm.name.trim(),
-          ...payload,
-        });
-      }
-      resetMcpForm();
-    } catch (error) {
-      alert(error.message || 'Failed to save MCP server');
-    }
-  };
-
-  const handleConfirmRemoveMcp = async () => {
-    const server = mcpToRemove;
-    if (!server) return;
-    try {
-      await deleteMcp.mutateAsync({ name: server.name });
-      if (editingMcpName === server.name) {
-        resetMcpForm();
-      }
-      setMcpToRemove(null);
-    } catch (error) {
-      setMcpToRemove(null);
-      alert(error.message || 'Failed to delete server');
-    }
   };
 
   const availableVoiceIds = Object.keys(availableVoices);
@@ -641,166 +554,7 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
     </Box>
   );
 
-  const renderTools = () => (
-    <Box>
-      <Box
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 1,
-          pt: 1,
-        }}
-      >
-        <Typography sx={{ fontSize: 13, color: 'text.muted' }}>
-          Servers that give Sparky extra tools.
-        </Typography>
-        <Stack direction="row" spacing={1}>
-          <Button
-            size="small"
-            startIcon={<RefreshIcon />}
-            onClick={() => loadUserMcp()}
-            disabled={mcpLoading || !user?.id}
-          >
-            Refresh
-          </Button>
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<RefreshIcon />}
-            disabled={mcpSaving || !user?.id}
-            onClick={handleReloadTools}
-          >
-            Reload tools
-          </Button>
-        </Stack>
-      </Box>
-
-      {!user?.id ? (
-        <Typography sx={{ fontSize: 14, color: 'text.muted', py: 3 }}>
-          Sign in to manage MCP servers.
-        </Typography>
-      ) : mcpLoading ? (
-        <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-          <CircularProgress size={32} />
-        </Box>
-      ) : (
-        <>
-          <GroupHeading>System servers</GroupHeading>
-          {systemMcp.length === 0 && (
-            <Typography sx={{ fontSize: 14, color: 'text.muted', py: 1.5 }}>
-              No system servers configured
-            </Typography>
-          )}
-          {systemMcp.map((server) => (
-            <SettingRow
-              key={server.name}
-              label={server.name}
-              description={
-                server.description ||
-                (server.transport === 'stdio' ? 'Built-in stdio server' : server.url || 'Remote')
-              }
-            >
-              <Typography sx={{ fontSize: 13, color: 'text.muted' }}>Always on</Typography>
-            </SettingRow>
-          ))}
-
-          <GroupHeading>Your remote MCP servers</GroupHeading>
-          {extraMcp.length === 0 && (
-            <Typography sx={{ fontSize: 14, color: 'text.muted', py: 1.5 }}>
-              No personal servers yet. Add a remote HTTP or SSE MCP server below.
-            </Typography>
-          )}
-          {extraMcp.map((server) => (
-            <SettingRow
-              key={server.name}
-              label={server.name}
-              description={server.description || server.url}
-            >
-              <IconButton
-                aria-label={`Edit ${server.name}`}
-                onClick={() => {
-                  setEditingMcpName(server.name);
-                  setMcpForm({
-                    name: server.name,
-                    url: server.url || '',
-                    transport: server.transport || server.type || 'streamable_http',
-                    bearerToken: server.bearerToken || '',
-                    description: server.description || '',
-                  });
-                }}
-              >
-                <EditIcon fontSize="small" />
-              </IconButton>
-              <IconButton
-                aria-label={`Remove ${server.name}`}
-                color="error"
-                disabled={mcpSaving}
-                onClick={() => setMcpToRemove(server)}
-              >
-                <DeleteIcon fontSize="small" />
-              </IconButton>
-            </SettingRow>
-          ))}
-
-          <GroupHeading>{editingMcpName ? `Edit ${editingMcpName}` : 'Add remote MCP server'}</GroupHeading>
-          <Stack spacing={2} sx={{ pt: 1, pb: 2 }}>
-            <TextField
-              label="Name"
-              fullWidth
-              disabled={Boolean(editingMcpName)}
-              value={mcpForm.name}
-              onChange={(e) => setMcpForm({ ...mcpForm, name: e.target.value })}
-            />
-            <TextField
-              label="URL"
-              fullWidth
-              required
-              value={mcpForm.url}
-              onChange={(e) => setMcpForm({ ...mcpForm, url: e.target.value })}
-              placeholder="https://example.com/mcp"
-            />
-            <TextField
-              select
-              label="Transport"
-              fullWidth
-              value={mcpForm.transport}
-              onChange={(e) => setMcpForm({ ...mcpForm, transport: e.target.value })}
-            >
-              <MenuItem value="streamable_http">streamable_http</MenuItem>
-              <MenuItem value="sse">sse</MenuItem>
-              <MenuItem value="http">http</MenuItem>
-            </TextField>
-            <TextField
-              label="Bearer token (optional)"
-              fullWidth
-              type="password"
-              value={mcpForm.bearerToken}
-              onChange={(e) => setMcpForm({ ...mcpForm, bearerToken: e.target.value })}
-            />
-            <TextField
-              label="Description (optional)"
-              fullWidth
-              value={mcpForm.description}
-              onChange={(e) => setMcpForm({ ...mcpForm, description: e.target.value })}
-            />
-            <Stack direction="row" spacing={1}>
-              <Button
-                variant="contained"
-                startIcon={editingMcpName ? null : <AddIcon />}
-                disabled={mcpSaving || !mcpForm.url.trim() || (!editingMcpName && !mcpForm.name.trim())}
-                onClick={handleSaveMcp}
-              >
-                {editingMcpName ? 'Save' : 'Add server'}
-              </Button>
-              {editingMcpName && <Button onClick={resetMcpForm}>Cancel</Button>}
-            </Stack>
-          </Stack>
-        </>
-      )}
-    </Box>
-  );
+  const renderTools = () => <ToolsPane enabled={isOpen && currentTab === 2} />;
 
   const renderPrivacy = () => (
     <Box>
@@ -1092,17 +846,6 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
           setVoiceToRemove(null);
           handleRemoveVoice(id);
         }}
-      />
-
-      <ConfirmDialog
-        open={Boolean(mcpToRemove)}
-        title={mcpToRemove ? `Remove ${mcpToRemove.name}?` : 'Remove server?'}
-        message="Sparky stops using this MCP server and its tools. You can add it again later."
-        confirmLabel="Remove"
-        destructive
-        busy={mcpSaving}
-        onClose={() => setMcpToRemove(null)}
-        onConfirm={handleConfirmRemoveMcp}
       />
     </>
   );
