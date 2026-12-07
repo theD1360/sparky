@@ -77,6 +77,7 @@ from .base import LLMProvider, ProviderConfig
 from .langchain_callbacks import LangChainEventCallbackHandler
 from ..workspace_paths import WorkspacePathMiddleware
 from .middleware_tool_wrapper import MiddlewareToolWrapper
+from ..skills.wiring import SKILL_SOURCES
 
 logger = logging.getLogger(__name__)
 
@@ -509,6 +510,7 @@ class LangChainProvider(LLMProvider):
                 subagents=self._resolve_subagents(subagents, wrapped_tools),
                 backend=build_backend(backend_mode),
                 permissions=build_permissions(backend_mode),
+                skills=list(SKILL_SOURCES),
                 interrupt_on=build_all_interrupt_on(
                     backend_mode,
                     self.config.unattended,
@@ -665,6 +667,7 @@ class LangChainProvider(LLMProvider):
         thread_id: str,
         system_context: Optional[str] = None,
         seed_messages: Optional[List[Any]] = None,
+        pinned_skills: Optional[List[str]] = None,
     ) -> TurnResponse:
         """Run one turn of the checkpointed agent.
 
@@ -680,6 +683,8 @@ class LangChainProvider(LLMProvider):
                 (never stored in the checkpoint)
             seed_messages: Prior LangChain messages for a thread that has no
                 checkpoint yet (legacy chats); placed ahead of ``message``
+            pinned_skills: Names of skills the user pinned with ``/skill-name``; their
+                SKILL.md is added to the conversation before the model call
 
         Returns:
             ``TurnResponse`` with ``content``, ``tool_calls`` (always empty),
@@ -737,7 +742,7 @@ class LangChainProvider(LLMProvider):
         before_ids = {m.id for m in before if getattr(m, "id", None)}
 
         return await self._run_graph(
-            {"messages": input_messages},
+            self._graph_input(input_messages, pinned_skills),
             callbacks=callbacks,
             thread_id=thread_id,
             system_context=system_context,
@@ -748,6 +753,19 @@ class LangChainProvider(LLMProvider):
             input_messages=input_messages,
             human_id=input_messages[-1].id,
         )
+
+    @staticmethod
+    def _graph_input(messages: List[Any], pinned_skills: Optional[List[str]] = None) -> Dict[str, Any]:
+        """The graph input of a turn.
+
+        ``skills_metadata: None`` makes the skills middleware re-read the skill sources at
+        the start of every turn (it caches them per thread otherwise), so enabling,
+        disabling or editing a skill applies from the user's next message in every open chat.
+        """
+        graph_input: Dict[str, Any] = {"messages": messages, "skills_metadata": None}
+        if pinned_skills:
+            graph_input["pinned_skills"] = list(pinned_skills)
+        return graph_input
 
     async def resume_message(
         self,

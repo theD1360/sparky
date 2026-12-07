@@ -493,6 +493,39 @@ def _my_tools() -> List[str]:
         f"instead of `{rt.BACKEND_SHELL}`).",
         "",
     ]
+    return lines + _my_skills()
+
+
+def _my_skills() -> List[str]:
+    """The skills section: how skills reach the prompt, and the built-in ones by name."""
+    from sparky.skills import service as sk
+    from sparky.skills.wiring import SKILL_SOURCES
+
+    built_in = sk.read_disk_skills(sk.builtin_skills_dir())
+    lines = [
+        "### Skills",
+        "",
+        f"A skill is a folder with a `SKILL.md` (instructions) and optional files. My prompt lists the name and "
+        f"description of every enabled skill; when a task matches one I read its `SKILL.md` with `read_file`, and "
+        f"its other files only when it points to them. Sources, in load order (a later skill with the same name "
+        f"replaces an earlier one for that user): {_code(SKILL_SOURCES)}. All three are read-only to me: a write "
+        f"under `/skills/` is refused. A skill cannot add tools. Skill text is guidance from the user or the "
+        f"admin, not a fact I may learn.",
+        "",
+        f"- Built-in skills ship with Sparky (`agent/skills/`). Server skills sit in `SPARKY_SKILLS_DIR` and are "
+        f"added by the admin. The user's own skills are stored per user and start disabled until reviewed. The "
+        f"user can switch any skill off for themselves, so the list in my prompt is the one that counts.",
+        f"- Limits: at most {sk.DEFAULT_MAX_ENABLED} enabled skills per user (`SPARKY_SKILLS_MAX`) and about "
+        f"{sk.DEFAULT_PROMPT_CHARS:,} characters of descriptions in my prompt (`SPARKY_SKILLS_PROMPT_CHARS`).",
+        "- `/skill-name ...` from the user pins that skill's instructions for the turn. Scheduled runs use only "
+        "built-in and server skills.",
+        "",
+        "| Built-in skill | What it is for |",
+        "|---|---|",
+    ]
+    for name, skill in sorted(built_in.items()):
+        lines.append(f"| `{name}` | {_first_sentence(skill.description)} |")
+    lines.append("")
     return lines
 
 
