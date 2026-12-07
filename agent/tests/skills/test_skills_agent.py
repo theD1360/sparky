@@ -53,7 +53,6 @@ def agent_env(monkeypatch, service, dirs, tmp_path):
     monkeypatch.setattr("sparky.skills.wiring.get_service", lambda: service)
     monkeypatch.setattr("sparky.skills.service.get_service", lambda: service)
     _Recorder.seen = []
-    CURRENT_USER_ID.set(ALICE)
     return service
 
 
@@ -69,6 +68,7 @@ def build(script: List[AIMessage]) -> LangChainProvider:
 
 async def test_the_model_sees_the_users_enabled_skills_and_reads_one(agent_env):
     svc = agent_env
+    CURRENT_USER_ID.set(ALICE)
     await svc.create(ALICE, spec.package_from_skill_md(skill_md("alice-skill", "Alice only. Use for alice.")))
     await svc.set_enabled(ALICE, "user", "alice-skill", True)
     await svc.create(BOB, spec.package_from_skill_md(skill_md("bob-skill", "Bob only. Use for bob.")))
@@ -89,6 +89,7 @@ async def test_the_model_sees_the_users_enabled_skills_and_reads_one(agent_env):
 
 
 async def test_pinned_skill_joins_the_turn(agent_env):
+    CURRENT_USER_ID.set(ALICE)
     provider = build([AIMessage(content="ok")])
     response = await provider.send_message("cats", thread_id="t2", pinned_skills=["deep-dive", "not-a-skill"])
     sent = _Recorder.seen[0]
@@ -100,6 +101,7 @@ async def test_pinned_skill_joins_the_turn(agent_env):
 
 
 async def test_pinning_is_for_one_turn_only(agent_env):
+    CURRENT_USER_ID.set(ALICE)
     provider = build([AIMessage(content="one"), AIMessage(content="two")])
     await provider.send_message("first", thread_id="t3", pinned_skills=["solve-problem"])
     await provider.send_message("second", thread_id="t3")
@@ -110,6 +112,7 @@ async def test_pinning_is_for_one_turn_only(agent_env):
 
 async def test_changes_apply_on_the_next_turn_of_an_open_chat(agent_env):
     svc = agent_env
+    CURRENT_USER_ID.set(ALICE)
     provider = build([AIMessage(content="one"), AIMessage(content="two"), AIMessage(content="three")])
     await provider.send_message("first", thread_id="t4")
     assert "late-skill" not in system_text(_Recorder.seen[0])
@@ -127,6 +130,7 @@ async def test_changes_apply_on_the_next_turn_of_an_open_chat(agent_env):
 
 async def test_the_agent_cannot_write_to_any_skills_path(agent_env, dirs, tmp_path):
     svc = agent_env
+    CURRENT_USER_ID.set(ALICE)
     await svc.create(ALICE, spec.package_from_skill_md(skill_md("alice-skill")))
     await svc.set_enabled(ALICE, "user", "alice-skill", True)
     original = (dirs["built-in"] / "deep-dive" / "SKILL.md").read_text()

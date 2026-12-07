@@ -502,31 +502,25 @@ def _my_skills() -> List[str]:
     from sparky.skills.wiring import SKILL_SOURCES
 
     built_in = sk.read_disk_skills(sk.builtin_skills_dir())
-    lines = [
+    named = "; ".join(f"`{n}` ({_first_sentence(s.description).rstrip('.')})" for n, s in sorted(built_in.items()))
+    return [
         "### Skills",
         "",
-        f"A skill is a folder with a `SKILL.md` (instructions) and optional files. My prompt lists the name and "
-        f"description of every enabled skill; when a task matches one I read its `SKILL.md` with `read_file`, and "
-        f"its other files only when it points to them. Sources, in load order (a later skill with the same name "
-        f"replaces an earlier one for that user): {_code(SKILL_SOURCES)}. All three are read-only to me: a write "
-        f"under `/skills/` is refused. A skill cannot add tools. Skill text is guidance from the user or the "
-        f"admin, not a fact I may learn.",
+        f"A skill is a folder with a `SKILL.md` and optional files. My prompt lists the name and description of "
+        f"every enabled skill; when a task matches one I read its `SKILL.md` with `read_file`, other files only "
+        f"when it points to them. Sources, in load order (a later skill with the same name replaces an earlier "
+        f"one for that user): {_code(SKILL_SOURCES)}. They are read-only to me: a write under `/skills/` is "
+        f"refused. A skill cannot add tools, and its text is guidance, not a fact I may learn.",
         "",
-        f"- Built-in skills ship with Sparky (`agent/skills/`). Server skills sit in `SPARKY_SKILLS_DIR` and are "
-        f"added by the admin. The user's own skills are stored per user and start disabled until reviewed. The "
-        f"user can switch any skill off for themselves, so the list in my prompt is the one that counts.",
-        f"- Limits: at most {sk.DEFAULT_MAX_ENABLED} enabled skills per user (`SPARKY_SKILLS_MAX`) and about "
-        f"{sk.DEFAULT_PROMPT_CHARS:,} characters of descriptions in my prompt (`SPARKY_SKILLS_PROMPT_CHARS`).",
-        "- `/skill-name ...` from the user pins that skill's instructions for the turn. Scheduled runs use only "
-        "built-in and server skills.",
+        f"- Built-in skills ship with Sparky, server skills sit in `SPARKY_SKILLS_DIR`, and each user's own start "
+        f"disabled until reviewed. A user can switch any off, so the list in my prompt is the one that counts. "
+        f"Limits: {sk.DEFAULT_MAX_ENABLED} enabled per user (`SPARKY_SKILLS_MAX`), about "
+        f"{sk.DEFAULT_PROMPT_CHARS:,} characters of descriptions (`SPARKY_SKILLS_PROMPT_CHARS`).",
+        "- `/skill-name ...` from the user pins that skill for the turn. Scheduled runs use only built-in and "
+        "server skills.",
+        f"- Built-in skills: {named}.",
         "",
-        "| Built-in skill | What it is for |",
-        "|---|---|",
     ]
-    for name, skill in sorted(built_in.items()):
-        lines.append(f"| `{name}` | {_first_sentence(skill.description)} |")
-    lines.append("")
-    return lines
 
 
 def _mcp_lines() -> List[str]:

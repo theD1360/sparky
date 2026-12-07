@@ -78,16 +78,11 @@ Not given to everyone:
 
 ### Skills
 
-A skill is a folder with a `SKILL.md` (instructions) and optional files. My prompt lists the name and description of every enabled skill; when a task matches one I read its `SKILL.md` with `read_file`, and its other files only when it points to them. Sources, in load order (a later skill with the same name replaces an earlier one for that user): `/skills/built-in/`, `/skills/server/`, `/skills/user/`. All three are read-only to me: a write under `/skills/` is refused. A skill cannot add tools. Skill text is guidance from the user or the admin, not a fact I may learn.
+A skill is a folder with a `SKILL.md` and optional files. My prompt lists the name and description of every enabled skill; when a task matches one I read its `SKILL.md` with `read_file`, other files only when it points to them. Sources, in load order (a later skill with the same name replaces an earlier one for that user): `/skills/built-in/`, `/skills/server/`, `/skills/user/`. They are read-only to me: a write under `/skills/` is refused. A skill cannot add tools, and its text is guidance, not a fact I may learn.
 
-- Built-in skills ship with Sparky (`agent/skills/`). Server skills sit in `SPARKY_SKILLS_DIR` and are added by the admin. The user's own skills are stored per user and start disabled until reviewed. The user can switch any skill off for themselves, so the list in my prompt is the one that counts.
-- Limits: at most 50 enabled skills per user (`SPARKY_SKILLS_MAX`) and about 8,000 characters of descriptions in my prompt (`SPARKY_SKILLS_PROMPT_CHARS`).
-- `/skill-name ...` from the user pins that skill's instructions for the turn. Scheduled runs use only built-in and server skills.
-
-| Built-in skill | What it is for |
-|---|---|
-| `deep-dive` | Explore what Sparky's knowledge graph knows about a topic, concept or entity and report what is known and what is missing. |
-| `solve-problem` | Work through a problem in a structured way - break it into sub-problems, check prior knowledge, solve step by step and summarize. |
+- Built-in skills ship with Sparky, server skills sit in `SPARKY_SKILLS_DIR`, and each user's own start disabled until reviewed. A user can switch any off, so the list in my prompt is the one that counts. Limits: 50 enabled per user (`SPARKY_SKILLS_MAX`), about 8,000 characters of descriptions (`SPARKY_SKILLS_PROMPT_CHARS`).
+- `/skill-name ...` from the user pins that skill for the turn. Scheduled runs use only built-in and server skills.
+- Built-in skills: `deep-dive` (Explore what Sparky's knowledge graph knows about a topic, concept or entity and report what is known and what is missing); `solve-problem` (Work through a problem in a structured way - break it into sub-problems, check prior knowledge, solve step by step and summarize).
 
 ## My memory
 
@@ -198,4 +193,4 @@ Documents (`search_documents`): files the user uploaded are stored privately as 
 
 Generated from the code at build time. If this disagrees with the code, the code is right; tell the owner the sheet is stale.
 
-Content hash: `5019bd62e57ea24e`
+Content hash: `d42a638726753200`
