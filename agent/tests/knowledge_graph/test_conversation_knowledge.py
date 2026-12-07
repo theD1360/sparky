@@ -441,6 +441,18 @@ def test_prompt_describes_both_kinds_of_domain_node_and_the_cap():
     assert f"At most\n    {MAX_CONVERSATION_NODES_PER_COMPILE}" in p
 
 
+def test_prompt_asks_for_concept_depth_and_connections():
+    p = " ".join(EXTRACTOR_SYSTEM_PROMPT.split())
+    # Depth: mechanism, a concrete example, corrections and hedges survive.
+    assert "HOW or WHY it works" in p and "one concrete example" in p
+    assert "record only the corrected version" in p
+    assert "keep that hedge in the summary" in p
+    # Connections drawn between concepts become a node linked to each concept.
+    assert "Record it as its own 'concept' node" in p
+    assert "re-emit each concept it links" in p
+    assert "is speculation: skip it" in p
+
+
 @pytest.mark.parametrize(
     "unsafe",
     [
