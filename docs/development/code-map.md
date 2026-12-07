@@ -25,7 +25,7 @@ sparky/
 |--------|---------------|
 | `servers/chat/` | The FastAPI app. `chat_server.py` holds the app, the WebSocket endpoint, file upload, and the `ConnectionManager`. `turns.py` is the `TurnRunner` (detached turns, stop, approvals). `routes/` has one module per area (auth, chats, user, admin, user_management, brain, self_model, scheduled_tasks, oauth_apps, models, prompts, resources, health, documents, attachments). `mcp/` is the remote MCP server and OAuth. |
 | `sparky/` | The agent. `agent_orchestrator.py` (a turn), `providers/langchain_provider.py` (the Deep Agents graph), `agent_runtime.py` (backend, permissions, approvals, call limits), `context_assembler.py`, `checkpointing.py`, `chat_models.py`, `langchain_toolchain.py` and `mcp_toolkit.py` (MCP tools), `middleware/` (message middleware), `task_queue.py`, `turn_notes.py`. |
-| `knowledge_graph/` | The memory system: `compiler.py`, `store.py`, `schema.py`, `kg_types.py` (the type registry), `recall.py` (the agent's memory tools), `self_model.py`, `relevance.py`, `brain.py`, `retention.py`, `backfill.py`, `maintenance.py`. Documents: `documents.py` (parse, chunk, ingest, search), `document_files.py` (originals on disk) and `attachments.py` (chat attachments). |
+| `knowledge_graph/` | The memory system: `compiler.py`, `store.py`, `schema.py`, `kg_types.py` (the type registry), `recall.py` (the agent's memory tools), `self_model.py`, `relevance.py`, `brain.py`, `retention.py`, `backfill.py`, `maintenance.py`. Documents: `documents.py` (parse, chunk, ingest, search), `document_files.py` (originals on disk) and `attachments.py` (chat attachments). Plans: `plans.py` (the `save_plan` fields, plan state in provenance, status changes, matching `write_todos` to steps). |
 | `commands/` | The command bus and the worker: `worker.py`, `commands.py`, `handlers/`, `idle_compile.py`, `scheduled_sweep.py`, `reconcile.py`, `enqueue.py`. |
 | `services/` | Business logic: auth, users, chats, files, messages, model catalog, scheduling (`schedule_math.py`, `scheduled_task_service.py`, `schedule_tools.py`), `url_guard.py`, `user_mcp.py`. |
 | `database/` | SQLAlchemy models (`models.py`, `kg_models.py`, `auth_models.py`, `oauth_models.py`), `repository.py`, `embeddings.py`, and `migrations/versions/` (Alembic). |
@@ -48,6 +48,7 @@ The type registry in `knowledge_graph/kg_types.py` is the one place that defines
 | What needs approval or is blocked | `sparky/agent_runtime.py` (`SENSITIVE_WRITE_PATHS`, `build_permissions`) |
 | How a chat turn runs | `sparky/agent_orchestrator.py`, `servers/chat/turns.py` |
 | What Sparky learns | `knowledge_graph/compiler.py`, the extraction prompt, `kg_types.py` |
+| Plans | `knowledge_graph/plans.py`, `servers/chat/routes/plans.py`, `sparky/plan_commands.py` (`/make_plan`, `/execute_plan`), `sparky/plan_sync.py` (todos to plan); the web UI has `components/chat/PlanCard.js`, `components/planning/` and the Plan tab of `DocumentViewer.js` |
 | Uploaded documents and search | `knowledge_graph/documents.py`, `servers/chat/routes/documents.py`; the pages are `web_ui/src/pages/Documents.js` and `DocumentViewer.js` |
 | An API route | `servers/chat/routes/<area>.py`, then register it in `chat_server.py` |
 | A remote MCP tool | `servers/chat/mcp/tools_<area>.py`, see [Remote MCP server](../reference/mcp-server.md#adding-a-tool) |
