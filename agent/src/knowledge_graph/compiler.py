@@ -765,9 +765,12 @@ def _assistant_turn_is_local(messages: Sequence[Any], index: int) -> bool:
             # Findings are tool-derived: a tool result that shows one (search,
             # node read, forget) makes the turn's text unusable as a conversation
             # note, or a restated finding would be laundered into one.
+            from knowledge_graph.documents import output_shows_document
             from knowledge_graph.findings import output_shows_finding
 
-            if output_shows_finding(_message_text(m)):
+            if output_shows_finding(_message_text(m)) or output_shows_document(
+                _message_text(m)
+            ):
                 return False
         elif role == "human":
             if not _is_skipped_message(m):
@@ -782,6 +785,7 @@ def _messages_all_local(messages: Sequence[Any]) -> bool:
     ``messages`` (web fetch or search, a user MCP tool, a sub-agent, the shell...) and
     no tool result shows a finding. Fails closed: a tool call or result whose name
     cannot be read counts as not local."""
+    from knowledge_graph.documents import output_shows_document
     from knowledge_graph.findings import output_shows_finding
 
     try:
@@ -797,7 +801,9 @@ def _messages_all_local(messages: Sequence[Any]) -> bool:
                     name = m.get("name")
                 if not isinstance(name, str) or name not in CONVERSATION_SAFE_TOOLS:
                     return False
-                if output_shows_finding(_message_text(m)):
+                if output_shows_finding(_message_text(m)) or output_shows_document(
+                    _message_text(m)
+                ):
                     return False
         return True
     except Exception:

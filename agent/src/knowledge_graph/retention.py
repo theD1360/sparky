@@ -126,6 +126,8 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
     result["conversation_notes_deleted"] = 0
     result["findings_deleted"] = 0
     result["grounding_deleted"] = 0
+    result["generated_documents_deleted"] = 0
+    result["chat_uploads_deleted"] = 0
     if _postgres_configured():
         try:
             from database.database import get_database_manager
@@ -173,6 +175,41 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
             logger.warning(
                 "Could not delete episode of chat %s", chat_id, exc_info=True
             )
+            result["errors"] += 1
+    if _postgres_configured():
+        # Own try block: an earlier failure must not skip the document purge.
+        try:
+            from database.database import get_database_manager
+            from knowledge_graph.store import KGStore
+
+            db_manager = get_database_manager()
+            if db_manager.engine is None:
+                await db_manager.connect()
+            kg = KGStore(db_manager)
+            # Documents Sparky wrote in this chat and the user never reviewed go with it
+            # (reviewed ones are the user's now and stay), with their original files.
+            gone_docs = await kg.delete_generated_documents_for_chat(chat_id)
+            result["generated_documents_deleted"] = len(gone_docs)
+            # Files attached in this chat and not kept go too, unless another chat attached
+            # the same file (then only this chat is dropped from it).
+            uploads = await kg.delete_chat_uploads_for_chat(chat_id)
+            result["chat_uploads_deleted"] = len(uploads)
+            gone_docs = list(gone_docs) + uploads
+            if gone_docs:
+                from knowledge_graph import document_files
+
+                for d in gone_docs:
+                    await asyncio.to_thread(
+                        document_files.delete_original, d["user_id"], d["doc_hash"] or ""
+                    )
+            if uploads:
+                # their history link nodes (File nodes sharing the document id)
+                from database.repository import KnowledgeRepository
+                from knowledge_graph.attachments import delete_stubs
+
+                await delete_stubs(KnowledgeRepository(db_manager), [d["id"] for d in uploads])
+        except Exception:
+            logger.warning("Could not delete documents of chat %s", chat_id, exc_info=True)
             result["errors"] += 1
     if _postgres_configured():
         try:
@@ -227,6 +264,9 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
         "redis_keys_deleted": 0,
         "persona_nodes_deleted": 0,
         "conversation_nodes_deleted": 0,
+        "document_nodes_deleted": 0,
+        "document_files_deleted": 0,
+        "document_collections_deleted": 0,
         "self_nodes_deleted": 0,
         "errors": 0,
     }
@@ -256,6 +296,19 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
             result["persona_nodes_deleted"] = await kg.delete_persona(user_id)
             result["conversation_nodes_deleted"] = (
                 await kg.delete_conversation_knowledge(user_id)
+            )
+            stub_ids = await kg.chat_upload_ids_for_user(user_id)
+            if stub_ids:
+                from database.repository import KnowledgeRepository
+                from knowledge_graph.attachments import delete_stubs
+
+                await delete_stubs(KnowledgeRepository(db_manager), stub_ids)
+            result["document_nodes_deleted"] = await kg.delete_documents_for_user(user_id)
+            result["document_collections_deleted"] = await kg.delete_collections_for_user(user_id)
+            from knowledge_graph import document_files
+
+            result["document_files_deleted"] = await asyncio.to_thread(
+                document_files.delete_user_files, user_id
             )
         except Exception:
             logger.warning("Could not delete persona of %s", user_id, exc_info=True)

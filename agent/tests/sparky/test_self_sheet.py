@@ -296,7 +296,9 @@ def test_sheet_leaves_out_every_similarity_and_merge_threshold(sheet):
     # description (about notes, not views) may use it.
     for line in rest.splitlines():
         if re.search(r"\bmerg", line):
-            assert line.startswith("  - `finding`") or line.startswith("| `remember`"), line
+            assert line.startswith(
+                ("  - `finding`", "  - `document`", "  - `doc_chunk`", "| `remember`")
+            ), line
     for env in re.findall(r"`(SPARKY_[A-Z_]+)`", sheet):
         assert not re.search(r"SIM|THRESH|DUP|MERGE|JUDGE", env), env
 

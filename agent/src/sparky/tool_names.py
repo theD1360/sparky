@@ -85,7 +85,7 @@ def in_process_tool_names() -> frozenset:
     """Names of Sparky's own in-process tools (memory and scheduling)."""
     names: Set[str] = {"search_knowledge", "get_knowledge_node", "remember", "forget_memory",
                    "note_finding", "reflect", "list_self_model", "link_views",
-                   "outside_view", "grounding_report"}
+                   "outside_view", "grounding_report", "search_documents", "save_document"}
     names |= {"list_schedules", "create_schedule", "update_schedule", "delete_schedule",
               "run_schedule_now"}
     try:  # the live constants, so a new in-process tool is reserved automatically

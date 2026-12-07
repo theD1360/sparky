@@ -15,10 +15,13 @@ import AutocompleteDropdown from './AutocompleteDropdown';
 import ModelPicker from './ModelPicker';
 import SpeechInput from './SpeechInput';
 import { pulseSx } from './animations';
+import { AttachmentDescription, AttachmentMenu, AttachmentThumb } from './attachments';
 
 function AttachmentChip({ file, onRemove }) {
   const failed = Boolean(file.error);
+  const ready = !file.uploading && !failed;
   return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, maxWidth: 260 }}>
     <Box
       title={file.error || file.name}
       sx={{
@@ -41,15 +44,18 @@ function AttachmentChip({ file, onRemove }) {
       ) : failed ? (
         <ErrorIcon sx={{ fontSize: 16 }} />
       ) : (
-        <FileIcon sx={{ fontSize: 16 }} />
+        <AttachmentThumb file={file} size={24} fallback={<FileIcon sx={{ fontSize: 16 }} />} />
       )}
       <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
         {file.name}
         {failed ? ' (failed)' : ''}
       </Box>
+      {ready && <AttachmentMenu file={file} />}
       <IconButton size="small" aria-label={`Remove ${file.name}`} onClick={() => onRemove(file.id)} sx={{ width: 28, height: 28 }}>
         <CloseIcon sx={{ fontSize: 16 }} />
       </IconButton>
+    </Box>
+    {ready && <AttachmentDescription description={file.description} sx={{ pl: 1.25 }} />}
     </Box>
   );
 }

@@ -69,7 +69,7 @@ async def db_manager(migrated_db_url):
     manager = DatabaseManager(db_url=migrated_db_url)
     await manager.connect()
     async with manager.get_session() as session:
-        await session.execute(text("TRUNCATE kg_edges, kg_nodes CASCADE"))
+        await session.execute(text("TRUNCATE kg_edges, kg_nodes, document_collections CASCADE"))
     try:
         yield manager
     finally:

@@ -9,31 +9,27 @@ import {
   ExpandMore as ExpandMoreIcon,
   InsertDriveFileOutlined as FileIcon,
 } from '@mui/icons-material';
-import { apiUrl } from '../../config';
+import { AttachmentDescription, AttachmentMenu, AttachmentThumb } from './attachments';
+import { DESCRIPTION_LABEL } from '../../utils/attachments';
 import Markdown from './Markdown';
 import { copyText } from './clipboard';
 import { announce } from './announce';
 
-const IMAGE_RE = /\.(jpg|jpeg|png|gif|webp|bmp)$/i;
-
 function Attachments({ attachments }) {
   return (
     <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 1 }}>
-      {attachments.map((file, index) => {
-        const isImage = file.name && IMAGE_RE.test(file.name);
-        const thumb = file.file_id && isImage ? apiUrl(`/file_thumbnail/${file.file_id}`) : null;
-        return (
+      {attachments.map((file, index) => (
+        <Box key={`${file.file_id || file.name}-${index}`} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.5, maxWidth: 260 }}>
           <Box
-            key={`${file.file_id || file.name}-${index}`}
-            title={file.description || file.name}
+            title={file.description ? `${DESCRIPTION_LABEL}: ${file.description}` : file.name}
             sx={{
               display: 'flex',
               alignItems: 'center',
               gap: 1,
-              maxWidth: 240,
+              maxWidth: 260,
               height: 36,
-              pl: thumb ? 0.5 : 1.25,
-              pr: 1.5,
+              pl: 1.25,
+              pr: 0.5,
               border: '1px solid',
               borderColor: 'border.default',
               borderRadius: '999px',
@@ -41,22 +37,15 @@ function Attachments({ attachments }) {
               fontSize: 13,
             }}
           >
-            {thumb ? (
-              <Box
-                component="img"
-                src={thumb}
-                alt=""
-                sx={{ width: 28, height: 28, borderRadius: '50%', objectFit: 'cover' }}
-              />
-            ) : (
-              <FileIcon sx={{ fontSize: 18 }} />
-            )}
+            <AttachmentThumb file={file} fallback={<FileIcon sx={{ fontSize: 18 }} />} />
             <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {file.name}
             </Box>
+            <AttachmentMenu file={file} />
           </Box>
-        );
-      })}
+          <AttachmentDescription description={file.description} sx={{ textAlign: 'right' }} />
+        </Box>
+      ))}
     </Box>
   );
 }

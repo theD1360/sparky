@@ -29,15 +29,33 @@ async def list_user_chats(
     )
 
 
+async def _document_is_users(repository: Any, user_id: Optional[str], doc_id: Any) -> bool:
+    if not user_id:
+        return False
+    try:
+        import uuid
+
+        from knowledge_graph.store import KGStore
+
+        store = KGStore(repository.db_manager)
+        return await store.get_document(str(user_id), uuid.UUID(str(doc_id))) is not None
+    except Exception:
+        logger.warning("could not check attachment owner", exc_info=True)
+        return False
+
+
 async def load_visible_messages(
     repository: KnowledgeRepository,
     chat_id: str,
     limit: Optional[int] = None,
     offset: int = 0,
+    user_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Stored messages of a chat as plain dicts, internal ones filtered out.
 
-    The caller must already have checked that the user owns the chat. Each dict has
+    The caller must already have checked that the user owns the chat and passes ``user_id``:
+    an attachment that is a document-store stub is shown only when that document is the
+    user's (without a ``user_id`` such attachments are left out). Each dict has
     id, role, text, created_at, message_type, tool_name, tool_args, attachments
     (list of dicts or None) and source (who sent it, when not the web UI).
     """
@@ -119,6 +137,10 @@ async def load_visible_messages(
                 file_node = await repository.get_node(file_id)
                 if file_node:
                     file_props = file_node.properties or {}
+                    if file_props.get("document_id") and not await _document_is_users(
+                        repository, user_id, file_props["document_id"]
+                    ):
+                        continue
                     attachments.append(
                         {
                             "file_id": file_node.id,

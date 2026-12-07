@@ -29,6 +29,19 @@ export const qk = {
     taskId === undefined ? ['scheduled-task-runs', userId] : ['scheduled-task-runs', userId, taskId],
   scheduledTaskRunFeed: (userId) => ['scheduled-task-feed', userId],
   scheduledTaskPreview: (schedule) => ['scheduled-task-preview', schedule],
+  /** The user's uploaded documents. */
+  documents: (userId) => ['documents', userId],
+  documentCollections: (userId) => ['documents', userId, 'collections'],
+  documentSearch: (userId, q, mode, k, collection, includeGenerated) => [
+    'documents',
+    userId,
+    'search',
+    q,
+    mode,
+    k,
+    collection || null,
+    Boolean(includeGenerated),
+  ],
   /** The brain map. `brain(userId)` is the prefix of the graph and every node detail. */
   brain: (userId) => ['brain', userId],
   brainGraph: (userId, params) => ['brain', userId, 'graph', params],

@@ -237,7 +237,10 @@ def _scope_predicate(
     if "domain" in namespaces:
         parts.append(
             f"({p}namespace = CAST('domain' AS kg_namespace) "
-            f"AND ({p}user_id IS NULL OR {p}user_id = :user_id))"
+            f"AND ({p}user_id IS NULL OR {p}user_id = :user_id) "
+            # uploaded documents and their chunks are searched with search_documents
+            # only: never drawn on the map (a file is thousands of rows)
+            f"AND {p}node_type NOT IN ('document', 'doc_chunk'))"
         )
     if "persona" in namespaces:
         parts.append(
