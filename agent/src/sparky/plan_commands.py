@@ -8,7 +8,7 @@ user typed); the work happens through tools the model already has:
 * ``/execute-plan``: finds an approved plan of the user's by name, makes this chat its one active
   chat (``plans.start_plan``) and tells Sparky to call ``write_todos`` first with the plan's steps
   word for word. ``PlanSyncMiddleware`` (``plan_sync.py``) then writes each ``write_todos`` call back
-  to the plan. A problem (a draft, an unknown name, a delegate chat) is not an error: the model is
+  to the plan; the model records what each step found or changed with ``note_plan_step`` (``plan_log.py``). A problem (a draft, an unknown name, a delegate chat) is not an error: the model is
   asked to tell the user in a sentence, so the exchange stays in the chat history.
 """
 
@@ -85,7 +85,9 @@ def execute_plan_message(plan: dict, markdown: str, unattended: bool = False) ->
         f"{listing}\n\n"
         "Then work through the steps in order. Keep `write_todos` up to date as you go: send the whole list "
         "again with a step `in_progress` when you start it and `completed` when it is truly done "
-        "(one `in_progress` at a time), and do not reword a plan step. If you need extra steps, add them as "
+        "(one `in_progress` at a time), and do not reword a plan step. After each step, record what you found or changed with `note_plan_step` "
+        "(one short paragraph; the notes stay with the plan and are shown to you every turn, while the todo list "
+        "is only a scratchpad). If you need extra steps, add them as "
         "extra todos: they stay in this chat and do not change the plan. If a step cannot be done, say why "
         "and leave it unfinished instead of marking it completed. When the steps are done, tell the user what "
         "you did and how it measures against the plan's success criteria."

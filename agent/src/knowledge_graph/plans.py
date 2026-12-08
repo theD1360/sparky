@@ -11,6 +11,9 @@ STATE, kept in the document row's ``provenance`` and never re-embedded:
   | ``completed`` | ``skipped``;
 * ``chats``: ``[{chat_id, started_at, ended_at}]`` of the chats that ran it and
   ``active_chat_id``: the one chat now running it (at most one).
+* ``run_log``: ``[{step_id, note, status, chat_id, at}]``, the notes Sparky recorded with
+  ``note_plan_step`` while running it (last 200, oldest first; see ``plan_log.py``). The latest
+  note of a step is also its ``note``.
 
 * versions: an edit makes a NEW document (new text, passages and embeddings) with
   ``previous_version_id``, the stable ``plan_id`` (the first version's id; absent on the first
@@ -499,6 +502,8 @@ async def _adopt(store: Any, user_id: str, head: Dict[str, Any], new_id: Any) ->
                 "proposed_for": None, "steps": steps, "plan_status": status,
                 "chats": [c for c in (_as_json(captured.get("chats")) or []) if isinstance(c, dict)],
             }
+            if captured.get("run_log"):  # the run log is the plan's, whatever version it is on
+                patch["run_log"] = captured["run_log"]
             for key in ("approved_at", "abandoned_at"):
                 if captured.get(key):
                     patch[key] = captured[key]
@@ -637,6 +642,9 @@ async def plan_detail(store: Any, user_id: str, plan_id: Any) -> Dict[str, Any]:
     view = plan_view(row)
     if "chats" not in view:
         view["chats"] = _as_json(row.get("chats")) or []
+    from knowledge_graph.plan_log import log_view
+
+    view["log"] = log_view(row, view["steps"])
     chain = await _chain(store, user_id, row)
     numbered = [r for r in chain if not r.get("proposed_for")]
     head = next(iter(reversed([r for r in chain if _is_head(r)])), row)

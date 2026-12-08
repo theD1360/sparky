@@ -8,7 +8,8 @@
 ``skipped``, ``note``, ``updated_at``) and ``step_counts``. ``chat_id`` keeps only the plan that
 chat is running.
 ``GET /api/plans/{id}``: one plan, plus ``chats`` (the chats that ran it: ``chat_id``,
-``started_at``, ``ended_at``, ``note``, ``unattended``), ``text`` (its markdown) and the fields an editor
+``started_at``, ``ended_at``, ``note``, ``unattended``), ``log`` (the run log Sparky recorded with ``note_plan_step``, newest first, at most 100 entries:
+``step_id``, ``step``, ``note``, ``status``, ``chat_id``, ``at``; notes are untrusted plain text), ``text`` (its markdown) and the fields an editor
 needs (``approach``, ``risks``, ``success_criteria``). The id may be that of ANY version of the plan: an
 older one answers with that version read-only (``is_latest`` false). Version fields: ``plan_id`` (stable, the
 first version's id), ``version`` (1 = first), ``version_count``, ``latest_id``, ``previous_version_id``,

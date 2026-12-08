@@ -128,7 +128,7 @@ KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 MEMORY_CONTROL_TOOL_NAMES = (
     "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views",
     "outside_view", "grounding_report", "search_documents", "save_document",
-    "save_plan", "update_plan_text", "list_documents", "get_document", "delete_document",
+    "save_plan", "update_plan_text", "note_plan_step", "list_documents", "get_document", "delete_document",
 )
 # The only memory/document tools a sub-agent (``general-purpose``) is given: read-only, exact
 # names. They act for the chat's owner through the same ContextVars as the main agent's
@@ -2212,6 +2212,17 @@ UPDATE_PLAN_DESCRIPTION = (
     "Do not carry the change out yourself and do not call write_todos for it."
 )
 
+NOTE_PLAN_STEP_DESCRIPTION = (
+    "Record a short note on a step of the plan this chat is running (/execute-plan). Call it after you "
+    "finish a step: say what you found or changed (files, values, decisions, anything a later step needs), "
+    "in one short paragraph of at most 500 characters. The note is kept with the plan across turns and "
+    "chat resumes, and the active plan with its notes is shown to you every turn; write_todos is only a "
+    "scratchpad that does not keep this. `step` is the step id (such as s3, as shown in the active plan) or "
+    "its exact text. Optional `status` (completed, skipped or in_progress) also moves the step, the same as "
+    "write_todos does. Not for general facts about the user (use remember) and not for chats without a plan: "
+    "it says so when none is running."
+)
+
 NODE_DESCRIPTION = (
     "Read one memory item in full by its id (as returned by search_knowledge)."
 )
@@ -2485,6 +2496,19 @@ def build_memory_tools(
             delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
         )
 
+    async def note_plan_step(step: str, note: str, status: str = "") -> str:
+        from knowledge_graph import plan_log as _plan_log
+        from knowledge_graph import plans as _plans
+
+        # an unattended plan run has no CURRENT_USER_ID but its owner's plan (same as the todo sync)
+        user_id = CURRENT_USER_ID.get() or _plans.CURRENT_PLAN_USER.get()
+        st = store or _default_store()
+        thread_id = CURRENT_THREAD_ID.get()
+        return await _plan_log.note_step(
+            st, user_id, thread_id, step, note, status,
+            delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
+        )
+
     tools = [
         StructuredTool.from_function(
             coroutine=search_knowledge,
@@ -2534,6 +2558,10 @@ def build_memory_tools(
         # an edit of a plan is a new draft version the user approves
         StructuredTool.from_function(
             coroutine=update_plan_text, name="update_plan_text", description=UPDATE_PLAN_DESCRIPTION
+        ),
+        # a note on a step of the plan this chat runs (also allowed in unattended plan runs)
+        StructuredTool.from_function(
+            coroutine=note_plan_step, name="note_plan_step", description=NOTE_PLAN_STEP_DESCRIPTION
         ),
     ]
     if reflect:

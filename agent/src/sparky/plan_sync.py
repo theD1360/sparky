@@ -6,7 +6,8 @@ middleware watches those calls (after the tool ran) and stores step status chang
 plan's state (``knowledge_graph/plans.py``). A todo is matched to a step by its exact text (or a
 leading step id such as ``[s2]``); a todo that matches nothing stays chat-only, a step the model
 left out of its list keeps its status, and when every step is completed or skipped the plan is
-``done``. It never raises into the agent: a problem is logged and the todo call goes on.
+``done``. Notes about what a step found are not scraped from here: the model records them with the
+``note_plan_step`` tool (``knowledge_graph/plan_log.py``), which reuses ``plans.apply_todo_statuses``. It never raises into the agent: a problem is logged and the todo call goes on.
 """
 
 from __future__ import annotations
