@@ -64,6 +64,7 @@ These run inside the server, not as MCP servers. They are given to the main agen
 | `note_finding` | Keeps a root cause or diagnosis found with tools as a private, unverified note for later chats. Not in unattended runs or for sub-agents. See [Findings](../concepts/knowledge-graph.md#findings-notes-from-tools). |
 | `search_documents`, `list_documents`, `get_document` | Read your documents: `search_documents` finds passages (cited as `[file §n]`), `list_documents(collection, kind, query, limit)` lists names with ids and status, `get_document(document)` shows one document's details and passage outline (a plan's steps too). Read-only, on your own documents. Every turn also carries a catalog of document names. See [Documents](../user-guide/documents.md#what-sparky-sees-of-your-library). |
 | `save_document`, `save_plan`, `update_plan_text` | Write a document or a draft plan, or a new draft version of a plan. See [Documents](../user-guide/documents.md) and [Plans](../user-guide/plans.md). |
+| `note_plan_step` | `note_plan_step(step, note, status="")` records a note (at most 500 characters) on a step of the plan this chat is running, in the plan's run log, and optionally sets the step to `completed`, `skipped` or `in_progress`. Main agent only; refused in delegate chats; also available in a scheduled plan run. See [Plans](../user-guide/plans.md#the-run-log). |
 | `delete_document` | `delete_document(document, reason, kind, collection)` deletes ONE of your documents (a plan with all its versions) after you approve it on a card. Never offered to unattended runs or sub-agents; refused in MCP-sourced, research and delegate chats. |
 | `list_schedules`, `create_schedule`, `update_schedule`, `delete_schedule`, `run_schedule_now` | Manage your scheduled tasks. See [Scheduled tasks](../user-guide/scheduled-tasks.md#ask-in-chat). Chat turns only; scheduled runs and sub-agents do not get them. |
 
@@ -71,6 +72,6 @@ These run inside the server, not as MCP servers. They are given to the main agen
 
 | Context | What is missing |
 |---------|-----------------|
-| Sub-agents | Every tool that writes or changes state: `remember`, `forget_memory`, `note_finding`, `reflect`, `save_document`, `save_plan`, `update_plan_text`, `delete_document`, `draft_skill`, the self-model tools and the scheduling tools. `general-purpose` keeps the five read-only document and knowledge tools; the `researcher` has none of the memory tools and no file or shell tools. |
+| Sub-agents | Every tool that writes or changes state: `remember`, `forget_memory`, `note_finding`, `reflect`, `save_document`, `save_plan`, `update_plan_text`, `note_plan_step`, `delete_document`, `draft_skill`, the self-model tools and the scheduling tools. `general-purpose` keeps the five read-only document and knowledge tools; the `researcher` has none of the memory tools and no file or shell tools. |
 | Scheduled and unattended runs | The shell (`execute`), the scheduling tools, `delete_document` and the persona. Approvals are rejected. |
 | MCP `send_message` turns | Nobody can approve gated actions, so they are rejected. |

@@ -62,7 +62,7 @@ The main agent delegates with the `task` tool. Sparky registers two sub-agents:
 | `researcher` | Web search and fetch only, with no memory, file or shell tools. |
 | `general-purpose` | The main agent's file, shell and MCP tools, plus five read-only tools: `search_documents`, `list_documents`, `get_document`, `search_knowledge` and `get_knowledge_node`. |
 
-The `general-purpose` sub-agent has no tool that writes or changes state in your memory or documents: no `save_document`, `save_plan`, `update_plan_text`, `delete_document`, `draft_skill`, `remember`, `forget_memory`, `note_finding`, `reflect`, self-model or scheduling tool. The description the main agent reads when it picks a sub-agent says so, and its prompt asks it to keep `[file §n]` citations exactly as the tools print them, because the main agent sees only the sub-agent's final message and the citation chips in the web UI depend on that format.
+The `general-purpose` sub-agent has no tool that writes or changes state in your memory or documents: no `save_document`, `save_plan`, `update_plan_text`, `note_plan_step`, `delete_document`, `draft_skill`, `remember`, `forget_memory`, `note_finding`, `reflect`, self-model or scheduling tool. The description the main agent reads when it picks a sub-agent says so, and its prompt asks it to keep `[file §n]` citations exactly as the tools print them, because the main agent sees only the sub-agent's final message and the citation chips in the web UI depend on that format.
 
 The read tools are the same objects the main agent uses, so the same rules apply:
 

@@ -62,12 +62,24 @@ What happens when a plan starts:
 1. This chat becomes the plan's active chat and the plan becomes **In progress**.
 2. Sparky receives the plan text and is told to begin with a `write_todos` call that carries the plan's remaining steps, word for word. The **Progress** section of the rail shows them, under the plan's title. The title links to the plan.
 3. As Sparky works it keeps `write_todos` up to date. Every call is matched to the plan's steps and the status of each step is saved: `pending`, `in_progress` or `completed`.
-4. When every step is completed or skipped, the plan becomes **Done**.
+4. When Sparky finishes a step it records what it found or changed with a short note (the `note_plan_step` tool). The note is kept with the plan. See [The run log](#the-run-log).
+5. When every step is completed or skipped, the plan becomes **Done**.
 
 Sparky may add todos of its own while it works. They stay in the chat and do not change the plan. A step Sparky leaves out of its list keeps the status it had. A todo counts as a plan step only when its text is exactly the step's text (extra spaces are ignored), or when it starts with the step's id, such as `[s2]`.
 
 !!! note "Progress is saved from what Sparky reports"
     The status of a step comes from Sparky's own `write_todos` calls. Sparky is told not to mark a step completed unless it is done, but nothing checks the work. Read the steps in the viewer if it matters.
+
+### The run log
+
+`write_todos` is only a scratchpad for the current turn. What a step found or changed would be lost as a long run goes on, so Sparky is told to record it deliberately: after each step it calls `note_plan_step(step, note, status)` with a note of at most 500 characters (one short paragraph). `step` is the step's id (such as `s3`) or its text. The optional `status` (`completed`, `skipped` or `in_progress`) also updates the step, the same way `write_todos` does, so a plan whose last step is noted as completed becomes **Done**.
+
+- Each step keeps its latest note. Every note is also added to the plan's **run log**: time, step, note, status and the chat it was written in. The log keeps the last 200 entries, and it survives edits to the plan and picking it up in another chat.
+- You read the notes under each step and the **Run log** list (collapsed, newest first) on the **Plan** tab of the viewer. Sparky reads them with `get_document` (each step's latest note and the last 20 log entries). The API returns the log as `log` (see the [HTTP API](../reference/http-api.md#plans-apiplans)).
+- Notes are plain text in the viewer. A note records what Sparky said; nothing checks it.
+- `note_plan_step` works only in the chat that is running the plan: with no plan running it says so and records nothing. It is refused in a delegate chat, it is not offered to sub-agents, and a scheduled run (which is an approved plan running unattended) can use it for its owner's plan.
+
+**What Sparky sees while a plan runs.** While a chat is running a plan, and for a few minutes after the plan finishes in it, every turn's context carries an **Active plan** section: the title, the status and how many steps are done, then each step with a marker, the latest note of every completed step (cut to about 160 characters), the current step and the pending ones. It is limited to about 1,500 characters; on a long plan the current step and the latest notes win and the rest is counted ("... and 12 more steps"). The text is plain data, not instructions: step and note text is cleaned to single lines with no angle brackets or backticks. A chat without a plan has no such section. This is how findings from step 3 are still there at step 12 after the conversation has rolled over.
 
 ### One chat at a time
 
@@ -122,7 +134,7 @@ An unattended run follows the rules of scheduled tasks and a few more for plans:
 
 The **Documents** page lists plans with the other documents. Their status reads **Plan · Draft**, **Plan · Approved**, **Plan · In progress**, **Plan · Done** or **Plan · Abandoned**. Choose **Plans** in the origin filter to see only plans.
 
-The **Plan** tab of the viewer shows the status, the goal, every step with its status and note, the chats that worked on the plan, and its versions. It has **Approve**, **Run in a new chat**, **Schedule...**, **Edit** and **Abandon**. The **Passages** tab shows the plan text as Sparky searches and cites it, for example `[move-the-blog.md §2]`.
+The **Plan** tab of the viewer shows the status, the goal, every step with its status and note, the **Run log**, the chats that worked on the plan, and its versions. It has **Approve**, **Run in a new chat**, **Schedule...**, **Edit** and **Abandon**. The **Passages** tab shows the plan text as Sparky searches and cites it, for example `[move-the-blog.md §2]`.
 
 Delete a plan from the Documents page like any document.
 
