@@ -76,6 +76,32 @@ const AGENT_ICON = {
 
 const FILE_MARKER = { read: 'Read', written: 'Written', deleted: 'Deleted' };
 
+const normalise = (text) => String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * The Progress list. While the chat runs (or just finished) a plan, its steps and their saved statuses come
+ * first (`note_plan_step` and `write_todos` both save to the plan), then todos of the latest `write_todos`
+ * that are not plan steps. Only the latest in-progress step shows as current. Without a plan it is the
+ * latest todo list, or null.
+ */
+export function progressList(plan, todos) {
+  const steps = plan && Array.isArray(plan.steps) ? plan.steps : [];
+  if (!steps.length) return todos || null;
+  const lastCurrent = steps.map((s) => s.status).lastIndexOf('in_progress');
+  const items = steps.map((s, index) => ({
+    content: s.text,
+    status: s.status === 'skipped' ? 'completed' : s.status === 'in_progress' && index !== lastCurrent ? 'pending' : s.status,
+  }));
+  const known = new Set(steps.flatMap((s) => [normalise(s.text), ...(s.aliases || []).map(normalise)]));
+  const ids = new Set(steps.map((s) => s.id));
+  (todos || []).forEach((t) => {
+    const prefixed = /^\s*\[(s\d+)\]/i.exec(t.content);
+    if (known.has(normalise(t.content)) || (prefixed && ids.has(prefixed[1].toLowerCase()))) return;
+    items.push(t);
+  });
+  return items;
+}
+
 /**
  * Side panel of the chat: progress, sub-agents, files, findings and approvals, all derived from the
  * transcript (see deriveRail). `onReveal(domId)` asks the chat to scroll to that entry. Everything is
@@ -83,10 +109,7 @@ const FILE_MARKER = { read: 'Read', written: 'Written', deleted: 'Deleted' };
  */
 function ChatRail({ rail, onReveal, onClose }) {
   const { progress, subagents, files, attachments, findings, approvals, plan } = rail;
-  // While a plan runs, its steps stand in until the model has sent its first todo list.
-  const progressItems = progress || (plan && Array.isArray(plan.steps) && plan.steps.length
-    ? plan.steps.map((s) => ({ content: s.text, status: s.status === 'skipped' ? 'completed' : s.status }))
-    : null);
+  const progressItems = progressList(plan, progress);
   return (
     <Box
       component="aside"

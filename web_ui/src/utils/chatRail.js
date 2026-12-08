@@ -34,6 +34,25 @@ function deriveProgress(messages) {
 }
 
 /**
+ * Changes whenever a top-level `note_plan_step` or `write_todos` call has its result, so the plan the chat
+ * is running is read again (its steps and statuses are saved by those calls). Only finished calls count.
+ */
+function derivePlanSignature(messages) {
+  const parts = [];
+  messages.forEach((m) => {
+    if (m.role !== 'tool' || m.parentCallId || !nameOf(m)) return;
+    const name = nameOf(m);
+    if (name === 'note_plan_step') {
+      const a = argsOf(m);
+      parts.push(`n${String(a.step || '').length}${String(a.status || '-')[0]}`);
+    } else if (name === 'write_todos') {
+      parts.push('w');
+    }
+  });
+  return parts.length ? `${parts.length}:${parts.join('')}` : '';
+}
+
+/**
  * One row per `task` call (nested ones included), in order of the calls. `nested` is the transcript
  * already folded by nestSubAgents (computed here when not given).
  */
@@ -124,7 +143,7 @@ function deriveApprovals(messages) {
 
 /**
  * Everything the chat rail shows, derived from the transcript entries (`chatMessages`):
- * { progress, subagents, files, attachments, findings, approvals }. Identifiers only come from the
+ * { progress (the latest write_todos list), planSignature, subagents, files, attachments, findings, approvals }. Identifiers only come from the
  * entries themselves; `active` says the turn is still running; `nested` is the result of
  * nestSubAgents(messages) when the caller already has it (shared with the transcript).
  */
@@ -132,6 +151,7 @@ export function deriveRail(messages, { active = false, nested = null } = {}) {
   const list = Array.isArray(messages) ? messages.filter(Boolean) : [];
   return {
     progress: deriveProgress(list),
+    planSignature: derivePlanSignature(list),
     subagents: deriveSubAgents(list, active, nested),
     files: deriveFiles(list),
     attachments: deriveAttachments(list),

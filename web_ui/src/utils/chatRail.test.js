@@ -25,6 +25,25 @@ describe('deriveRail: progress', () => {
   });
 });
 
+describe('deriveRail: planSignature', () => {
+  const note = (step, status, id, extra) => call('note_plan_step', { step, note: 'n', status }, id, extra);
+
+  test('is empty without plan calls and changes with each finished note_plan_step or write_todos', () => {
+    expect(deriveRail([]).planSignature).toBe('');
+    const a = [note('s1', 'in_progress', 'n1')];
+    const b = [...a, note('s1', 'completed', 'n2')];
+    const c = [...b, call('write_todos', { todos: [] }, 'w1')];
+    const sigs = [a, b, c].map((m) => deriveRail(m).planSignature);
+    expect(new Set(sigs).size).toBe(3);
+    expect(deriveRail(a).planSignature).toBe(deriveRail([note('s1', 'in_progress', 'x9')]).planSignature);
+  });
+
+  test('ignores a running call and sub-agent calls', () => {
+    expect(deriveRail([running('note_plan_step', { step: 's1' }, 'n1')]).planSignature).toBe('');
+    expect(deriveRail([note('s1', 'completed', 'n1', { parentCallId: 't1' })]).planSignature).toBe('');
+  });
+});
+
 describe('deriveRail: sub-agents', () => {
   const task = (id, description, extra = {}) => call('task', { description, subagent_type: 'researcher' }, id, extra);
 
@@ -118,7 +137,7 @@ describe('deriveRail: findings and approvals', () => {
   });
 
   test('an empty or missing transcript gives empty sections', () => {
-    expect(deriveRail(undefined)).toEqual({ progress: null, subagents: [], files: [], attachments: [], findings: [], approvals: [] });
+    expect(deriveRail(undefined)).toEqual({ progress: null, planSignature: '', subagents: [], files: [], attachments: [], findings: [], approvals: [] });
   });
 });
 

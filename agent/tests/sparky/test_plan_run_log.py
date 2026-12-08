@@ -170,7 +170,9 @@ async def test_an_unattended_run_reads_its_owners_plan_through_plan_user_id():
 def test_execute_plan_asks_for_a_note_after_each_step():
     plan = {"title": "T", "steps": [{"id": "s1", "text": "One", "status": "pending", "note": ""}]}
     msg = execute_plan_message(plan, "# T")
-    assert "After each step, record what you found or changed with `note_plan_step`" in msg
+    assert "`note_plan_step(step, note, status)` only" in msg and 'status=\"in_progress\"' in msg
+    assert "`write_todos` is optional and only for extra sub-tasks that are not plan steps" in msg
+    assert "BEFORE ANYTHING ELSE" not in msg
 
 
 # -- a real Deep Agent run ---------------------------------------------------------------
@@ -254,3 +256,46 @@ async def test_without_a_plan_the_tool_says_so_to_the_model(monkeypatch):
     await _run([_call("note_plan_step", {"step": "s1", "note": "x"}), AIMessage(content="ok")], "alice", "chat-7")
     assert seen["out"].startswith("No plan is running in this chat")
     assert plans.CURRENT_PLAN_USER.get() is None
+
+
+async def test_note_plan_step_in_progress_marks_the_current_step_and_never_undoes_a_finished_one():
+    st = Store()
+    pid = st.add_plan("alice", ["a", "b"], status="approved", active="chat-1")
+    out = await L.note_step(st, "alice", "chat-1", "s1", "starting a", "in_progress")
+    assert "marked in progress" in out
+    assert [s["status"] for s in st.prov(pid)["steps"]] == ["in_progress", "pending"]
+    assert st.prov(pid)["plan_status"] == "in_progress"
+    await L.note_step(st, "alice", "chat-1", "s1", "a done", "completed")
+    await L.note_step(st, "alice", "chat-1", "s2", "starting b", "in_progress")
+    await L.note_step(st, "alice", "chat-1", "s1", "again", "in_progress")  # no going back
+    assert [s["status"] for s in st.prov(pid)["steps"]] == ["completed", "in_progress"]
+
+
+async def test_write_todos_with_plan_step_texts_still_syncs_to_the_plan(monkeypatch):
+    st = Store()
+    pid = st.add_plan("alice", ["Create the repo", "Deploy"], status="approved", active="chat-7")
+    monkeypatch.setattr(recall, "_default_store", lambda: st)
+    todos = [{"content": "Create the repo", "status": "completed"}, {"content": "Deploy", "status": "in_progress"}]
+    await _run([_call("write_todos", {"todos": todos}), AIMessage(content="ok")], "alice", "chat-7")
+    assert [s["status"] for s in st.prov(pid)["steps"]] == ["completed", "in_progress"]
+
+
+async def test_a_deep_agent_runs_a_two_step_plan_with_note_plan_step_alone_and_the_plan_is_done(monkeypatch):
+    st = Store()
+    pid = st.add_plan("alice", ["Create the repo", "Deploy"], status="approved", active="chat-7")
+    monkeypatch.setattr(recall, "_default_store", lambda: st)
+    n = lambda step, note, status, i: _call("note_plan_step", {"step": step, "note": note, "status": status}, i)
+    await _run(
+        [
+            n("s1", "starting the repo", "in_progress", "c1"),
+            n("s1", "repo created", "completed", "c2"),
+            n("s2", "deploying", "in_progress", "c3"),
+            n("s2", "deployed", "completed", "c4"),
+            AIMessage(content="all done"),
+        ],
+        "alice", "chat-7",
+    )
+    prov = st.prov(pid)
+    assert prov["plan_status"] == "done" and [s["status"] for s in prov["steps"]] == ["completed", "completed"]
+    assert [e["status"] for e in prov["run_log"]] == ["in_progress", "completed", "in_progress", "completed"]
+    assert prov["steps"][1]["note"] == "deployed"

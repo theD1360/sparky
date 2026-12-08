@@ -1807,10 +1807,10 @@ function App({ onAppearanceChange }) {
     () => deriveRail(chatMessages, { active: isTyping, nested: nestedMessages }),
     [chatMessages, isTyping, nestedMessages]
   );
-  // The plan this chat is running, if any; read again whenever its progress list or the turn changes.
+  // The plan this chat is running, if any; read again whenever a note_plan_step / write_todos result arrives or the turn changes.
   const chatPlan = useChatPlan(
     isOnChatRoute ? currentChatId : null,
-    `${(derivedRail.progress || []).map((t) => t.status[0]).join('')}|${isTyping ? 1 : 0}`
+    `${derivedRail.planSignature}|${(derivedRail.progress || []).map((t) => t.status[0]).join('')}|${isTyping ? 1 : 0}`
   );
   const rail = useMemo(() => ({ ...derivedRail, plan: chatPlan }), [derivedRail, chatPlan]);
   const revealInChat = (id) => {

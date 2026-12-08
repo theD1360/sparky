@@ -2213,14 +2213,15 @@ UPDATE_PLAN_DESCRIPTION = (
 )
 
 NOTE_PLAN_STEP_DESCRIPTION = (
-    "Record a short note on a step of the plan this chat is running (/execute-plan). Call it after you "
-    "finish a step: say what you found or changed (files, values, decisions, anything a later step needs), "
-    "in one short paragraph of at most 500 characters. The note is kept with the plan across turns and "
-    "chat resumes, and the active plan with its notes is shown to you every turn; write_todos is only a "
-    "scratchpad that does not keep this. `step` is the step id (such as s3, as shown in the active plan) or "
-    "its exact text. Optional `status` (completed, skipped or in_progress) also moves the step, the same as "
-    "write_todos does. Not for general facts about the user (use remember) and not for chats without a plan: "
-    "it says so when none is running."
+    "Track the plan this chat is running (/execute-plan) one step at a time; use it instead of write_todos for "
+    "plan steps. When you start a step call it with status in_progress and a short note of what you will do; "
+    "when you finish call it with status completed (or skipped) and what you found or changed (files, values, "
+    "decisions, anything a later step needs) in one short paragraph of at most 500 characters. The status and "
+    "the note are saved to the plan, shown in the chat's Progress list, kept across turns and chat resumes, "
+    "and the active plan with its notes is shown to you every turn. `step` is the step id (such as s3, as "
+    "shown in the active plan) or its exact text. `status` is completed, skipped or in_progress (empty keeps "
+    "the step's status); when every step is completed or skipped the plan is done. Not for general facts about "
+    "the user (use remember) and not for chats without a plan: it says so when none is running."
 )
 
 NODE_DESCRIPTION = (

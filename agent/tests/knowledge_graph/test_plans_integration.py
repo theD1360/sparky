@@ -366,7 +366,7 @@ async def test_execute_plan_command_starts_the_plan_and_loads_its_steps(store, t
     ctx = await run_command(fake_bot(store), "/execute_plan MOVE-THE-BLOG.md")
     msg = ctx.modified_message
     assert 'Carry out the approved plan "Move the blog"' in msg and "write_todos" in msg
-    assert '- content: "Create the repo", status: in_progress' in msg and "## Goal" in msg
+    assert "- s1: Create the repo (pending)" in msg and "## Goal" in msg
     plan = await P.get_plan(store, ALICE, pid)
     assert plan["status"] == "in_progress" and plan["active_chat_id"] == "chat-a"
     assert (await store.find_plan_for_chat(ALICE, "chat-a")) is not None
