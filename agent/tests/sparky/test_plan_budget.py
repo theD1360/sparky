@@ -134,6 +134,9 @@ def _call(name: str, args: dict, i: int) -> AIMessage:
 @pytest.mark.asyncio
 async def test_a_real_agent_that_keeps_searching_gets_the_message_then_saves(monkeypatch):
     monkeypatch.setenv(plan_budget.BUDGET_ENV, "2")
+    # save_plan is one of the memory tools, which the provider only builds when Postgres is
+    # configured; CI runs without a database (storage is stubbed below)
+    monkeypatch.setenv("SPARKY_DB_URL", "postgresql://u:p@localhost:1/none")
     msgs = [_call("ls", {"path": "/"}, i) for i in range(4)]
     msgs.append(_call("save_plan", {"title": "t", "goal": "g", "steps": ["a"]}, 9))
     msgs.append(AIMessage(content="done"))
