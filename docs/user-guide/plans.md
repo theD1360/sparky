@@ -12,7 +12,11 @@ Type `/make-plan` and the problem:
 /make-plan move the blog to a static site
 ```
 
-Sparky researches first, using your memory, your documents, the workspace files and the web where they help. It then saves a plan with its `save_plan` tool and does not start on it. You can also just ask for a plan in your own words; Sparky uses the same tool.
+Sparky works in three phases. **Discovery** starts from your document catalog and your memory, with targeted searches and, where the plan depends on them, workspace files. **Validation** checks a dependency or interface only where a step relies on it. **Drafting** saves the plan with its `save_plan` tool, with atomic, concrete steps and open questions noted under risks, and does not start on it. If you say not to research, Sparky goes straight to drafting. You can also just ask for a plan in your own words; Sparky uses the same tool.
+
+### The research budget
+
+To keep a plan from eating the chat's context, a `/make-plan` turn has a research budget: at most 6 tool calls before `save_plan` (a sub-agent counts as one call). Once the budget is spent, any other tool call is not run and answers with a short message asking Sparky to call `save_plan` now with what it has and to note open questions in the risks. `save_plan` is never blocked, and the budget stops applying once the plan is saved. Ordinary chats and `/execute-plan` have no such budget. Set `SPARKY_MAKE_PLAN_RESEARCH_BUDGET` to change the number (see [Configuration](../operations/configuration.md)).
 
 A plan has these parts. The tool writes the document from them, so every plan has the same shape:
 
