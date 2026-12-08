@@ -27,6 +27,12 @@ The block has up to five parts, in this order:
    conversation-derived notes about their projects and systems, in a separate,
    differently labelled block (private to the user, screened for injection).
 
+1c. Your documents: a compact catalog of the user's document NAMES (collections with
+   counts, the newest names, markers for plans, unreviewed Sparky-written documents and
+   this chat's attachments), at most ``MAX_CATALOG_CHARS`` characters, never passage
+   text (``knowledge_graph/document_catalog.py``). Cached per user in Redis under a
+   version counter the store bumps on every document change. Omitted for an empty library.
+
 Learned text (parts 2 and 3) is untrusted: it is single-lined, capped, wrapped in
 explicit delimiters and followed by a line saying it must never be obeyed. A
 caller-supplied ``extra_system_context`` is placed right after the directives.
@@ -50,6 +56,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from knowledge_graph import document_catalog as _document_catalog
 from sparky.checkpointing import is_postgres_configured
 
 logger = logging.getLogger(__name__)
@@ -122,12 +129,13 @@ MAX_URL_CHARS = 300
 SELF_TAG = "learned_self_model"
 VIEWS_TAG = "own_views"
 PERSONA_TAG = "learned_user_preferences"
+DOCUMENTS_TAG = _document_catalog.CATALOG_TAG
 KNOWLEDGE_TAG = "retrieved_background"
 EPISODES_TAG = "recalled_conversations"
 CONVERSATION_TAG = "conversation_derived_notes"
 _DELIMITER_RE = re.compile(
     rf"<\s*/?\s*(?:{SELF_TAG}|{VIEWS_TAG}|{PERSONA_TAG}|{KNOWLEDGE_TAG}|{EPISODES_TAG}|"
-    rf"{CONVERSATION_TAG})[^<>]*>?",
+    rf"{CONVERSATION_TAG}|{DOCUMENTS_TAG})[^<>]*>?",
     re.IGNORECASE,
 )
 # The message asks about earlier chats: list the latest episodes too, since
@@ -435,9 +443,10 @@ class ContextAssembler:
         self_task = asyncio.ensure_future(
             self._self_sections(user_id, embedding, embed_wait=timeout / 2)
         )
+        documents_task = asyncio.ensure_future(self._documents_section(user_id, thread_id))
         tasks = [
             persona_task, episodes_task, knowledge_task, conversation_task,
-            self_task, embedding, entity_task,
+            self_task, embedding, entity_task, documents_task,
         ]
         try:
             done, pending = await asyncio.wait(tasks, timeout=timeout)
@@ -462,9 +471,11 @@ class ContextAssembler:
         conversation = self._result(conversation_task, "conversation", done)
         self_pair = self._result(self_task, "self", done)
         self_section, views_section = self_pair if self_pair else (None, None)
+        documents = self._result(documents_task, "documents", done)
         block = self._fit(
             directives, persona, knowledge, episodes, self_section,
             conversation=conversation, views_section=views_section,
+            documents_section=documents,
         )
         return self._with_extra(block, len(directives), extra)
 
@@ -888,6 +899,56 @@ class ContextAssembler:
                 logger.warning("Could not cache the self-model: %s", exc)
         return items
 
+    async def _documents_section(
+        self, user_id: Optional[str], thread_id: Optional[str]
+    ) -> Optional["Section"]:
+        """The document catalog (names only), or None for no user or no visible document."""
+        store = self._get_store()
+        if not user_id or not (
+            hasattr(store, "list_documents") and hasattr(store, "list_collections")
+        ):
+            return None
+        data = await self._document_rows(user_id)
+        header_cost = len(Section(_document_catalog.CATALOG_HEADER, [""], DOCUMENTS_TAG).render())
+        entries = _document_catalog.render_entries(
+            data, thread_id,
+            budget=max(0, _document_catalog.MAX_CATALOG_CHARS - header_cost),
+        )
+        if not entries:
+            return None
+        return Section(_document_catalog.CATALOG_HEADER, entries, DOCUMENTS_TAG)
+
+    async def _document_rows(self, user_id: str) -> Dict[str, Any]:
+        """The user's compact document rows: Redis (keyed by the version the store bumps on
+        every change, short TTL), else the store."""
+        redis_client = None
+        version = "0"
+        try:
+            redis_client = self._get_redis()
+            cached, version = await asyncio.to_thread(
+                _document_catalog.read_cached, user_id, redis_client
+            )
+            if cached is not None:
+                return cached
+        except Exception as exc:  # the cache is an optimisation: use the store
+            logger.warning(
+                "Document catalog cache read failed (%s: %s); using the store",
+                type(exc).__name__, exc,
+            )
+            redis_client = None
+        store = self._get_store()
+        data = _document_catalog.catalog_rows(
+            await store.list_documents(user_id), await store.list_collections(user_id)
+        )
+        if redis_client is not None:
+            try:
+                await asyncio.to_thread(
+                    _document_catalog.write_cached, user_id, version, data, redis_client
+                )
+            except Exception as exc:
+                logger.warning("Could not cache the document catalog: %s", exc)
+        return data
+
     async def _persona_items(self, user_id: str) -> List[Dict[str, Any]]:
         key = PERSONA_CACHE_KEY.format(user_id=user_id)
         redis_client = None
@@ -1173,6 +1234,7 @@ class ContextAssembler:
         conversation: Optional["Section"] = None,
         max_chars: Optional[int] = None,
         views_section: Optional["Section"] = None,
+        documents_section: Optional["Section"] = None,
     ) -> str:
         """Join the parts under the size cap (``max_block_chars()``).
 
@@ -1207,6 +1269,8 @@ class ContextAssembler:
                 parts.append(self_section.render())
             if views_section and views_section.entries:
                 parts.append(views_section.render())
+            if documents_section and documents_section.entries:
+                parts.append(documents_section.render())
             parts += rendered
             if rendered:
                 parts.append(UNTRUSTED_CLOSING)
@@ -1298,7 +1362,9 @@ class ContextAssembler:
 
         block = join()
         # Safety net: rounding in the cost model must never exceed the cap.
-        for section in (persona, episodes, conversation, knowledge, views_section, self_section):
+        for section in (
+            persona, episodes, conversation, knowledge, documents_section, views_section, self_section
+        ):
             while section and section.entries and len(block) > cap:
                 section.entries.pop()
                 block = join()
