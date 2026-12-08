@@ -1334,6 +1334,55 @@ def test_self_writes_are_only_allowed_in_attended_non_mcp_turns():
     assert not b._self_writes_allowed()
 
 
+def test_trusted_mcp_clients_are_live_untrusted_ones_stay_restricted(monkeypatch):
+    from sparky.mcp_trust import is_trusted_mcp_client
+
+    src = {"kind": "mcp", "client": "Claude Code", "client_id": "cid-1", "trusted": True}
+
+    def bot(source):
+        b = _bot()
+        b._current_source = source
+        return b
+
+    monkeypatch.delenv("SPARKY_TRUSTED_MCP_CLIENTS", raising=False)
+    assert not is_trusted_mcp_client("cid-1") and not is_trusted_mcp_client(None)
+    b = bot(src)  # env unset: the source's own "trusted" flag is not believed
+    assert b._is_mcp_source() and not b._self_writes_allowed()
+
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", " cid-1 ,cid-2,,")
+    assert is_trusted_mcp_client("cid-1") and is_trusted_mcp_client("cid-2")
+    assert not is_trusted_mcp_client("cid-3") and not is_trusted_mcp_client("")
+    b = bot(src)
+    assert not b._is_mcp_source() and b._self_writes_allowed()
+    from sparky.runtime_status import KIND_LIVE
+
+    assert b._turn_status("chat").kind == KIND_LIVE
+    # a client id not on the list (or a source without one) stays untrusted
+    assert bot({**src, "client_id": "cid-3"})._is_mcp_source()
+    assert bot({"kind": "mcp", "client": "x", "trusted": True})._is_mcp_source()
+    # an empty entry never matches an empty client id
+    assert bot({"kind": "mcp", "client_id": ""})._is_mcp_source()
+
+
+async def test_a_trusted_turn_does_not_taint_and_does_not_clear_an_earlier_taint(monkeypatch):
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", "cid-1")
+    trusted = {"kind": "mcp", "client": "CC", "client_id": "cid-1", "trusted": True}
+    untrusted = {"kind": "mcp", "client": "Other", "client_id": "cid-9", "trusted": False}
+    bot = _bot()
+    bot._self_store = _TaintStore()
+    bot._current_source = trusted
+    if bot._is_mcp_source():
+        await bot._taint_self_evidence()
+    assert bot._self_store.marked == [] and bot._self_writes_allowed()
+    # an untrusted turn in the same chat taints it as before, and a later trusted one stays blocked
+    bot._current_source = untrusted
+    if bot._is_mcp_source():
+        await bot._taint_self_evidence()
+    assert bot._self_store.marked == [("thread-9", "mcp")]
+    bot._current_source = trusted
+    assert not bot._self_writes_allowed()
+
+
 class _TaintStore:
     def __init__(self, fail=False):
         self.fail, self.marked = fail, []

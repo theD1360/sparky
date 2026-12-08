@@ -1088,8 +1088,11 @@ class AgentOrchestrator:
         return self._self_store
 
     def _is_mcp_source(self) -> bool:
-        source = self._current_source
-        return isinstance(source, dict) and source.get("kind") == "mcp"
+        """An MCP-sourced turn that is not from a trusted client (see
+        ``sparky.mcp_trust``); a trusted one counts like a live chat turn."""
+        from .mcp_trust import is_untrusted_mcp_source
+
+        return is_untrusted_mcp_source(self._current_source)
 
     def _self_writes_allowed(self) -> bool:
         """May ``remember(about="self")`` or ``reflect`` write during this turn? Only

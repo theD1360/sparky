@@ -152,14 +152,16 @@ async def test_send_message_returns_the_reply_and_streams_frames(mcp_app, make_u
 
     assert got["status"] == "done" and got["reply"] == "pong" and got["chat_id"] == chat
     assert got["untrusted_content"] is True and got["run_id"]
-    assert world.bot(alice, chat).calls == [
-        {"text": "Reply with pong", "source": {"kind": "mcp", "client": "Test App"}}
-    ]
+    [recorded] = world.bot(alice, chat).calls
+    src = recorded["source"]
+    assert recorded["text"] == "Reply with pong"
+    assert src["kind"] == "mcp" and src["client"] == "Test App" and src["client_id"]
+    assert src["trusted"] is False  # SPARKY_TRUSTED_MCP_CLIENTS unset
     # The open tab sees the incoming message first, then the reply.
     assert tab.types() == ["user_message", "message"]
     first = tab.sent[0]
     assert first["chat_id"] == chat and first["user_id"] == alice
-    assert first["data"] == {"text": "Reply with pong", "source": {"kind": "mcp", "client": "Test App"}}
+    assert first["data"] == {"text": "Reply with pong", "source": src}
     assert tab.sent[1]["data"] == {"text": "pong"}
     assert other_tab.sent == [] and bobs_tab.sent == []
     assert ("chat_list", "updated", None, alice) in world.events
@@ -173,7 +175,9 @@ async def test_source_is_saved_and_returned_by_history_and_rest(mcp_app, make_ch
 
     hist = await call(mcp_app, alice, "get_chat_history", {"chat_id": chat})
     user_msg = next(m for m in hist["messages"] if m["role"] == "user")
-    assert user_msg["source"] == {"kind": "mcp", "client": "Test App"}
+    src = user_msg["source"]
+    assert src["kind"] == "mcp" and src["client"] == "Test App"
+    assert src["client_id"] and src["trusted"] is False
 
     from fastapi import FastAPI
     import httpx
@@ -185,7 +189,22 @@ async def test_source_is_saved_and_returned_by_history_and_rest(mcp_app, make_ch
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         resp = await c.get(f"/api/chats/{chat}/messages", headers=bearer(web_jwt(alice)))
     assert resp.status_code == 200, resp.text
-    assert resp.json()["messages"][0]["source"] == {"kind": "mcp", "client": "Test App"}
+    assert resp.json()["messages"][0]["source"] == src
+
+
+async def test_trusted_is_computed_server_side_from_the_env(mcp_app, make_chat, world, alice, monkeypatch):
+    chat = await make_chat(alice, "Trust")
+    await call(mcp_app, alice, "send_message", {"chat_id": chat, "text": "one"})
+    client_id = world.bot(alice, chat).calls[0]["source"]["client_id"]
+
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", f"other-client, {client_id}")
+    # a client-supplied "trusted" argument is not an input at all
+    await call(mcp_app, alice, "send_message", {"chat_id": chat, "text": "two"})
+    assert world.bot(alice, chat).calls[1]["source"]["trusted"] is True
+
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", "other-client")
+    await call(mcp_app, alice, "send_message", {"chat_id": chat, "text": "three"})
+    assert world.bot(alice, chat).calls[2]["source"]["trusted"] is False
 
 
 async def test_new_chat_is_created_named_and_listed(mcp_app, world, alice):
