@@ -83,6 +83,16 @@ Schedules (`services/schedule_math.py`), always evaluated in the task's time zon
    `{task_id, run_id}`; `GET /api/user/{user_id}/chats` returns it per chat as
    `scheduled_task` (`null` for ordinary chats).
 
+## Running a plan
+
+A task whose prompt is `/execute_plan <plan id or name>` runs one of the owner's [plans](../user-guide/plans.md). There is no extra field: the built-in command is handled by `CommandPromptMiddleware` (`sparky/plan_commands.py`) inside the run, like in a chat, with these rules for an unattended run (`autonomous`):
+
+* Only an **approved** (or in-progress) plan runs. A draft, an abandoned or an unknown plan produces a one-sentence reply in the run's chat and no run of the plan; the task run itself still succeeds. A proposed edit waiting on the plan is ignored: the approved version runs. The plan id of the first version names the plan for good (`plan_id`), so the task follows edits.
+* A finished plan starts over (every step pending again, the finish time cleared), so a recurring task runs the whole plan each time.
+* A plan another chat is running right now is not taken over, unless that chat was itself an unattended run that did not finish. The run's chat is recorded in the plan's `chats` with `unattended: true` and `note: "scheduled run"`.
+* Progress is written from the run's `write_todos` calls to the plan of the task's owner only. An autonomous run has no memory user (`CURRENT_USER_ID` stays unset); the owner id is carried in a separate ContextVar, `CURRENT_PLAN_USER` (`knowledge_graph/plans.py`), that the plan sync reads and nothing else does.
+* All the rules below apply: no shell, approvals rejected, no scheduling tools. The plan tools `save_plan` and `update_plan_text` need a memory user, so an unattended run cannot create or change plans.
+
 ## Safety
 
 * Runs as the owner only (`user_id` of the task), never as a service user.

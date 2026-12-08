@@ -1,6 +1,6 @@
 # Plans
 
-This page explains plans: how Sparky makes one, how you approve it, how it runs in a chat, and where its progress is kept.
+This page explains plans: how Sparky makes one, how you approve it, how you edit it, how it runs in a chat or on a schedule, and where its progress is kept.
 
 A plan is a [document](documents.md) that Sparky writes for you. It has a goal and a numbered list of steps. You read it and approve it, and only then does Sparky carry it out. While it runs, the **Progress** list in the chat rail shows the steps, and each step you see ticked off is saved to the plan.
 
@@ -43,7 +43,7 @@ The card reads the plan's current state, so it stays correct when you approve or
 
 Sparky does not run a draft. Typing `/execute_plan` for a draft gets a short reply that asks you to approve it first. Approving also sets the document as reviewed, which is the existing rule for documents Sparky writes: until you approve it, a plan is not searched or cited, and it is deleted with the chat it came from. An approved plan stays.
 
-Sparky cannot change a plan after you approve it. If a plan is wrong, abandon it and ask for a new one.
+Sparky cannot change a plan after you approve it. It can propose a change, which you approve first (see [Edit a plan](#edit-a-plan)).
 
 ## Run a plan
 
@@ -73,11 +73,52 @@ A plan has at most one active chat. If you run it in a second chat, the second c
 
 Choose **Run in a new chat** in the viewer to start a new chat with `/execute_plan` for you. Sparky loads only the steps that are not done, so a plan that stopped half way carries on with the rest.
 
+## Edit a plan
+
+Choose **Edit** on the **Plan** tab of the viewer. The editor shows the title, the goal, every step, and the approach, risks and success criteria. You can change any text, **Add step**, remove a step, and move a step up or down with the arrow buttons. **Save** makes a new version of the plan; **Cancel** throws your changes away. **Edit** is not offered for an abandoned plan.
+
+A plan keeps its history. Every save is a new version: a new document with its own text, passages and search index. Only the latest version is listed on the Documents page, found by Sparky's searches, and run. Earlier versions stay readable:
+
+- The **Versions** list at the bottom of the **Plan** tab shows each version with its date, who wrote it (you or Sparky), its status and its number of steps. Choose an older version to open it. It is shown as it was and is read-only, with a link to the latest.
+- Deleting a plan deletes all its versions.
+
+What carries over from one version to the next:
+
+| What | Rule |
+|------|------|
+| Step progress | By step id. A step you keep, even reworded, keeps its status and note. A step you add starts pending. A step you remove is dropped. |
+| Plan status | An approved or running plan stays so, and its active chat moves to the new version. If every step left is finished the plan is done. A done plan that gets a new step is approved again. A draft stays a draft. |
+| Reworded steps | A step you reword at the same position keeps its id when the new text is still similar. Moving a step in the editor keeps its id and progress. |
+
+A run that is going on carries on with the new version: its progress is saved to it. A step you reworded still reports under its old wording, so a chat that started before your edit does not lose progress. A step you added is not in that chat's list yet. Send `/execute_plan <name>` in the chat again to give it the remaining steps of the new version.
+
+### Changes Sparky proposes
+
+When you ask Sparky to change a plan, it uses its `update_plan_text` tool with only the fields that change. For a draft plan, Sparky saves the change as a new version of the draft. For a plan you approved, Sparky never edits it directly: it saves the change as a new **draft version** and the chat shows it in a card with **Approve change**, **Compare** and **Discard**. The approved version stays exactly as it was, is still the one that runs and is searched, and keeps running until you approve the new one.
+
+- **Compare** lists the fields that changed, side by side, and the steps that were added, reworded or removed.
+- **Approve change** makes the new version the plan. Progress carries over by step id, as for your own edit, and a run in progress goes on with the new steps.
+- **Discard** deletes the proposed version and nothing else.
+- The proposal also shows on the plan's **Plan** tab, where you can review it later. A proposal is not searched or cited. It is deleted with its chat if you never approve it.
+- If you edit the plan yourself while a proposal is waiting, the proposal is deleted: it was based on the version you replaced. Sparky has one proposal pending per plan; a new one replaces the old.
+
+## Schedule a plan
+
+A plan can run on a schedule, with nobody watching. Choose **Schedule...** on the **Plan** tab of an approved, running or done plan. It opens the new-task dialog on the **Tasks** page with a name and the prompt `/execute_plan <plan id>` filled in; you choose when it repeats and where the results go, as for any [scheduled task](scheduled-tasks.md). You can also type the command into a task yourself. The command carries the plan's stable id, so the task keeps running the plan's latest approved version after you edit it, and after you rename it.
+
+An unattended run follows the rules of scheduled tasks and a few more for plans:
+
+- Only an **approved** plan runs. A draft is not run: the run's chat says so, and the next run picks the plan up once you approve it. An abandoned plan is not run either. If you edited an approved plan and a proposed change is waiting, the run uses the approved version.
+- Nobody can approve anything or answer. The run gets the file tools but no shell, and any approval request is rejected. A step that needs one is left unfinished with a reason, which you read in the run's chat.
+- Progress is saved the same way as in a chat, from the run's `write_todos` calls. The plan's **Chats** list shows the run as **Scheduled run started ...** and links to its chat.
+- A finished plan starts over: each run of a recurring task begins with every step pending again. A plan that is **In progress** in a chat you are using is not taken over by a scheduled run: the run's chat says the plan is busy. A scheduled run that did not finish is picked up by the next one.
+- A scheduled run cannot make or edit plans. It has no access to your memory or documents search, so it works from the plan text it is given.
+
 ## See and manage plans
 
 The **Documents** page lists plans with the other documents. Their status reads **Plan · Draft**, **Plan · Approved**, **Plan · In progress**, **Plan · Done** or **Plan · Abandoned**. Choose **Plans** in the origin filter to see only plans.
 
-The **Plan** tab of the viewer shows the status, the goal, every step with its status and note, and the chats that worked on the plan. It has **Approve**, **Run in a new chat** and **Abandon**. The **Passages** tab shows the plan text as Sparky searches and cites it, for example `[move-the-blog.md §2]`.
+The **Plan** tab of the viewer shows the status, the goal, every step with its status and note, the chats that worked on the plan, and its versions. It has **Approve**, **Run in a new chat**, **Schedule...**, **Edit** and **Abandon**. The **Passages** tab shows the plan text as Sparky searches and cites it, for example `[move-the-blog.md §2]`.
 
 Delete a plan from the Documents page like any document.
 
@@ -86,8 +127,9 @@ Delete a plan from the Documents page like any document.
 - Plans belong to you. Nobody else sees them, and another user's plan id is a "not found".
 - A delegate typing from your account cannot make or run plans. Sparky does not write into your store in a delegate chat.
 - Plan text is written by a model and is treated as untrusted. The app shows it as plain text or through the same safe Markdown renderer as chat, and when a plan runs Sparky is told its text is data, not new instructions.
-- Plans do not run on a schedule yet.
-- A plan cannot be edited, and Sparky cannot add steps to an approved plan.
+- A plan keeps at most 100 versions.
+- Sparky cannot change an approved plan on its own, and cannot edit a plan in a delegate chat or in a scheduled run.
+- A scheduled run is not offered **Schedule...** for a draft, and runs the approved version only.
 - The old `plans/` folder in the workspace is not imported. The `make_plan` and `execute_plan` prompts and the `knowledge://plans` resource of the `knowledge` server are gone. Files already in `plans/` stay where they are.
 
 The HTTP routes are on [HTTP API](../reference/http-api.md#plans-apiplans).

@@ -60,7 +60,7 @@ A value ends at the first space, so `concept_name=Machine learning` sends only `
 Two more commands are built into Sparky and appear first in the list:
 
 - `/make_plan <problem>` has Sparky research the problem and save a draft plan for you to approve.
-- `/execute_plan <name>` runs an approved plan in this chat.
+- `/execute_plan <name or id>` runs an approved plan in this chat. A [scheduled task](scheduled-tasks.md#run-a-plan-on-a-schedule) can use it as its prompt.
 
 They take plain text, not `name=value` pairs. See [Plans](plans.md).
 

@@ -60,7 +60,7 @@ Some commands are not MCP prompts. `CommandPromptMiddleware` handles them itself
 | Command | Input | What happens |
 |---------|-------|--------------|
 | `/make_plan` | the problem | The message the model sees tells it to research, then call `save_plan` once. The plan is saved as a draft. |
-| `/execute_plan` | a plan name | Finds your approved plan by name, makes this chat its active chat, and tells the model to start with `write_todos` carrying the plan's steps. A draft, an unknown name or a delegate chat gets a one-sentence reply instead. |
+| `/execute_plan` | a plan name or id | Finds your approved plan by name or id (the id of any version names the plan, and its latest version runs), makes this chat its active chat, and tells the model to start with `write_todos` carrying the plan's steps. A draft, an unknown name or a delegate chat gets a one-sentence reply instead. In a scheduled (unattended) run the message also says nobody can answer, a finished plan starts over, and a plan another chat is running is not taken over. |
 
 Your own message stays in the chat history; only what the model receives is rewritten. `/research` is also built in, but it is decided earlier, by the orchestrator. See [Plans](../user-guide/plans.md).
 
