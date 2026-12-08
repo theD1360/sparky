@@ -132,4 +132,5 @@ nav:
       - Brain page internals: development/brain-internals.md
       - "Planning (design proposal)": development/planning-design.md
       - "Skills (design proposal)": development/skills-design.md
+      - "Teams and permissions (design proposal)": development/teams-design.md
   - Glossary: glossary.md
