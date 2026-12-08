@@ -105,7 +105,7 @@ function deriveFindings(messages) {
   return out;
 }
 
-const KIND_LABEL = { shell: 'Shell command', file: 'File change', git: 'Git action', other: 'Action' };
+const KIND_LABEL = { shell: 'Shell command', file: 'File change', git: 'Git action', document: 'Delete document', other: 'Action' };
 
 function deriveApprovals(messages) {
   return messages
@@ -115,7 +115,8 @@ function deriveApprovals(messages) {
       const kind = kindOf(action);
       // The command itself is not shown here (a clipped command could hide the rest); the card has it.
       const target = kind === 'shell' ? '' : revealHidden(targetOf(action)).text;
-      const label = target ? `${KIND_LABEL[kind]}: ${target}` : KIND_LABEL[kind];
+      const kindLabel = KIND_LABEL[kind] || KIND_LABEL.other;
+      const label = target ? `${kindLabel}: ${target}` : kindLabel;
       const more = (m.actions || []).length > 1 ? ` (+${m.actions.length - 1})` : '';
       return { approvalId: m.approvalId, label: `${label}${more}`, targetId: approvalDomId(m.approvalId) };
     });
