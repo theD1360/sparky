@@ -44,6 +44,8 @@ describe('query key factory', () => {
       qk.models(),
       qk.me(),
       qk.userMcpServers('u'),
+      qk.skills('u'),
+      qk.skill('u', 'user', 'n'),
       qk.admin.mcpServers(),
       qk.admin.users(),
       qk.admin.env(),
@@ -51,6 +53,11 @@ describe('query key factory', () => {
       qk.admin.toolCache(),
     ].map((k) => JSON.stringify(k));
     expect(new Set(all).size).toBe(all.length);
+  });
+
+  test('a skill key lives under the skills prefix of its user', () => {
+    expect(qk.skill('u1', 'user', 'n').slice(0, 2)).toEqual(qk.skills('u1'));
+    expect(qk.skills('u1')).not.toEqual(qk.skills('u2'));
   });
 
   test('both chat lists live under the shared chats prefix', () => {

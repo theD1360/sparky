@@ -114,6 +114,7 @@ SENSITIVE_WRITE_PATHS = (
     "/**/tests/**/test_approval*.py",
     "/**/sparky/langchain_toolchain.py",
     "/**/sparky/mcp_toolkit.py",
+    "/**/sparky/skills/**",  # what skills the agent may read, and that it cannot write them
     "/**/servers/chat/chat_server.py",
     "/**/.claude/**",
     "/**/Makefile",
@@ -219,7 +220,8 @@ def build_backend(mode: Optional[str] = None) -> Optional[Any]:
     """
     mode = mode or agent_backend_mode()
     if mode == BACKEND_STATE:
-        return None
+        # Virtual in-state files, plus the read-only skill routes.
+        return CompositeBackend(default=StateBackend(), routes=_skill_routes())
     root = workspace_root()
     if mode == BACKEND_SHELL:
         default: Any = LocalShellBackend(
@@ -241,8 +243,16 @@ def build_backend(mode: Optional[str] = None) -> Optional[Any]:
     # The catch-all "/" route is also what lets FilesystemPermission rules be
     # used together with `execute` (see build_permissions).
     routes: dict[str, Any] = {prefix: StateBackend() for prefix in _ARTIFACT_ROUTES}
+    routes.update(_skill_routes())  # /skills/built-in|server|user/: read-only
     routes["/"] = default
     return CompositeBackend(default=default, routes=routes)
+
+
+def _skill_routes() -> dict[str, Any]:
+    """The read-only skill routes (see ``sparky.skills.wiring``)."""
+    from sparky.skills.wiring import skill_routes
+
+    return skill_routes()
 
 
 def _ci(pattern: str) -> str:
@@ -280,9 +290,13 @@ def build_permissions(mode: Optional[str] = None) -> Optional[List[FilesystemPer
     command is unconfined.
     """
     mode = mode or agent_backend_mode()
+    skills = _skill_write_deny()
     if mode == BACKEND_STATE:
-        return None  # virtual files only: nothing real to protect
+        return [skills]  # virtual files only: just keep skills read-only
     return [
+        # Skills are guidance the user reviewed: the agent cannot edit one and have it
+        # apply on the next run (first rule: nothing below can allow it).
+        skills,
         # Secrets: not readable, not writable (the example file stays readable).
         _rule(["read"], ["/**/.env.example"], "allow"),
         _rule(["read", "write"], ["/**/.env", "/**/.env.*", "/**/mcp.json"], "deny"),
@@ -319,6 +333,21 @@ def build_permissions(mode: Optional[str] = None) -> Optional[List[FilesystemPer
         # must stay after the deny rules, the first match wins).
         _rule(["write"], list(SENSITIVE_WRITE_PATHS), "interrupt"),
     ]
+
+
+def _skill_write_deny() -> FilesystemPermission:
+    """Deny rule: no file tool writes under ``/skills/`` or to the skill folders on disk."""
+    from sparky.skills.wiring import skill_write_deny_paths
+
+    paths = []
+    for p in skill_write_deny_paths(workspace_root()):
+        try:
+            _ci(p)
+        except ValueError:  # a folder name with glob characters cannot be folded
+            logger.warning("Not adding a deny rule for the skill path %r", p)
+            continue
+        paths.append(p)
+    return _rule(["write"], paths, "deny")
 
 
 def _limit(value: int) -> Optional[int]:

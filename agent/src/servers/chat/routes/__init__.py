@@ -13,6 +13,7 @@ from .prompts import router as prompts_router
 from .resources import router as resources_router
 from .scheduled_tasks import router as scheduled_tasks_router
 from .self_model import router as self_model_router
+from .skills import router as skills_router
 from .user import router as user_router
 from .user_management import router as user_management_router
 
@@ -32,5 +33,6 @@ __all__ = [
     "brain_router",
     "documents_router",
     "attachments_router",
+    "skills_router",
 ]
 

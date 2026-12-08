@@ -8,22 +8,21 @@ Knowledge search (search_knowledge, get_knowledge_node) is provided in-process b
 
 PROMPTS (guidance templates):
 - ask, deep_dive: Answer questions / explore a topic using search_knowledge
-- solve_problem, make_plan, execute_plan: Structured problem solving and planning
+- solve_problem: Structured problem solving
+(Plans are not prompts any more: /make_plan and /execute_plan are built-in
+commands, see sparky/plan_commands.py.)
 - execute_workflow: Run stored workflows
 - report_issue, request_feature: Templates for writing up an issue or a feature request
 
 RESOURCES (direct read-only access):
 - knowledge://workflows - List workflows
 - knowledge://workflow/{name} - Workflow definition
-- knowledge://plans - List plan files from plans/ directory
 """
 
 import asyncio
 import json
 import logging
 import os
-from datetime import datetime
-from pathlib import Path
 from typing import List, Optional
 
 from mcp.server.fastmcp import FastMCP
@@ -387,45 +386,6 @@ Workflows contain tool_name and args for each step. Use the tool call dispatch t
 
 
 @mcp.prompt()
-def make_plan(problem_description: str) -> str:
-    """Template for creating a detailed plan to solve a problem without executing it."""
-    return f"""I need to create a plan to solve this problem: {problem_description}
-
-Follow this approach:
-1. Break the problem into sub-problems and steps
-2. Use search_knowledge to look for relevant prior knowledge
-3. Identify required resources, tools, and dependencies
-4. Create a detailed markdown plan document
-5. Save the plan as a .md file in the plans/ directory with a descriptive name
-
-The plan should include:
-- Problem statement
-- Analysis and approach
-- Step-by-step execution plan
-- Required resources
-- Success criteria
-- Potential risks and mitigations
-
-Focus on thorough planning before saving the plan."""
-
-
-@mcp.prompt()
-def execute_plan(plan_name: str) -> str:
-    """Template for executing a plan from the plans directory."""
-    return f"""Execute the plan '{plan_name}' from the plans/ directory.
-
-Steps:
-1. Read the plan file from @directory://plans
-2. Review the problem statement and approach
-3. Verify all required resources and dependencies are available
-4. Execute each step in the plan sequentially
-5. Track progress and document any deviations from the plan
-6. Update the plan file with execution results and learnings
-
-Follow the plan carefully and adapt as needed based on actual results."""
-
-
-@mcp.prompt()
 def report_issue(prompt: str) -> str:
     """Template for reporting an issue."""
     return f"""I need to report an issue: {prompt}. Write it up clearly (what happened, expected behaviour, how to reproduce) and hand it to the user."""
@@ -490,56 +450,6 @@ async def resource_workflow_definition(workflow_name: str) -> str:
         return json.dumps(result, indent=2)
     except Exception as e:
         logger.error("Error getting workflow resource: %s", e)
-        return json.dumps({"error": str(e)})
-
-
-@mcp.resource("knowledge://plans")
-def resource_plans() -> str:
-    """Lists all available plan files from the plans/ directory."""
-    try:
-        plans_dir = Path("plans")
-        if not plans_dir.exists():
-            return json.dumps(
-                {"plans": [], "count": 0, "note": "plans/ directory does not exist"},
-                indent=2,
-            )
-
-        plan_files = list(plans_dir.glob("*.md"))
-        plan_list = []
-
-        for plan_file in sorted(
-            plan_files, key=lambda p: p.stat().st_mtime, reverse=True
-        ):
-            try:
-                # Read first few lines to get a preview
-                with open(plan_file, "r", encoding="utf-8") as f:
-                    lines = f.readlines()
-                    # Try to extract title from first heading
-                    title = plan_file.stem
-                    for line in lines[:10]:
-                        if line.startswith("#"):
-                            title = line.lstrip("#").strip()
-                            break
-                    preview = "".join(lines[:3]).strip()[:200]
-
-                plan_list.append(
-                    {
-                        "name": plan_file.name,
-                        "title": title,
-                        "preview": preview,
-                        "modified": datetime.fromtimestamp(
-                            plan_file.stat().st_mtime
-                        ).isoformat(),
-                        "size_bytes": plan_file.stat().st_size,
-                    }
-                )
-            except Exception as e:
-                logger.error("Error reading plan file %s: %s", plan_file, e)
-                continue
-
-        return json.dumps({"plans": plan_list, "count": len(plan_list)}, indent=2)
-    except Exception as e:
-        logger.error("Error getting plans resource: %s", e)
         return json.dumps({"error": str(e)})
 
 

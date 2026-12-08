@@ -4,10 +4,10 @@ This page lists every section of the Settings dialog and says what each setting 
 
 ![The Settings dialog, Appearance section](../assets/screenshots/settings-appearance.png)
 
-Open **Settings** from the account menu: choose your name at the bottom of the sidebar, then **Settings**. It has five sections: **General**, **Appearance**, **Tools**, **Connected apps** and **Privacy**.
+Open **Settings** from the account menu: choose your name at the bottom of the sidebar, then **Settings**. It has six sections: **General**, **Appearance**, **Tools**, **Skills**, **Connected apps** and **Privacy**.
 
 !!! note "Where settings live"
-    All settings on this page except your MCP servers and connected apps are stored in your browser (`localStorage`). They do not follow you to another browser or device, and clearing site data resets them.
+    All settings on this page except your MCP servers, your skills and connected apps are stored in your browser (`localStorage`). They do not follow you to another browser or device, and clearing site data resets them.
 
 ## General
 
@@ -56,6 +56,12 @@ To change a server, choose **⋮** on its row and then **Edit**. **Remove** asks
 When a token is saved, the dialog shows "Token saved" and its last four characters instead of the token. Leave it to keep it, choose **Replace** to type a new one, or **Remove** to delete it. If you change the URL to a different server, you must type the token again.
 
 A URL that points to a private or internal address (localhost, a private network, a cloud metadata address) is refused with "URL is not allowed: the host must be a publicly reachable http(s) address". An administrator can allow specific local servers, see [MCP servers and tool loading](../operations/mcp-servers.md#the-outbound-url-guard).
+
+## Skills
+
+Skills are instructions Sparky follows for one kind of task. This section lists them in three groups: **Built-in**, **Server** (only when the administrator added some) and **Yours**. Each row has the name, the description, where the skill came from and a switch that turns it on or off for you. Choose a row to read its `SKILL.md` and its files; your own skills also have **Edit** and **Delete** there.
+
+**Add skill** takes a `.zip`, `.skill` or `SKILL.md` file, or lets you write one. A review screen shows what Sparky found before anything is saved, and a new skill is saved switched off. A note under a row says when a skill is on but not in the list Sparky reads. Changes apply from your next message. The full story, with the limits, is on [Skills](skills.md).
 
 ## Connected apps
 

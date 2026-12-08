@@ -17,7 +17,9 @@ logger = logging.getLogger(__name__)
 class CommandPromptMiddleware(BaseMiddleware):
     """
     Intercepts messages in the format `/<command> <input>` and uses
-    the appropriate MCP prompt instead of sending directly to the model.
+    the appropriate MCP prompt instead of sending directly to the model. The built-in
+    ``/make_plan`` and ``/execute_plan`` commands are handled first, by
+    ``sparky.plan_commands``.
 
     Example:
         User: "/discover_concept Python"
@@ -30,11 +32,28 @@ class CommandPromptMiddleware(BaseMiddleware):
     # Pattern to match /<command> with optional input
     # Captures: /command or /command with text
     COMMAND_PATTERN = re.compile(r"^/(\w+)(?:\s+(.+))?$", re.DOTALL)
+    # ``/skill-name [input]``: skill names use lowercase letters, digits and hyphens
+    SKILL_COMMAND_PATTERN = re.compile(r"^/([a-z0-9][a-z0-9_-]*)(?:\s+(.+))?$", re.DOTALL)
 
     async def __call__(
         self, context: MessageContext, next_call: NextMessageMiddleware
     ) -> MessageContext:
         """Process command-style messages."""
+        # An enabled skill of this name wins over an MCP prompt: pin it for the turn.
+        skill_match = self.SKILL_COMMAND_PATTERN.match(context.message.strip())
+        # The built-in plan commands are reserved: a skill named make-plan or execute-plan
+        # never takes them over.
+        if skill_match and skill_match.group(1).replace("-", "_") in ("make_plan", "execute_plan"):
+            skill_match = None
+        if skill_match:
+            skill = await self._skill_for_command(context, skill_match.group(1))
+            if skill:
+                context.pinned_skills = [skill]
+                context.modified_message = (
+                    (skill_match.group(2) or "").strip() or f"Use the '{skill}' skill."
+                )
+                return await next_call(context)
+
         match = self.COMMAND_PATTERN.match(context.message.strip())
 
         if not match:
@@ -47,6 +66,17 @@ class CommandPromptMiddleware(BaseMiddleware):
         logger.info(
             f"Command detected: /{command_name} with input: {command_input[:50]}..."
         )
+
+        # Built-in plan commands are not MCP prompts (see sparky/plan_commands.py)
+        if command_name in ("make_plan", "execute_plan"):
+            from sparky.plan_commands import plan_command_message
+
+            planned = await plan_command_message(
+                context.bot_instance, command_name, command_input
+            )
+            if planned is not None:
+                context.modified_message = planned
+                return await next_call(context)
 
         # Try to get the prompt from MCP servers
         try:
@@ -129,6 +159,27 @@ class CommandPromptMiddleware(BaseMiddleware):
             # Fall back to processing the input normally
             context.modified_message = command_input
             return await next_call(context)
+
+
+    @staticmethod
+    async def _skill_for_command(context: MessageContext, command_name: str):
+        """The enabled skill ``/command_name`` names for this user, else None.
+
+        ``/deep_dive`` also finds the skill ``deep-dive`` (skill names use hyphens). A
+        failing lookup never blocks the message: it just is not a skill command.
+        """
+        try:
+            from sparky.skills.service import get_service
+
+            bot = context.bot_instance
+            user_id = bot._context_user_id() if bot is not None else None
+            effective = await get_service().effective_names(user_id)
+            for candidate in (command_name, command_name.replace("_", "-")):
+                if candidate in effective:
+                    return candidate
+        except Exception as e:
+            logger.warning("Skill lookup for /%s failed: %s", command_name, e)
+        return None
 
 
 class ResourceFetchingMiddleware(BaseMiddleware):

@@ -29,6 +29,9 @@ export const qk = {
     taskId === undefined ? ['scheduled-task-runs', userId] : ['scheduled-task-runs', userId, taskId],
   scheduledTaskRunFeed: (userId) => ['scheduled-task-feed', userId],
   scheduledTaskPreview: (schedule) => ['scheduled-task-preview', schedule],
+  /** The user's skills (built-in, server and their own). `skill` is one skill's text and file list. */
+  skills: (userId) => ['skills', userId],
+  skill: (userId, source, name) => ['skills', userId, 'item', source, name],
   /** The user's uploaded documents. */
   documents: (userId) => ['documents', userId],
   document: (userId, id) => ['documents', userId, 'item', id],
@@ -43,6 +46,10 @@ export const qk = {
     collection || null,
     Boolean(includeGenerated),
   ],
+  /** Plans. `plans(userId)` is the prefix of every plan entry; `chatPlan` is the plan a chat is running. */
+  plans: (userId) => ['plans', userId],
+  plan: (userId, id) => ['plans', userId, 'item', id],
+  chatPlan: (userId, chatId, signature) => ['plans', userId, 'chat', chatId, signature || null],
   /** The brain map. `brain(userId)` is the prefix of the graph and every node detail. */
   brain: (userId) => ['brain', userId],
   brainGraph: (userId, params) => ['brain', userId, 'graph', params],

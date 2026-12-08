@@ -35,11 +35,12 @@ paths are virtual, `/` is the workspace root):
 |------|-------------------|
 | `**/.env`, `**/.env.*`, `**/mcp.json` | read and write (`.env.example` stays readable, not writable) |
 | `**/.env*` | write |
+| `/skills/**`, the built-in and server skill folders | write (skills are read-only to the agent, see [Skills](../user-guide/skills.md#what-a-skill-cannot-do)); this rule comes first and also applies in `state` mode |
 | `**/.git`, `**/.git/**` | write |
 | `**/migrations/**`, `**/alembic.ini`, `*.sql`, `*.db`, `*.sqlite`, `*.sqlite3` | write |
 
 Everything else in the source tree stays writable. In `state` mode there are no
-rules (nothing real to protect).
+rules except the one for skills (nothing real to protect).
 
 **What this does not cover.** The rules are enforced by the built-in file tools
 only (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`;

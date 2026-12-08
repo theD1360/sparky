@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import ChatRail from './ChatRail';
 import ChatHeader from './ChatHeader';
 import { deriveRail } from '../../utils/chatRail';
@@ -131,6 +132,38 @@ describe('rail open state', () => {
       spy.mockRestore();
       set.mockRestore();
     }
+  });
+});
+
+describe('a plan the chat is running', () => {
+  const plan = { id: 'p-1', title: 'Move the blog', status: 'in_progress', steps: [{ id: 's1', text: 'Create the repo', status: 'in_progress' }, { id: 's2', text: 'Deploy', status: 'pending' }] };
+  const renderWithPlan = (rail) =>
+    render(
+      <MemoryRouter>
+        <ChatRail rail={rail} onReveal={() => {}} />
+      </MemoryRouter>
+    );
+
+  test('Progress shows the plan title as a link to the viewer above the todo list', () => {
+    renderWithPlan({ ...deriveRail(messages), plan });
+    const progress = screen.getByRole('region', { name: 'Progress' });
+    const link = within(progress).getByRole('link', { name: 'Move the blog' });
+    expect(link).toHaveAttribute('href', '/documents/p-1');
+    expect(within(progress).getByText('In progress')).toBeInTheDocument();
+    expect(within(progress).getByText('Build it')).toBeInTheDocument(); // the model's own list wins
+  });
+
+  test('the plan steps stand in until the model has sent a todo list', () => {
+    renderWithPlan({ ...deriveRail([{ role: 'user', text: 'go' }]), plan });
+    const progress = screen.getByRole('region', { name: 'Progress' });
+    expect(within(progress).getByText('Create the repo')).toBeInTheDocument();
+    expect(within(progress).getByText('Deploy')).toBeInTheDocument();
+    expect(within(progress).queryByText('No plan yet')).toBeNull();
+  });
+
+  test('without a plan nothing is linked', () => {
+    renderWithPlan({ ...deriveRail(messages), plan: null });
+    expect(within(screen.getByRole('region', { name: 'Progress' })).queryByRole('link')).toBeNull();
   });
 });
 

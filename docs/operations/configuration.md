@@ -144,6 +144,20 @@ Settings for the [document library](../user-guide/documents.md). None of them is
 | `SPARKY_DOCUMENT_SEARCH_MODE` | `hybrid` | `hybrid` (vector similarity plus full-text match) or `vector`. Any other value means `hybrid`. A request can override it with `mode`. |
 | `SPARKY_DOCUMENT_STORE_DIR` | `agent/uploads/documents` | Directory that holds the original files, one folder per user, each file named by its content hash. Back it up with the database; see [Database](database.md#back-up). |
 
+## Skills
+
+Settings for [skills](../user-guide/skills.md). Set them in `.env`.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `SPARKY_SKILLS_DIR` | `agent/uploads/skills/server` | Folder of server skills, one folder per skill with a `SKILL.md`. Read-only to the agent. Skills in it are on for every user until they switch them off. The folder is read on every turn, so new skills appear without a restart. |
+| `SPARKY_SKILLS_MAX` | `50` | Skills one user can have switched on at once. |
+| `SPARKY_SKILLS_USER_OVERRIDE` | `true` | `true`: a skill of a user may replace a built-in or server skill of the same name for that user. `false`: such a skill is refused when saved and never loaded. |
+| `SPARKY_SKILLS_PROMPT_CHARS` | `8000` | Budget for the descriptions of skills in the agent's prompt. User skills that do not fit (least recently changed first) are left out and flagged in Settings. |
+| `SPARKY_BUILTIN_SKILLS_DIR` | `agent/skills` | Folder of the built-in skills. Meant for tests; leave it alone. |
+
+Invalid numbers fall back to the default. The built-in and server folders and the `/skills/` paths are refused to the agent's file tools by [permission rules](../concepts/safety.md).
+
 ## Scheduled tasks
 
 | Variable | Default | Meaning |

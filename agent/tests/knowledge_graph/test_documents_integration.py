@@ -446,7 +446,7 @@ async def test_upload_into_collection_move_filter_and_delete_collection(store, c
     items = (await call(c, "get", "/api/documents")).json()
     assert {i["filename"] for i in items} == {"a.md", "b.md"}
     item = next(i for i in items if i["id"] == a_id)
-    assert set(item) == {"id", "filename", "chunks", "chars", "uploaded_at", "collection_id", "stored", "bytes", "ext", "source", "reviewed", "kept", "chat_id"}
+    assert set(item) == {"id", "filename", "chunks", "chars", "uploaded_at", "collection_id", "stored", "bytes", "ext", "source", "reviewed", "kept", "chat_id", "kind"}
     assert item["stored"] is True and item["ext"] == ".md" and item["bytes"] == len(b"alpha policy text")
     assert [i["filename"] for i in (await call(c, "get", "/api/documents", params={"collection_id": pol["id"]})).json()] == ["a.md"]
     assert [i["filename"] for i in (await call(c, "get", "/api/documents", params={"collection_id": "unsorted"})).json()] == ["b.md"]

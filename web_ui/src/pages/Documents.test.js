@@ -408,6 +408,25 @@ describe('documents written by Sparky', () => {
     expect(screen.getByText('draft.md')).toBeInTheDocument();
   });
 
+  test('plans: a Plans filter and a status label instead of the review label', async () => {
+    const plan = (over = {}) =>
+      gen({ id: 'p1', filename: 'move-blog.md', kind: 'plan', plan_status: 'draft', steps: [], ...over });
+    await setup([up(), gen(), plan(), plan({ id: 'p2', filename: 'ship.md', plan_status: 'in_progress', reviewed: true })]);
+    const rows = within(docsList()).getAllByRole('listitem');
+    expect(within(rows[2]).getByText('Plan · Draft')).toBeInTheDocument();
+    expect(within(rows[2]).queryByText(/Unreviewed/)).toBeNull();
+    expect(within(rows[3]).getByText('Plan · In progress')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Origin'), { target: { value: 'plan' } });
+    expect(screen.queryByText('mine.pdf')).toBeNull();
+    expect(screen.queryByText('draft.md')).toBeNull();
+    expect(screen.getByText('move-blog.md')).toBeInTheDocument();
+    expect(screen.getByText('ship.md')).toBeInTheDocument();
+    // a plan is approved in the viewer, not marked reviewed from the list
+    fireEvent.click(screen.getByRole('button', { name: 'Options for move-blog.md' }));
+    await screen.findByRole('menuitem', { name: 'Download' });
+    expect(screen.queryByRole('menuitem', { name: /Mark as/ })).toBeNull();
+  });
+
   test('review toggle calls the API and refetches the list', async () => {
     await setup();
     api.reviewDocument.mockResolvedValue(gen({ reviewed: true }));

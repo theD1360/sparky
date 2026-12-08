@@ -64,6 +64,7 @@ from servers.chat.routes import (
     scheduled_tasks_router,
     self_model_router,
     documents_router,
+    skills_router,
     attachments_router,
     brain_router,
     user_management_router,
@@ -1302,6 +1303,10 @@ app.include_router(oauth_apps_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(self_model_router)
 app.include_router(documents_router)
+app.include_router(skills_router)
+from servers.chat.routes.plans import router as plans_router  # noqa: E402
+
+app.include_router(plans_router)
 app.include_router(attachments_router)
 app.include_router(brain_router)
 

@@ -5,7 +5,7 @@ context objects, and type definitions used throughout the middleware system.
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Awaitable, Callable, Optional, Union
 
@@ -44,6 +44,8 @@ class MessageContext:
     skip_model: bool = False  # If True, skip sending to model entirely
     response: Optional[str] = None  # Direct response (if skip_model is True)
     bot_instance: Optional[Any] = None  # Reference to bot for accessing methods
+    # Skills the user pinned with ``/skill-name``: their SKILL.md joins the turn
+    pinned_skills: list = field(default_factory=list)
 
 
 @dataclass

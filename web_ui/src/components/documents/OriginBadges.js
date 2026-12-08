@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Chip, Tooltip } from '@mui/material';
 import { alpha } from '@mui/material/styles';
+import { PlanStatusChip, planStatusLabel } from '../planning/PlanParts';
 
 /** "Written by Sparky" (and "Unreviewed" in a warning tone) for documents Sparky saved; nothing for uploads. */
 export function OriginBadges({ item }) {
@@ -17,7 +18,11 @@ export function OriginBadges({ item }) {
   return (
     <>
       <Chip size="small" variant="outlined" label="Written by Sparky" />
-      {item.reviewed === false && <Chip size="small" color="warning" variant="outlined" label="Unreviewed" />}
+      {item.kind === 'plan' ? (
+        <PlanStatusChip status={item.plan_status || 'draft'} />
+      ) : (
+        item.reviewed === false && <Chip size="small" color="warning" variant="outlined" label="Unreviewed" />
+      )}
     </>
   );
 }
@@ -25,6 +30,10 @@ export function OriginBadges({ item }) {
 /** The single compact status for a list row or hit, or null (plain uploads have none). */
 export function originLabel(item) {
   if (!item) return null;
+  if (item.kind === 'plan') {
+    const status = item.plan_status || 'draft';
+    return { text: `Plan · ${planStatusLabel(status)}`, warn: status === 'draft', tip: status === 'draft' ? 'Not used as a source until you approve it' : undefined };
+  }
   if (item.source === 'generated') {
     return item.reviewed === false ? { text: 'Sparky · Unreviewed', warn: true } : { text: 'Sparky' };
   }

@@ -876,7 +876,7 @@ def _chat_segments(
     out: List[_Segment] = []
     for i, m in enumerate(messages):
         role = _message_role(m)
-        if role not in ("human", "ai") or is_turn_note(m):
+        if role not in ("human", "ai") or is_turn_note(m) or _is_skill_pin(m):
             continue
         body = _message_text(m)
         if not body:
@@ -1006,9 +1006,17 @@ def research_user_text(messages: Sequence[Any]) -> str:
     return question
 
 
+def _is_skill_pin(message: Any) -> bool:
+    """A pinned skill's SKILL.md (``/skill-name``): guidance, never learned as a fact."""
+    kwargs = getattr(message, "additional_kwargs", None)
+    if kwargs is None and isinstance(message, dict):
+        kwargs = message.get("additional_kwargs")
+    return isinstance(kwargs, dict) and bool(kwargs.get("skill"))
+
+
 def _is_skipped_message(message: Any) -> bool:
-    """Summaries and turn notes (``[This turn was cancelled ...]``) are not content."""
-    return _is_summary_message(message) or is_turn_note(message)
+    """Summaries, turn notes (``[This turn was cancelled ...]``) and pinned skills are not content."""
+    return _is_summary_message(message) or is_turn_note(message) or _is_skill_pin(message)
 
 
 def _is_summary_message(message: Any) -> bool:
@@ -1835,7 +1843,7 @@ class GraphCompiler:
             (
                 m
                 for m in all_messages
-                if _message_role(m) == "human" and not is_turn_note(m) and _message_text(m)
+                if _message_role(m) == "human" and not is_turn_note(m) and not _is_skill_pin(m) and _message_text(m)
             ),
             None,
         )

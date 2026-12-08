@@ -38,9 +38,11 @@ import { useAuth } from '../auth/AuthProvider';
 import { ConfirmDialog } from '../common';
 import ConnectedAppsPane from './ConnectedAppsPane';
 import ToolsPane from '../settings/ToolsPane';
+import SkillsPane from '../settings/SkillsPane';
 
-const SECTIONS = ['General', 'Appearance', 'Tools', 'Connected apps', 'Privacy'];
-const CONNECTED_APPS_TAB = 3;
+const SECTIONS = ['General', 'Appearance', 'Tools', 'Skills', 'Connected apps', 'Privacy'];
+const SKILLS_TAB = 3;
+const CONNECTED_APPS_TAB = 4;
 
 const SPEECH_LANGUAGES = [
   ['en-US', 'English (US)'],
@@ -556,6 +558,8 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
 
   const renderTools = () => <ToolsPane enabled={isOpen && currentTab === 2} />;
 
+  const renderSkills = () => <SkillsPane enabled={isOpen && currentTab === SKILLS_TAB} />;
+
   const renderPrivacy = () => (
     <Box>
       <SettingRow
@@ -604,7 +608,7 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
 
   const renderConnectedApps = () => <ConnectedAppsPane enabled={isOpen && currentTab === CONNECTED_APPS_TAB} />;
 
-  const panes = [renderGeneral, renderAppearance, renderTools, renderConnectedApps, renderPrivacy];
+  const panes = [renderGeneral, renderAppearance, renderTools, renderSkills, renderConnectedApps, renderPrivacy];
 
   /* ---------------------------------------------------------------- voices dialog */
 

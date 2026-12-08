@@ -6,8 +6,9 @@ chunked, embedded and stored as the caller's PRIVATE document; the original byte
 disk too (``knowledge_graph/document_files.py``). The same file (same bytes) uploaded again is a
 no-op (``status: "unchanged"``, the document is not moved). Returns ``id``, ``filename``,
 ``status`` (``created`` | ``unchanged``), ``chunks`` and ``collection_id``.
-``GET /api/documents[?collection_id=<id>|unsorted]``: the caller's documents (id, filename,
-chunks, chars, uploaded_at, collection_id, stored, bytes, ext).
+``GET /api/documents[?collection_id=<id>|unsorted][&source=...][&kind=plan]``: the caller's documents
+(id, filename, chunks, chars, uploaded_at, collection_id, stored, bytes, ext, source, reviewed, kind).
+``kind`` is ``"plan"`` for a plan (see ``routes/plans.py``; also ``plan_status`` and ``steps``), else null.
 ``GET /api/documents/{id}``: one of the caller's OWN documents (the list fields) plus its
 ``passages`` (``index``, ``passage`` = index + 1, ``heading``, ``text``), in order; 404 otherwise.
 ``PATCH /api/documents/{id}`` ``{"collection_id": str|null}``: move a document; returns the item.
@@ -128,7 +129,7 @@ def _collection_item(c: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _document_item(r: Dict[str, Any]) -> Dict[str, Any]:
-    return {
+    item = {
         "id": str(r["id"]),
         "filename": r["filename"],
         "chunks": r["chunks"],
@@ -142,7 +143,18 @@ def _document_item(r: Dict[str, Any]) -> Dict[str, Any]:
         "reviewed": r.get("reviewed"),
         "kept": r.get("kept"),
         "chat_id": r.get("chat_id"),
+        "kind": r.get("kind") or None,
     }
+    if item["kind"] == "plan":  # plans also carry their state
+        item["plan_status"] = r.get("plan_status") or "draft"
+        item["steps"] = _plan_steps(r)
+    return item
+
+
+def _plan_steps(r: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from knowledge_graph.plans import plan_view
+
+    return plan_view(r)["steps"]
 
 
 def _clean_name(raw: str) -> str:
@@ -284,6 +296,7 @@ async def upload_document(
 async def list_documents(
     collection_id: Optional[str] = Query(None),
     source: Optional[str] = Query(None, pattern="^(uploaded|generated|chat_upload)$"),
+    kind: Optional[str] = Query(None, pattern="^plan$"),
     current_user: User = Depends(get_current_active_user),
 ) -> List[Dict[str, Any]]:
     store = _store()
@@ -291,7 +304,7 @@ async def list_documents(
     scope = await _filter(store, uid, collection_id)
     return [
         _document_item(r)
-        for r in await store.list_documents(uid, collection=scope, source=source)
+        for r in await store.list_documents(uid, collection=scope, source=source, kind=kind)
     ]
 
 
@@ -406,6 +419,8 @@ async def review_document(
         raise HTTPException(status_code=404, detail="Document not found")
     if doc.get("source") != "generated":
         raise HTTPException(status_code=422, detail="Only documents written by Sparky can be reviewed")
+    if doc.get("kind") == "plan":
+        raise HTTPException(status_code=422, detail="Approve a plan with POST /api/plans/{id}/approve")
     await store.set_document_reviewed(uid, parsed, body.reviewed)
     row = await store.get_document(uid, parsed)
     if row is None:
