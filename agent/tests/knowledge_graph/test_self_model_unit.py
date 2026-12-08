@@ -1383,6 +1383,24 @@ async def test_a_trusted_turn_does_not_taint_and_does_not_clear_an_earlier_taint
     assert not bot._self_writes_allowed()
 
 
+def test_every_taint_call_site_asks_whether_the_client_is_trusted():
+    """Regression: the send path tainted every MCP turn with a raw ``kind == "mcp"``
+    check, so a trusted client's chat was still tainted. Each call site must be
+    guarded by ``_is_mcp_source()`` (which re-derives trust from the env)."""
+    import inspect
+    import re
+
+    from sparky import agent_orchestrator
+
+    src = inspect.getsource(agent_orchestrator)
+    calls = [m.start() for m in re.finditer(r"await self\._taint_self_evidence\(\)", src)]
+    assert calls
+    for pos in calls:
+        guard = src[:pos].rsplit("\n", 2)[-2]
+        assert "self._is_mcp_source()" in guard, guard
+    assert 'get("kind") == "mcp"' not in src
+
+
 class _TaintStore:
     def __init__(self, fail=False):
         self.fail, self.marked = fail, []

@@ -1238,7 +1238,7 @@ class AgentOrchestrator:
             # Store file_id temporarily for use by event handlers
             self._current_file_id = await self._checked_file_id(file_id)
             self._current_source = source
-            if isinstance(source, dict) and source.get("kind") == "mcp":
+            if self._is_mcp_source():  # untrusted MCP client only (sparky.mcp_trust)
                 await self._taint_self_evidence()
 
             # Research mode is decided before middlewares so `/research` is not
