@@ -250,6 +250,8 @@ The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000)
 
 The document catalog (the user's collections with counts and up to 40 newest document names, never passage text; `SPARKY_DOCUMENT_CATALOG_TTL_SECONDS`, default 120, is its Redis cache fallback) sits after the self block and is capped at 1500 characters of its own. Names are single-lined, stripped of control characters and backticks and capped at 80 characters, under a header that says they are data. It is cached per user in Redis under a version counter that every store method adding, removing, moving, reviewing or keeping a document bumps. See [Documents](../user-guide/documents.md#what-sparky-sees-of-your-library).
 
+When the chat is running a plan (or finished one in the last ten minutes), an **Active plan** section follows the catalog: title, status, steps done, the completed steps with their latest run-log note (160 characters each), the current step and the pending ones, capped at 1500 characters of its own. It is read fresh every turn (no cache), cleaned like the catalog names and labelled as data. See [Plans](../user-guide/plans.md#the-run-log).
+
 ### The `self` namespace
 
 Sparky keeps a model of himself **per user**: what he has learned about himself

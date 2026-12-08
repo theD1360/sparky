@@ -43,6 +43,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_APPROVAL_TTL_SECONDS` | `600` | Seconds a pending approval waits before it expires. |
 | `SPARKY_MAX_TOOL_CALLS` | `200` | Tool calls per run of the main agent. `0` turns the limit off. |
 | `SPARKY_MAX_MODEL_CALLS` | `150` | Model calls per run of the main agent. `0` turns it off. |
+| `SPARKY_MAKE_PLAN_RESEARCH_BUDGET` | `6` | Tool calls a `/make-plan` turn may make before `save_plan` (a sub-agent counts as one). After that, other tools are refused until the plan is saved. `0` allows no research. |
 | `SPARKY_SUBAGENT_MAX_TOOL_CALLS` | `60` | Tool calls per sub-agent run. |
 | `SPARKY_SUBAGENT_MAX_MODEL_CALLS` | `40` | Model calls per sub-agent run. |
 | `SPARKY_TURN_TIMEOUT_SECONDS` | `1800` | Time limit of an interactive chat turn. `0` removes it. Does not apply to MCP `send_message` turns. |

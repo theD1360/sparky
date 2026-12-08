@@ -128,7 +128,7 @@ KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 MEMORY_CONTROL_TOOL_NAMES = (
     "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views",
     "outside_view", "grounding_report", "search_documents", "save_document",
-    "save_plan", "update_plan_text", "list_documents", "get_document", "delete_document",
+    "save_plan", "update_plan_text", "note_plan_step", "list_documents", "get_document", "delete_document",
 )
 # The only memory/document tools a sub-agent (``general-purpose``) is given: read-only, exact
 # names. They act for the chat's owner through the same ContextVars as the main agent's
@@ -2190,8 +2190,8 @@ SAVE_PLAN_DESCRIPTION = (
     "Save a plan as a DRAFT in the user's document store: use it when the user asks you to "
     "plan something (the /make-plan command does), after you have researched the problem. "
     "`title` (1-120 characters), `goal` (what done looks like, up to 2,000 characters), "
-    "`steps` (a list of short, concrete steps, one action each, in order; at most 50, each "
-    "up to 300 characters; no numbering and no 'Step 1:' style prefix, start with the action), optional `approach`, `risks` and `success_criteria` "
+    "`steps` (a list of short, concrete, atomic steps, one action each, in order; at most 50, each "
+    "up to 300 characters; no numbering and no 'Step 1:' style prefix, start with the action), optional `approach`, `risks` (put open questions here) and `success_criteria` "
     "(markdown) and an optional collection NAME (default: the 'Plans' collection, created on "
     "first use). The tool writes the markdown itself, so every plan has the same shape. The "
     "plan is a draft: the chat shows a plan card and the user approves it before it can run; "
@@ -2210,6 +2210,19 @@ UPDATE_PLAN_DESCRIPTION = (
     "approved version stays the one that runs until the user approves the new one. Steps you keep "
     "(even reworded) keep their progress; steps you add start pending; steps you leave out are dropped. "
     "Do not carry the change out yourself and do not call write_todos for it."
+)
+
+NOTE_PLAN_STEP_DESCRIPTION = (
+    "Track the plan this chat is running (/execute-plan) one step at a time; use it instead of write_todos for "
+    "plan steps. When you finish a step call it with status completed (or skipped) and what you found or changed (files, values, "
+    "decisions, anything a later step needs) in one short paragraph of at most 500 characters; one call per "
+    "step is enough, and status in_progress (with a note of what you will do) is only for a step that will "
+    "take several turns. The status and "
+    "the note are saved to the plan, shown in the chat's Progress list, kept across turns and chat resumes, "
+    "and the active plan with its notes is shown to you every turn. `step` is the step id (such as s3, as "
+    "shown in the active plan) or its exact text. `status` is completed, skipped or in_progress (empty keeps "
+    "the step's status); when every step is completed or skipped the plan is done. Not for general facts about "
+    "the user (use remember) and not for chats without a plan: it says so when none is running."
 )
 
 NODE_DESCRIPTION = (
@@ -2485,6 +2498,19 @@ def build_memory_tools(
             delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
         )
 
+    async def note_plan_step(step: str, note: str, status: str = "") -> str:
+        from knowledge_graph import plan_log as _plan_log
+        from knowledge_graph import plans as _plans
+
+        # an unattended plan run has no CURRENT_USER_ID but its owner's plan (same as the todo sync)
+        user_id = CURRENT_USER_ID.get() or _plans.CURRENT_PLAN_USER.get()
+        st = store or _default_store()
+        thread_id = CURRENT_THREAD_ID.get()
+        return await _plan_log.note_step(
+            st, user_id, thread_id, step, note, status,
+            delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
+        )
+
     tools = [
         StructuredTool.from_function(
             coroutine=search_knowledge,
@@ -2534,6 +2560,10 @@ def build_memory_tools(
         # an edit of a plan is a new draft version the user approves
         StructuredTool.from_function(
             coroutine=update_plan_text, name="update_plan_text", description=UPDATE_PLAN_DESCRIPTION
+        ),
+        # a note on a step of the plan this chat runs (also allowed in unattended plan runs)
+        StructuredTool.from_function(
+            coroutine=note_plan_step, name="note_plan_step", description=NOTE_PLAN_STEP_DESCRIPTION
         ),
     ]
     if reflect:

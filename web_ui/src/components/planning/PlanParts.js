@@ -13,11 +13,12 @@ export const PLAN_STATUS_LABEL = {
   in_progress: 'In progress',
   done: 'Done',
   abandoned: 'Abandoned',
+  superseded: 'Superseded',
 };
 
 const STEP_LABEL = { pending: 'Pending', in_progress: 'In progress', completed: 'Completed', skipped: 'Skipped' };
 
-const STATUS_COLOR = { draft: 'warning', approved: 'info', in_progress: 'primary', done: 'success', abandoned: 'default' };
+const STATUS_COLOR = { draft: 'warning', approved: 'info', in_progress: 'primary', done: 'success', abandoned: 'default', superseded: 'default' };
 
 export const planStatusLabel = (status) => PLAN_STATUS_LABEL[status] || 'Draft';
 

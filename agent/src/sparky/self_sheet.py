@@ -35,6 +35,8 @@ import types
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
+from sparky import plan_budget as _plan_budget
+
 SHEET_RELATIVE_PATH = "docs/reference/how-sparky-works.md"
 # What the per-turn Runtime lines show the model: the path as ``read_file`` takes it
 # (``/`` is the workspace root, see ``sparky.workspace_paths``).
@@ -663,11 +665,22 @@ def _my_memory() -> List[str]:
         "Plans (`save_plan`): a plan is a document of kind plan that I write as a draft from structured fields "
         "(title, goal, steps, and optionally approach, risks, success criteria). The user approves it before it "
         "can run, and only then is it a source for `search_documents`. `/execute-plan <name>` runs an approved "
-        "plan in the chat: I call `write_todos` with its steps word for word and keep that list current, and the "
-        "app saves each step's status to the plan from those calls. Extra todos stay in the chat. I cannot change "
+        "plan in the chat: I track its steps with `note_plan_step(step, note, status)` only, marking a step "
+        "`in_progress` when I start it and `completed` or `skipped` with a note when done, and the app saves that "
+        "to the plan and shows it in the chat's Progress list (`write_todos` is optional, for extra tasks that "
+        "are not plan steps; a todo with a step's exact text still syncs). A note is up to 500 characters, "
+        "kept as the step's latest note and in the plan's run log (last 200 "
+        "entries; `get_document` shows the steps' notes and the last 20 entries, the viewer and "
+        "`GET /api/plans/{id}` the log). While a chat runs a plan every turn's context carries an Active plan section "
+        "(done steps with their notes, the current step, pending steps; about 1,500 characters, as data). "
+        "`note_plan_step` works only in the chat running the plan (also in a scheduled run), never in a delegate "
+        "chat or for sub-agents. I cannot change "
         "an approved plan: `update_plan_text` saves my edit as a new draft version the user approves (the approved "
         "version keeps running until then; progress carries over by step id). A scheduled task can run an approved "
         "plan unattended with `/execute-plan <id>`: a draft is never run, and nobody can approve anything.",
+        f"`/make-plan` works in phases (discovery, validation, drafting) with a research budget of "
+        f"{_plan_budget.DEFAULT_BUDGET} tool calls before `save_plan` ({_env('SPARKY_MAKE_PLAN_RESEARCH_BUDGET', _plan_budget)}; "
+        "a sub-agent counts as one): past it other tools are refused until I save.",
         "",
     ]
     return lines
