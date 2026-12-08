@@ -179,3 +179,15 @@ test('editing sends only the changed fields: never enabled, schedule only when c
   await waitFor(() => expect(api.updateScheduledTask).toHaveBeenCalled());
   expect(api.updateScheduledTask).toHaveBeenCalledWith('t1', { name: 'Renamed' });
 });
+
+test('"Schedule..." on a plan opens the new-task dialog prefilled with the plan command, once', async () => {
+  api.fetchScheduledTasks.mockResolvedValue({ tasks: [task()] });
+  renderPage({ pathname: '/tasks', state: { newTask: { name: 'Run plan: Move the blog', prompt: '/execute_plan 3f6b8c1e-1a2b' } } });
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByLabelText(/^Name/)).toHaveValue('Run plan: Move the blog');
+  expect(within(dialog).getByLabelText(/What should Sparky do/)).toHaveValue('/execute_plan 3f6b8c1e-1a2b');
+  expect(within(dialog).getByText(/Runs an approved plan with nobody to approve anything/)).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.queryByRole('dialog')).toBeNull(); // the router state was dropped: it does not open again
+});

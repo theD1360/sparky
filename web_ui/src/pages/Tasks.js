@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Typography } from '@mui/material';
 import { Add as AddIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../components/common';
@@ -26,6 +26,8 @@ function Tasks({ onOpenChat }) {
   const { user } = useAuth();
   const userId = (user && user.id) || null;
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
   const { tasks, isPending, isError, error, refetch } = useScheduledTasks();
   const feed = useScheduledTaskRunFeed();
   const toggle = useToggleScheduledTask();
@@ -57,6 +59,15 @@ function Tasks({ onOpenChat }) {
       setSearchParams(next, { replace: true });
     }
   }, [searchParams, setSearchParams, openNew]);
+
+  // "Schedule..." on a plan arrives as router state ({ newTask: { name, prompt } }): open the dialog prefilled
+  // once, then drop the state so a reload or Back does not open it again.
+  const newTask = location.state && location.state.newTask;
+  useEffect(() => {
+    if (!newTask) return;
+    openNew(newTask);
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, [newTask, openNew, navigate, location.pathname, location.search]);
 
   const fail = (e, fallback) => setActionError((e && (e.detail || e.message)) || fallback);
 

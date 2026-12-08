@@ -572,6 +572,21 @@ const PLANS = '/api/plans';
  */
 export const fetchPlan = async (id) => apiRequest(`${PLANS}/${encodeURIComponent(id)}`, { fallback: 'Failed to load the plan' });
 
+/**
+ * Versions. `fetchPlan` of any version id answers with that version (`is_latest`, `latest_id`, `version`, `version_count`,
+ * `plan_id`, `author`, `note`, and `proposal`: a change Sparky proposed that waits for approval, or null); a proposed
+ * change has `proposed_for` (the version it would replace). It also returns `approach`, `risks` and `success_criteria`.
+ */
+export const fetchPlanVersions = async (id) =>
+  apiRequest(`${PLANS}/${encodeURIComponent(id)}/versions`, { fallback: 'Failed to load the versions' });
+
+/**
+ * Edit a plan (its latest version): `body` is { steps: [{ id?, text }], title?, goal?, approach?, risks?,
+ * success_criteria?, note? }. Makes a new version and resolves with it (a new id).
+ */
+export const updatePlan = async (id, body) =>
+  apiRequest(`${PLANS}/${encodeURIComponent(id)}`, { method: 'PUT', body, fallback: 'Could not save the plan' });
+
 /** The plan a chat is running now (an array of zero or one plan). */
 export const fetchChatPlans = async (chatId) =>
   apiRequest(`${PLANS}?chat_id=${encodeURIComponent(chatId)}`, { fallback: 'Failed to load the plan' });
