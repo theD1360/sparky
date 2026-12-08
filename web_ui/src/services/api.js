@@ -823,3 +823,78 @@ export const deleteAdminRole = async (roleId) =>
  */
 export const fetchGrounding = async (days = 7) =>
   apiRequest(`/api/self-model/grounding?days=${encodeURIComponent(days)}`, { fallback: 'Failed to load the grounding record' });
+
+/** Teams (the signed-in user's own), members and team invites. */
+const TEAMS = '/api/teams';
+const teamPath = (id) => `${TEAMS}/${enc(id)}`;
+
+export const fetchMyTeams = async () => apiRequest(TEAMS, { fallback: 'Failed to load teams' });
+
+/** Team-scope roles, for pickers (any signed-in user). */
+export const fetchTeamRoles = async () => apiRequest(`${TEAMS}/roles`, { fallback: 'Failed to load team roles' });
+
+export const createTeam = async (body) => apiRequest(TEAMS, { method: 'POST', body, fallback: 'Failed to create team' });
+
+export const fetchTeam = async (id) => apiRequest(teamPath(id), { fallback: 'Failed to load team' });
+
+export const updateTeam = async (id, body) =>
+  apiRequest(teamPath(id), { method: 'PATCH', body, fallback: 'Failed to save team' });
+
+export const deleteTeam = async (id) => apiRequest(teamPath(id), { method: 'DELETE', fallback: 'Failed to delete team' });
+
+export const fetchTeamMembers = async (id) =>
+  apiRequest(`${teamPath(id)}/members`, { fallback: 'Failed to load members' });
+
+/** `body`: { user (username or email), role_id }. */
+export const addTeamMember = async (id, body) =>
+  apiRequest(`${teamPath(id)}/members`, { method: 'POST', body, fallback: 'Failed to add member' });
+
+export const changeTeamMemberRole = async (id, userId, roleId) =>
+  apiRequest(`${teamPath(id)}/members/${enc(userId)}`, {
+    method: 'PATCH',
+    body: { role_id: roleId },
+    fallback: 'Failed to change role',
+  });
+
+/** Remove a member, or leave the team when `userId` is yourself. */
+export const removeTeamMember = async (id, userId) =>
+  apiRequest(`${teamPath(id)}/members/${enc(userId)}`, { method: 'DELETE', fallback: 'Failed to remove member' });
+
+export const fetchTeamInvites = async (id) =>
+  apiRequest(`${teamPath(id)}/invites`, { fallback: 'Failed to load invitations' });
+
+/** `body`: { team_role_id?, expires_in_days?, max_uses?, note? }. Resolves with the invite plus its one-time `token` and `link`. */
+export const createTeamInvite = async (id, body) =>
+  apiRequest(`${teamPath(id)}/invites`, { method: 'POST', body, fallback: 'Failed to create invitation' });
+
+export const revokeTeamInvite = async (id, inviteId) =>
+  apiRequest(`${teamPath(id)}/invites/${enc(inviteId)}`, { method: 'DELETE', fallback: 'Failed to revoke invitation' });
+
+/** Admin: every team, server settings and site invitations. */
+export const fetchAdminTeams = async () => apiRequest('/api/admin/teams', { fallback: 'Failed to load teams' });
+
+export const fetchAdminInvites = async () => apiRequest('/api/admin/invites', { fallback: 'Failed to load invitations' });
+
+/** `body`: { team_id?, team_role_id?, site_role?, expires_in_days?, max_uses?, note? }. */
+export const createAdminInvite = async (body) =>
+  apiRequest('/api/admin/invites', { method: 'POST', body, fallback: 'Failed to create invitation' });
+
+export const revokeAdminInvite = async (inviteId) =>
+  apiRequest(`/api/admin/invites/${enc(inviteId)}`, { method: 'DELETE', fallback: 'Failed to revoke invitation' });
+
+/** { registration_mode: 'open' | 'invite', team_creation: 'everyone' | 'admins' } */
+export const fetchAdminSettings = async () => apiRequest('/api/admin/settings', { fallback: 'Failed to load settings' });
+
+export const updateAdminSettings = async (body) =>
+  apiRequest('/api/admin/settings', { method: 'PUT', body, fallback: 'Failed to save settings' });
+
+/** Public: { status, team_name, invited_by }. */
+export const fetchInvitePreview = async (token) =>
+  apiRequest(`/api/invites/${enc(token)}`, { fallback: 'Failed to load the invitation' });
+
+export const acceptInvite = async (token) =>
+  apiRequest(`/api/invites/${enc(token)}/accept`, { method: 'POST', fallback: 'Failed to accept the invitation' });
+
+/** Public: { mode: 'open' | 'invite', first_user }. */
+export const fetchRegistration = async () =>
+  apiRequest('/api/auth/registration', { fallback: 'Failed to load sign-up settings' });

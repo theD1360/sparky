@@ -39,6 +39,7 @@ async def _send_event(connection_manager: Any, event: ResourceEvent) -> int:
             uid
             for uid in list(connection_manager.active_connections.keys())
             if ADMIN_ROLE in connection_manager.user_roles.get(uid, ())
+            or getattr(connection_manager, "user_permissions", {}).get(uid)
         ]
     else:
         recipients = [event.user_id] if event.user_id else []

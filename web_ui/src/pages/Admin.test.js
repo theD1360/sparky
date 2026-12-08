@@ -53,7 +53,7 @@ test('the admin role (all permissions) sees every section', () => {
   renderAt('/admin/users', [
     'users.view', 'users.manage', 'roles.manage', 'mcp.manage', 'skills.manage', 'settings.manage', 'system.view',
   ]);
-  expect(linkNames()).toEqual(['Users', 'Roles', 'MCP servers', 'Skills', 'Environment variables', 'System']);
+  expect(linkNames()).toEqual(['Users', 'Roles', 'MCP servers', 'Skills', 'Settings', 'System']);
 });
 
 test('/admin redirects to the first section the user may see', () => {

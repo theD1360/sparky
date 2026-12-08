@@ -13,7 +13,8 @@ import {
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import { useAuth } from './AuthProvider';
-import { useNavigate, useLocation, Link as RouterLink } from 'react-router-dom';
+import { useNavigate, useLocation, useSearchParams, Link as RouterLink } from 'react-router-dom';
+import { useRegistrationInfo } from '../../query/hooks/useTeams';
 import { SparkMark } from '../common';
 
 const Register = () => {
@@ -28,6 +29,13 @@ const Register = () => {
   const { register } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const inviteToken = searchParams.get('invite') || '';
+  const registration = useRegistrationInfo();
+  // Invite-only sign-up: no form without an invitation (the first account is always allowed; the server decides).
+  const byInvitation = Boolean(
+    registration.data && registration.data.mode === 'invite' && !registration.data.first_user && !inviteToken
+  );
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -47,13 +55,16 @@ const Register = () => {
 
     setLoading(true);
 
-    const result = await register(username, email, password);
+    const result = await register(username, email, password, inviteToken);
     setLoading(false);
 
     if (result.success) {
       // Redirect to login
       navigate('/login', {
-        state: { message: 'Registration successful. Please login.', from: location.state && location.state.from },
+        state: {
+          message: 'Registration successful. Please login.',
+          from: inviteToken ? '/chat' : location.state && location.state.from,
+        },
       });
     } else {
       setError(result.error || 'Registration failed');
@@ -86,12 +97,24 @@ const Register = () => {
           Create your account
         </Typography>
 
+        {byInvitation ? (
+          <Alert severity="info" sx={{ mb: 2 }}>
+            <Typography component="h2" sx={{ fontSize: 16, fontWeight: 600 }}>
+              Sign-up is by invitation
+            </Typography>
+            <Typography sx={{ fontSize: 14 }}>
+              Ask an administrator for an invitation link, then open it to create your account.
+            </Typography>
+          </Alert>
+        ) : null}
+
         {error && (
           <Alert severity="error" sx={{ mb: 2 }}>
             {error}
           </Alert>
         )}
 
+        {byInvitation ? null : (
         <Box component="form" onSubmit={handleSubmit}>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <TextField
@@ -180,6 +203,7 @@ const Register = () => {
             </Button>
           </Box>
         </Box>
+        )}
 
         <Box sx={{ mt: 3, display: 'flex', flexDirection: 'column', gap: 1 }}>
           <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>

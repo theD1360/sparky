@@ -39,11 +39,13 @@ import { ConfirmDialog } from '../common';
 import ConnectedAppsPane from './ConnectedAppsPane';
 import ToolsPane from '../settings/ToolsPane';
 import SkillsPane from '../settings/SkillsPane';
+import TeamsPane from '../settings/TeamsPane';
 import { useNavigate } from 'react-router-dom';
 
-const SECTIONS = ['General', 'Appearance', 'Tools', 'Skills', 'Connected apps', 'Privacy'];
+const SECTIONS = ['General', 'Appearance', 'Tools', 'Skills', 'Connected apps', 'Teams', 'Privacy'];
 const SKILLS_TAB = 3;
 const CONNECTED_APPS_TAB = 4;
+const TEAMS_TAB = 5;
 
 const SPEECH_LANGUAGES = [
   ['en-US', 'English (US)'],
@@ -618,7 +620,9 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
 
   const renderConnectedApps = () => <ConnectedAppsPane enabled={isOpen && currentTab === CONNECTED_APPS_TAB} />;
 
-  const panes = [renderGeneral, renderAppearance, renderTools, renderSkills, renderConnectedApps, renderPrivacy];
+  const renderTeams = () => <TeamsPane enabled={isOpen && currentTab === TEAMS_TAB} />;
+
+  const panes = [renderGeneral, renderAppearance, renderTools, renderSkills, renderConnectedApps, renderTeams, renderPrivacy];
 
   /* ---------------------------------------------------------------- voices dialog */
 

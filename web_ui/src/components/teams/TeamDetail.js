@@ -1,0 +1,351 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Box,
+  Button,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { Add as AddIcon, ArrowBack as ArrowBackIcon, Delete as DeleteIcon, ExitToApp as LeaveIcon } from '@mui/icons-material';
+import { ConfirmDialog } from '../common';
+import { announce } from '../chat/announce';
+import { useAuth } from '../auth/AuthProvider';
+import {
+  useAddTeamMember,
+  useChangeTeamMemberRole,
+  useCreateTeamInvite,
+  useDeleteTeam,
+  useRemoveTeamMember,
+  useRevokeTeamInvite,
+  useTeam,
+  useTeamInvites,
+  useTeamMembers,
+  useTeamRoles,
+  useUpdateTeam,
+} from '../../query/hooks/useTeams';
+import { ActionMessage, EmptyRow, LoadError, Loading, errorText, tableSx } from '../admin/adminUi';
+import CreateInviteDialog from './CreateInviteDialog';
+import { InvitesTable } from './inviteUi';
+
+const Heading = ({ children, action }) => (
+  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, pt: 3, pb: 1 }}>
+    <Typography component="h3" sx={{ fontSize: 16, fontWeight: 600 }}>
+      {children}
+    </Typography>
+    {action}
+  </Box>
+);
+
+/** A team role is within reach when every permission it grants is one the viewer holds in this team. */
+export const withinReach = (role, myPermissions) =>
+  Boolean(role) && (role.permissions || []).every((p) => myPermissions.includes(p));
+
+/**
+ * One team: settings, members and invitations, each gated by the viewer's team permissions
+ * (`my_permissions` from the server; the server enforces them again). `onBack` returns to the list;
+ * `onGone` runs after the viewer leaves or deletes the team.
+ */
+export default function TeamDetail({ teamId, onBack, onGone }) {
+  const { user } = useAuth();
+  const teamQuery = useTeam(teamId);
+  const team = teamQuery.data;
+  const perms = (team && team.my_permissions) || [];
+  const can = (p) => perms.includes(p);
+  const membersQuery = useTeamMembers(teamId);
+  const invitesQuery = useTeamInvites(teamId, { enabled: can('team.invites.manage') });
+  const { roles } = useTeamRoles();
+  const rolesById = useMemo(() => Object.fromEntries(roles.map((r) => [r.id, r])), [roles]);
+
+  const update = useUpdateTeam();
+  const addMember = useAddTeamMember();
+  const changeRole = useChangeTeamMemberRole();
+  const removeMember = useRemoveTeamMember();
+  const createInvite = useCreateTeamInvite();
+  const revokeInvite = useRevokeTeamInvite();
+  const deleteTeam = useDeleteTeam();
+
+  const [form, setForm] = useState({ name: '', description: '' });
+  const [newMember, setNewMember] = useState({ user: '', roleId: '' });
+  const [message, setMessage] = useState(null);
+  const [confirm, setConfirm] = useState(null); // { kind: 'remove' | 'leave' | 'delete', member? }
+  const [inviting, setInviting] = useState(false);
+
+  useEffect(() => {
+    if (team) setForm({ name: team.name, description: team.description || '' });
+  }, [team]);
+  useEffect(() => {
+    if (roles.length && !newMember.roleId) {
+      const member = roles.find((r) => r.name === 'member') || roles[0];
+      setNewMember((m) => ({ ...m, roleId: member.id }));
+    }
+  }, [roles, newMember.roleId]);
+
+  const run = async (action, okText, fallback) => {
+    setMessage(null);
+    try {
+      const result = await action();
+      if (okText) announce(okText);
+      return result === undefined ? true : result;
+    } catch (e) {
+      setMessage({ ok: false, text: errorText(e, fallback) });
+      return false;
+    }
+  };
+
+  if (teamQuery.isError && !team) {
+    return <LoadError error={teamQuery.error} fallback="Failed to load the team" onRetry={() => teamQuery.refetch()} />;
+  }
+  if (!team) return <Loading label="Loading team" />;
+
+  const members = membersQuery.members;
+  const ownerCount = members.filter((m) => rolesById[m.role_id] && rolesById[m.role_id].name === 'owner' && rolesById[m.role_id].builtin).length;
+  const isMember = Boolean(team.my_role);
+
+  const handleSave = () =>
+    run(() => update.mutateAsync({ id: teamId, body: { name: form.name, description: form.description } }), 'Team saved', 'Failed to save team');
+
+  const handleAdd = async () => {
+    if (!newMember.user.trim()) return;
+    const ok = await run(
+      () => addMember.mutateAsync({ teamId, user: newMember.user.trim(), roleId: newMember.roleId }),
+      'Member added',
+      'Failed to add member'
+    );
+    if (ok) setNewMember((m) => ({ ...m, user: '' }));
+  };
+
+  const handleConfirm = async () => {
+    const { kind, member } = confirm;
+    let ok;
+    if (kind === 'delete') {
+      ok = await run(() => deleteTeam.mutateAsync(teamId), `${team.name} deleted`, 'Failed to delete team');
+    } else {
+      const userId = kind === 'leave' ? user.id : member.user_id;
+      ok = await run(
+        () => removeMember.mutateAsync({ teamId, userId }),
+        kind === 'leave' ? `Left ${team.name}` : `${member.username} removed`,
+        kind === 'leave' ? 'Failed to leave team' : 'Failed to remove member'
+      );
+    }
+    setConfirm(null);
+    if (ok && (kind === 'delete' || kind === 'leave') && onGone) onGone();
+  };
+
+  const confirmBusy = removeMember.isPending || deleteTeam.isPending;
+  const copy = {
+    delete: { title: `Delete ${team.name}?`, message: 'The team, its members and its invitations are removed. This can\'t be undone.', label: 'Delete' },
+    leave: { title: `Leave ${team.name}?`, message: 'You lose access to the team until someone adds you again.', label: 'Leave' },
+    remove: { title: confirm && confirm.member ? `Remove ${confirm.member.username}?` : '', message: 'They lose access to the team.', label: 'Remove' },
+  }[confirm ? confirm.kind : 'remove'];
+
+  return (
+    <Box>
+      {onBack ? (
+        <Button startIcon={<ArrowBackIcon />} onClick={onBack} sx={{ mb: 1 }}>
+          All teams
+        </Button>
+      ) : null}
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1.5, flexWrap: 'wrap' }}>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography component="h2" sx={{ fontSize: 20, fontWeight: 600 }}>
+            {team.name}
+          </Typography>
+          <Typography sx={{ fontSize: 14, color: 'text.muted' }}>
+            {isMember ? `Your role: ${team.my_role.name}` : 'You are not a member of this team.'}
+          </Typography>
+        </Box>
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          {isMember ? (
+            <Button variant="outlined" startIcon={<LeaveIcon />} onClick={() => setConfirm({ kind: 'leave' })}>
+              Leave team
+            </Button>
+          ) : null}
+          {can('team.delete') ? (
+            <Button variant="outlined" color="error" startIcon={<DeleteIcon />} onClick={() => setConfirm({ kind: 'delete' })}>
+              Delete team
+            </Button>
+          ) : null}
+        </Box>
+      </Box>
+      <Box sx={{ mt: 2 }}>
+        <ActionMessage message={message} onClose={() => setMessage(null)} />
+      </Box>
+      {isMember && ownerCount === 1 && team.my_role.name === 'owner' ? (
+        <Typography sx={{ fontSize: 13, color: 'text.muted' }}>
+          You are the only owner. Make another member an owner before you leave or step down.
+        </Typography>
+      ) : null}
+
+      {can('team.settings.manage') ? (
+        <Box component="section" aria-label="Team settings">
+          <Heading>Settings</Heading>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, maxWidth: 520 }}>
+            <TextField label="Team name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <TextField label="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} multiline />
+            <Box>
+              <Button variant="contained" onClick={handleSave} disabled={update.isPending || !form.name.trim()}>
+                Save team
+              </Button>
+            </Box>
+          </Box>
+        </Box>
+      ) : team.description ? (
+        <Typography sx={{ fontSize: 14, mt: 2 }}>{team.description}</Typography>
+      ) : null}
+
+      <Box component="section" aria-label="Members">
+        <Heading>Members</Heading>
+        {can('team.members.manage') ? (
+          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2, alignItems: 'flex-start' }}>
+            <TextField
+              size="small"
+              label="Username or email"
+              value={newMember.user}
+              onChange={(e) => setNewMember({ ...newMember, user: e.target.value })}
+              sx={{ minWidth: 220 }}
+            />
+            <TextField
+              select
+              size="small"
+              label="Role"
+              value={newMember.roleId}
+              onChange={(e) => setNewMember({ ...newMember, roleId: e.target.value })}
+              slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
+            >
+              {roles.map((r) => (
+                <option key={r.id} value={r.id} disabled={!withinReach(r, perms)}>
+                  {r.name}
+                </option>
+              ))}
+            </TextField>
+            <Button variant="contained" startIcon={<AddIcon />} onClick={handleAdd} disabled={addMember.isPending || !newMember.user.trim()}>
+              Add member
+            </Button>
+          </Box>
+        ) : null}
+        {membersQuery.isError && membersQuery.data === undefined ? (
+          <LoadError error={membersQuery.error} fallback="Failed to load members" onRetry={() => membersQuery.refetch()} />
+        ) : membersQuery.isLoading ? (
+          <Loading label="Loading members" />
+        ) : (
+          <TableContainer sx={tableSx}>
+            <Table aria-label="Team members">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Member</TableCell>
+                  <TableCell>Role</TableCell>
+                  <TableCell align="right">Actions</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {members.length === 0 ? (
+                  <EmptyRow colSpan={3}>No members.</EmptyRow>
+                ) : (
+                  members.map((m) => {
+                    const current = rolesById[m.role_id];
+                    const manageable = can('team.members.manage') && withinReach(current, perms);
+                    const self = m.user_id === user.id;
+                    return (
+                      <TableRow key={m.user_id}>
+                        <TableCell>
+                          <Typography sx={{ fontSize: 14, fontWeight: 600 }}>
+                            {m.username}
+                            {self ? ' (you)' : ''}
+                          </Typography>
+                          {m.email ? <Typography sx={{ fontSize: 13, color: 'text.muted' }}>{m.email}</Typography> : null}
+                        </TableCell>
+                        <TableCell>
+                          {can('team.members.manage') ? (
+                            <TextField
+                              select
+                              size="small"
+                              value={m.role_id}
+                              disabled={!manageable || changeRole.isPending}
+                              onChange={(e) =>
+                                run(
+                                  () => changeRole.mutateAsync({ teamId, userId: m.user_id, roleId: e.target.value }),
+                                  `${m.username} is now ${(rolesById[e.target.value] || {}).name || 'updated'}`,
+                                  'Failed to change role'
+                                )
+                              }
+                              slotProps={{ select: { native: true }, htmlInput: { 'aria-label': `Role of ${m.username}` } }}
+                            >
+                              {roles.map((r) => (
+                                <option key={r.id} value={r.id} disabled={!withinReach(r, perms) && r.id !== m.role_id}>
+                                  {r.name}
+                                </option>
+                              ))}
+                            </TextField>
+                          ) : (
+                            m.role_name
+                          )}
+                        </TableCell>
+                        <TableCell align="right">
+                          {!self && manageable ? (
+                            <Button size="small" color="error" onClick={() => setConfirm({ kind: 'remove', member: m })} aria-label={`Remove ${m.username}`}>
+                              Remove
+                            </Button>
+                          ) : null}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        )}
+      </Box>
+
+      {can('team.invites.manage') ? (
+        <Box component="section" aria-label="Invitations">
+          <Heading
+            action={
+              <Button variant="contained" startIcon={<AddIcon />} onClick={() => setInviting(true)} disabled={roles.length === 0}>
+                Create invitation
+              </Button>
+            }
+          >
+            Invitations
+          </Heading>
+          {invitesQuery.isError && invitesQuery.data === undefined ? (
+            <LoadError error={invitesQuery.error} fallback="Failed to load invitations" onRetry={() => invitesQuery.refetch()} />
+          ) : invitesQuery.isLoading ? (
+            <Loading label="Loading invitations" />
+          ) : (
+            <InvitesTable
+              invites={invitesQuery.invites}
+              onRevoke={(invite) =>
+                run(() => revokeInvite.mutateAsync({ teamId, inviteId: invite.id }), 'Invitation revoked', 'Failed to revoke invitation')
+              }
+            />
+          )}
+          <CreateInviteDialog
+            open={inviting}
+            mode="team"
+            teamRoles={roles.filter((r) => withinReach(r, perms))}
+            busy={createInvite.isPending}
+            create={(body) => createInvite.mutateAsync({ teamId, body })}
+            onClose={() => setInviting(false)}
+          />
+        </Box>
+      ) : null}
+
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        title={copy.title}
+        message={copy.message}
+        confirmLabel={copy.label}
+        destructive
+        busy={confirmBusy}
+        onConfirm={handleConfirm}
+        onClose={() => setConfirm(null)}
+      />
+    </Box>
+  );
+}

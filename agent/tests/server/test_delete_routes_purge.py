@@ -87,7 +87,9 @@ def _delete_user(success, purge_side_effect=None):
 async def _call_delete_user():
     fn = um_routes.delete_user
     fn = getattr(fn, "__wrapped__", fn)
-    with patch.object(um_routes, "ensure_can_manage", new=AsyncMock()):
+    with patch.object(um_routes, "ensure_can_manage", new=AsyncMock()), patch(
+        "services.teams.refuse_if_last_team_owner", new=AsyncMock()
+    ), patch("services.teams.delete_solo_teams", new=AsyncMock()):
         return await fn("bob", current_user=MagicMock(), db=MagicMock())
 
 

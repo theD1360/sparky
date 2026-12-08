@@ -68,6 +68,9 @@ from servers.chat.routes import (
     attachments_router,
     brain_router,
     roles_router,
+    teams_router,
+    admin_teams_router,
+    invites_router,
     user_management_router,
     user_router,
 )
@@ -132,6 +135,10 @@ class ConnectionManager:
         # user_id -> role names, recorded at connect time (no DB query per resource event);
         # cleared when the user's last socket goes away.
         self.user_roles: Dict[str, Set[str]] = {}
+        # user_id -> effective site permissions, and team_id -> team permissions; refreshed by
+        # services.live_permissions whenever roles, role definitions or memberships change.
+        self.user_permissions: Dict[str, Set[str]] = {}
+        self.user_team_permissions: Dict[str, Dict[str, Set[str]]] = {}
         # id(websocket) of sockets that connected with a verified token; only these
         # receive resource_event frames.
         self.authenticated_sockets: Set[int] = set()
@@ -846,6 +853,8 @@ class ConnectionManager:
             if not sockets:
                 del self.active_connections[user_id]
                 self.user_roles.pop(user_id, None)
+                self.user_permissions.pop(user_id, None)
+                self.user_team_permissions.pop(user_id, None)
                 if user_id in self.langchain_toolchains:
                     logger.info(
                         f"[{user_id}] Last WebSocket disconnected "
@@ -1301,6 +1310,9 @@ app.include_router(chats_router)
 app.include_router(admin_router)
 app.include_router(user_management_router)
 app.include_router(roles_router)
+app.include_router(teams_router)
+app.include_router(admin_teams_router)
+app.include_router(invites_router)
 app.include_router(oauth_apps_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(self_model_router)
@@ -1618,6 +1630,10 @@ async def websocket_endpoint(
             roles=user_roles,
             authenticated=authenticated_user is not None,
         )
+        if authenticated_user is not None:
+            from services.live_permissions import refresh_cached_permissions
+
+            await refresh_cached_permissions([user_id])
 
         # Initialize tools with progress updates (lazy loading on first connection)
         logger.info(f"[{user_id}] Initializing tools...")

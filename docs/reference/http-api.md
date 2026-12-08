@@ -23,7 +23,8 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 
 | Method and path | Auth | Body | Response |
 |-----------------|------|------|----------|
-| `POST /api/auth/register` | none | `{username, email, password}` | `201` user. The first user ever gets the `admin` role. `400` if the username or email exists. |
+| `GET /api/auth/registration` | none | none | `{mode: "open" or "invite", first_user}`. |
+| `POST /api/auth/register` | none | `{username, email, password, invite_token?}` | `201` user. The first user ever gets the `admin` role and needs no invitation. In `invite` mode a valid `invite_token` is required (`403` without one; `404` unknown token, `400` expired, revoked or used up). With a token the user gets the invitation's site role and joins its team. `400` if the username or email exists. |
 | `POST /api/auth/login` | none | `{username, password}` (username or email) | `{access_token, refresh_token, token_type: "bearer"}`. `401` on a wrong password. |
 | `POST /api/auth/refresh` | none | `{refresh_token}` | New token pair. `401` for an invalid token or an inactive user. |
 | `POST /api/auth/logout` | token | none | `{"message": "Logged out successfully"}`. Nothing is revoked on the server. |
@@ -226,7 +227,7 @@ Server skills (folders in `SPARKY_SKILLS_DIR`) and the server-wide switches. `{s
 | `PUT /api/admin/users/{user_id}/roles` | Replace the user's site roles in one transaction. Body `{roles: [...]}`; returns `{user_id, roles}`. Every name must be an existing site role (`400`); the actor needs reach over the user and over every role added or removed (`403`); removing `admin` from the last active admin is a `409`. Nothing changes if any check fails. |
 | `DELETE /api/admin/users/{user_id}/roles/{role}` | Remove a role. |
 
-Role assignment needs an existing site role (`400` otherwise). Removing the `admin` role from, deactivating or deleting the last active admin is a `409`.
+Role assignment needs an existing site role (`400` otherwise). Removing the `admin` role from, deactivating or deleting the last active admin is a `409`. Deleting or deactivating a user who is the last owner of a team that has other members is also a `409` naming the teams; a team whose only member is deleted goes with them.
 
 ### Roles `/api/admin/roles`
 
@@ -237,6 +238,48 @@ Role assignment needs an existing site role (`400` otherwise). Removing the `adm
 | `POST /api/admin/roles` | `{name, description?, scope?, permissions}`. `201`; `400` for an unknown permission or one of the wrong scope; `409` for a duplicate name. |
 | `PATCH /api/admin/roles/{id}` | Change `name`, `description`, `permissions`. Built-in roles cannot be renamed, and `admin` always keeps every permission. |
 | `DELETE /api/admin/roles/{id}` | `409` for a built-in role or one that users still hold. |
+
+### Teams `/api/teams`
+
+Team permissions come from the member's team role; a holder of the site permission `teams.manage` has all of them everywhere. A team you cannot see is a `404`.
+
+| Method and path | Needs | Purpose |
+|-----------------|-------|---------|
+| `GET /api/teams` | token | `{teams: [{id, name, slug, description, member_count, my_role, my_permissions}]}`: your teams. |
+| `POST /api/teams` | token (`teams.manage` when the `team_creation` setting is `admins`) | `{name, description?}`. `201`; you become the owner. |
+| `GET /api/teams/roles` | token | `{roles: [{id, name, description, builtin, permissions}]}`: team-scope roles. |
+| `GET /api/teams/{id}` | member | The team with `my_role` and `my_permissions`. |
+| `PATCH /api/teams/{id}` | `team.settings.manage` | `{name?, description?}`. |
+| `DELETE /api/teams/{id}` | `team.delete` | Deletes the team, its members and invitations. |
+| `GET /api/teams/{id}/members` | member | `{members: [{user_id, username, role_id, role_name, joined_at, email?}]}`; `email` only for `team.members.manage`. |
+| `POST /api/teams/{id}/members` | `team.members.manage` | `{user, role_id?}`: `user` is a username or email of an existing user (`404` if none, `409` if already a member). |
+| `PATCH /api/teams/{id}/members/{user_id}` | `team.members.manage` | `{role_id}`. |
+| `DELETE /api/teams/{id}/members/{user_id}` | `team.members.manage`, or yourself to leave | Removes the member. |
+| `GET /api/teams/{id}/invites` | `team.invites.manage` | `{invites: [...]}` (never the token). |
+| `POST /api/teams/{id}/invites` | `team.invites.manage` | `{team_role_id?, expires_in_days?, max_uses?, note?}`. `201` with the invite plus `token` and `link` (`/invite/<token>`), shown once. The site role is always `user`. |
+| `DELETE /api/teams/{id}/invites/{invite_id}` | `team.invites.manage` | Revokes it. |
+
+Escalation rules: `403` when the role you give has permissions you do not hold in that team, when the member you change or remove has permissions you do not hold, or when a non-owner touches the owner role. `409` when the change would leave the team without an owner (removing, demoting or leaving as the last owner).
+
+### Invitations `/api/invites`
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `GET /api/invites/{token}` | none | `{status: "active" \| "expired" \| "revoked" \| "used_up", team_name, invited_by}`. `404` for an unknown token. |
+| `POST /api/invites/{token}/accept` | token | Joins the invitation's team with its role: `{joined, already_member, team_id, team_name}`. Already a member, or a server-only invitation: nothing changes and no use is spent. `400` when it is not active. Uses are counted under a row lock, so `max_uses` cannot be exceeded. |
+
+### Admin: teams, invitations and settings
+
+| Method and path | Needs | Purpose |
+|-----------------|-------|---------|
+| `GET /api/admin/teams` | `teams.manage` | `{teams: [...]}` every team with `member_count`. |
+| `GET /api/admin/invites` | `invites.manage` | `{invites: [...]}` every invitation with `status`, `uses`, `max_uses`, `expires_at`, `team_name`, `created_by_username`. |
+| `POST /api/admin/invites` | `invites.manage` | `{team_id?, team_role_id?, site_role?, expires_in_days?, max_uses?, note?}`. `site_role` (default `user`) must be one you may grant (`403`); a team role must be within your permissions in that team. Returns the invite plus `token` and `link`, once. |
+| `DELETE /api/admin/invites/{id}` | `invites.manage` | Revokes it. |
+| `GET /api/admin/settings` | `settings.manage` | `{registration_mode: "open" \| "invite", team_creation: "everyone" \| "admins"}`. |
+| `PUT /api/admin/settings` | `settings.manage` | Either or both fields; `400` for another value. Stored in `server_settings`. |
+
+Only a SHA-256 hash of an invite token is stored. Invitation expiry is 7 days by default and at most 30.
 
 ## WebSocket and the web UI
 

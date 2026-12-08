@@ -78,7 +78,7 @@ Terminate TLS in a reverse proxy in front of the API. Then:
 
 ## Create the admin account first
 
-Registration is open. Anyone who can reach `/register` can create an account, and there is no setting to close it. Create your own account first so you get the admin role, then keep the server on a network where only the people you want can reach it. Each user is isolated from the others, but shared knowledge is visible to everyone (see [How Sparky remembers](../concepts/memory.md#privacy-model)).
+Registration is open by default: anyone who can reach `/register` can create an account. Create your own account first so you get the admin role, then in **Admin, Settings, Sign-up** set Registration to **Invite only** (the `registration_mode` server setting). New accounts then need an invitation link from an admin or a team manager. Keep the server on a network where only the people you want can reach it either way. Each user is isolated from the others, but shared knowledge is visible to everyone (see [How Sparky remembers](../concepts/memory.md#privacy-model)).
 
 ## Decide about the shell
 

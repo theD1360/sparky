@@ -33,6 +33,7 @@ class RegisterRequest(BaseModel):
     username: str
     email: EmailStr
     password: str
+    invite_token: Optional[str] = None
 
 
 class TokenResponse(BaseModel):
@@ -113,6 +114,16 @@ class UserResponse(BaseModel):
         )
 
 
+@router.get("/registration")
+async def registration_info(db: AsyncSession = Depends(get_db)):
+    """Public: how sign-up works here. ``mode`` is ``open`` or ``invite``; ``first_user`` is true
+    while no account exists yet (the first account is always allowed and becomes admin)."""
+    from services.teams import registration_mode
+
+    users = await UserManagementService(db).list_users(limit=1)
+    return {"mode": await registration_mode(db), "first_user": len(users) == 0}
+
+
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     request: RegisterRequest,
@@ -120,38 +131,78 @@ async def register(
 ):
     """Register a new user.
 
-    Args:
-        request: Registration request
-        db: Database session
-
-    Returns:
-        Created user information
+    The first user becomes admin. In ``invite`` sign-up mode a valid ``invite_token`` is
+    required (except for the first user). With a token the user gets the invitation's site role
+    and joins its team.
 
     Raises:
         HTTPException: If registration fails
     """
+    from services import teams as ts
+
     user_service = UserManagementService(db)
-    
+
     # Check if this is the first user - make them admin
     users = await user_service.list_users(limit=1)
-    user_count = len(users)
-    is_first_user = user_count == 0
-    
+    is_first_user = len(users) == 0
+
+    token = (request.invite_token or "").strip() or None
+    invite = None
+    if not is_first_user:
+        if token is None and await ts.registration_mode(db) == "invite":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sign-up is by invitation. Ask an admin for an invite link.",
+            )
+        if token is not None:
+            invite = await ts.claim_invite(db, token)  # 404/400 for an unusable invitation
+
+    roles = ["admin"] if is_first_user else ["user"]
+    if invite is not None:
+        roles = [await _invite_site_role(db, invite)]
+
     user = await user_service.create_user(
         username=request.username,
         email=request.email,
         password=request.password,
         is_verified=False,  # Email verification required
-        roles=["admin"] if is_first_user else ["user"],  # First user gets admin role
+        roles=roles,  # First user gets admin role
     )
 
     if not user:
+        if invite is not None:
+            await ts.release_invite_use(db, invite.id)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Username or email already exists",
         )
 
+    if invite is not None and invite.team_id:
+        role_id = await ts.invite_member_role_id(db, invite)
+        if role_id and await ts.add_member(db, invite.team_id, user.id, role_id):
+            from events.resource_events import emit_resource_event
+
+            for uid in await ts.team_member_ids(db, invite.team_id):
+                await emit_resource_event("team_member", "created", id=user.id, user_id=uid)
+            await emit_resource_event("team_member", "created", id=user.id, scope="admin")
+
     return await UserResponse.from_user(user, user_service)
+
+
+async def _invite_site_role(db: AsyncSession, invite) -> str:
+    """The site role an invitation gives, falling back to ``user`` when the role is gone or its
+    creator can no longer grant it."""
+    from services.permissions import ensure_can_grant, find_site_role
+
+    role = await find_site_role(db, invite.site_role or "user")
+    if role is None or not invite.created_by:
+        return "user"
+    if role.name.lower() != "user":
+        try:
+            await ensure_can_grant(db, invite.created_by, [role.name])
+        except HTTPException:
+            return "user"
+    return role.name
 
 
 @router.post("/login", response_model=TokenResponse)

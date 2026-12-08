@@ -3,6 +3,7 @@ import { Alert, Box, IconButton, TextField, Typography } from '@mui/material';
 import { Check as CheckIcon, Close as CloseIcon, Edit as EditIcon } from '@mui/icons-material';
 import { announce } from '../chat/announce';
 import { useAdminEnv, useUpdateAdminEnvVar } from '../../query/hooks/useAdmin';
+import SignUpSettings from './SignUpSettings';
 import { ActionMessage, LoadError, Loading, PaneHeader, errorText, surfaceSx } from './adminUi';
 
 const NONE = [];
@@ -33,10 +34,14 @@ export default function EnvironmentPane() {
 
   return (
     <Box>
-      <PaneHeader
-        title="Environment variables"
-        description="The documented server settings and their current values."
-      />
+      <PaneHeader title="Settings" description="Sign-up rules and the server's environment variables." />
+      <SignUpSettings />
+      <Typography component="h3" sx={{ fontSize: 16, fontWeight: 600 }}>
+        Environment variables
+      </Typography>
+      <Typography sx={{ fontSize: 13, color: 'text.muted', mb: 1.5 }}>
+        The documented server settings and their current values.
+      </Typography>
       <Alert severity="info" sx={{ mb: 2 }}>
         Environment variables are loaded from .env files and the system environment. Changes here are runtime-only and
         do not persist on restart.

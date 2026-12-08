@@ -338,6 +338,8 @@ def um_client(admin_client):
         "servers.chat.routes.user_management.ensure_can_grant", new=AsyncMock()
     ), patch(
         "servers.chat.routes.user_management.ensure_can_manage", new=AsyncMock()
+    ), patch("services.teams.refuse_if_last_team_owner", new=AsyncMock()), patch(
+        "services.teams.delete_solo_teams", new=AsyncMock()
     ), patch(
         "servers.chat.routes.user_management._canonical_site_roles",
         new=AsyncMock(side_effect=lambda db, names: list(names)),

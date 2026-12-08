@@ -59,7 +59,19 @@ export const qk = {
   outsideView: (userId) => ['outside-view', userId],
   /** The runtime's per-turn grounding record of the assistant's replies. */
   grounding: (userId, days) => ['grounding', userId, days],
+  /** Teams of the user; `team` entries (detail, members, invites) live under the same prefix. */
+  teams: (userId) => ['teams', userId],
+  team: (userId, id) => ['teams', userId, 'item', id],
+  teamMembers: (userId, id) => ['teams', userId, 'members', id],
+  teamInvites: (userId, id) => ['teams', userId, 'invites', id],
+  teamRoles: () => ['team-roles'],
+  /** Public pre-login data: the invitation behind /invite/:token and the sign-up mode. */
+  invitePreview: (token) => ['invite-preview', token],
+  registration: () => ['registration'],
   admin: {
+    teams: () => ['admin', 'teams'],
+    invites: () => ['admin', 'invites'],
+    settings: () => ['admin', 'settings'],
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],
     roles: () => ['admin', 'roles'],

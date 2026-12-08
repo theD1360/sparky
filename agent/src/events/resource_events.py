@@ -38,6 +38,9 @@ RESOURCES = frozenset(
         "oauth_app",
         "scheduled_task",
         "scheduled_task_run",
+        "team",
+        "team_member",
+        "invite",
     }
 )
 ACTIONS = frozenset(

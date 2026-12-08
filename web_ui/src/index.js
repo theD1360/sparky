@@ -4,7 +4,7 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { ThemeProvider } from '@mui/material/styles';
 import CssBaseline from '@mui/material/CssBaseline';
 import App from './App';
-import { Admin, OAuthConsent } from './pages';
+import { Admin, InvitePage, OAuthConsent } from './pages';
 import { AuthProvider } from './components/auth/AuthProvider';
 import { QueryProvider } from './query/QueryProvider';
 import Login from './components/auth/Login';
@@ -37,6 +37,8 @@ function Root() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/register" element={<Register />} />
+            {/* Invitation links are public: the page decides between sign up, log in and accept. */}
+            <Route path="/invite/:token" element={<InvitePage />} />
             {/* Home page is public - no authentication required */}
             <Route
               path="/"

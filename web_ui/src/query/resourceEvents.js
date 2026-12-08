@@ -9,7 +9,7 @@ import { qk } from './keys';
  * invalidates everything after each WebSocket reconnect (see App.js).
  */
 
-export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run'];
+export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run', 'team', 'team_member', 'invite'];
 export const ACTIONS = ['created', 'updated', 'deleted', 'archived', 'unarchived', 'reloaded'];
 
 /** A burst of `knowledge` events (one chat can write many facts) refetches the brain map once. */
@@ -64,6 +64,16 @@ export function invalidationsFor(event, { userId } = {}) {
     case 'user':
       if (admin) keys.push(qk.admin.users(), qk.admin.roles());
       else keys.push(qk.me());
+      break;
+    case 'team':
+    case 'team_member':
+      // Membership and roles shape the user's teams (list, detail, members); admins also see every team.
+      if (admin) keys.push(qk.admin.teams());
+      if (userId) keys.push(qk.teams(userId));
+      break;
+    case 'invite':
+      if (admin) keys.push(qk.admin.invites());
+      if (userId) keys.push(qk.teams(userId));
       break;
     case 'env':
       keys.push(qk.admin.env());

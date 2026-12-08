@@ -4,16 +4,16 @@ This page covers how accounts work (registration, the first user, login, roles, 
 
 ## Accounts
 
-### Registration is open
+### Registration
 
-Anyone who can reach the server can register at `/register` with a username, an email address and a password. The form requires at least 8 characters; the server does not check the length itself. There is no invitation, approval step or domain check. New accounts have the `user` role.
+By default registration is open: anyone who can reach the server can register at `/register` with a username, an email address and a password. The form requires at least 8 characters; the server does not check the length itself. There is no approval step or domain check. New accounts have the `user` role. An admin can switch sign-up to **invite only** (see [Sign-up mode](#sign-up-mode)).
 
 !!! important "The first account is the administrator"
     When no user exists yet, the account that registers gets the `admin` role. Create your own account before you give anyone else the address.
 
 A new account is created unverified. Sparky does not send verification email, and unverified accounts can log in, so the flag has no effect today.
 
-If you do not want strangers to register, do not expose the server to them. There is no setting to close registration. See [Production and hardening](../operations/hardening.md).
+If you do not want strangers to register, set sign-up to invite only, and keep the server on a network where only the people you want can reach it. See [Production and hardening](../operations/hardening.md).
 
 ### Login and sessions
 
@@ -53,6 +53,41 @@ A role is a named set of permissions. Two built-in site roles exist: `admin` (ev
 
 Team roles (`owner`, `admin`, `member`) and their `team.*` permissions are defined but not enforced yet. Built-in roles cannot be deleted or renamed, and a role that users still hold cannot be deleted. The server refuses any change that would leave no active `admin`: removing the role from, deactivating or deleting the last one. The role API is `GET /api/admin/permissions` and `GET/POST/PATCH/DELETE /api/admin/roles`; `GET /api/auth/me` returns your `permissions`. Nobody, an admin included, can see or edit another user's self-model: it is private to each user (see [Brain: Forget](brain.md#forget)). A user's data is private to them: other users, admins included, cannot read their chats through the API.
 
+## Teams
+
+A team is a group of people with shared resources. Every member has one **team role**; the built-in team roles are `owner` (every team permission), `admin` (all except `team.delete`) and `member` (`team.documents.write`). Admins can define more team roles under **Admin, Roles**.
+
+Open **Settings, Teams** to see your teams, create one (you become its owner) and open a team:
+
+- **Members**: members with `team.members.manage` can add an existing user by username or email, change roles and remove members. Others see the list read-only.
+- **Invitations**: members with `team.invites.manage` can create, copy once and revoke invitation links for the team. Team invitations always give the `user` site role.
+- **Settings** (`team.settings.manage`): rename the team or change its description.
+- **Leave team** and **Delete team** (`team.delete`, with a confirmation).
+
+The same limits that apply to site roles apply inside a team:
+
+- You can only give a team role whose permissions you hold in that team.
+- You can only change or remove a member whose team permissions are a subset of yours.
+- Only an owner (or a holder of `teams.manage`) can give, change or remove the owner role.
+- A team always keeps at least one owner. Removing, demoting or leaving as the last owner is refused (`409`); make another member an owner first.
+
+Who may create teams is a server setting: **Everyone** (the default) or **Admins only** (needs `teams.manage`).
+
+## Invitations
+
+An invitation is a link, `/invite/<token>`, that is valid until it expires (7 days by default, 30 at most), is revoked or reaches its maximum number of uses. Opening it shows who invited you and to which team. If you are signed in, **Accept invitation** joins the team with the invitation's role (nothing changes if you are already a member). If you are not, **Create an account** registers you with the invitation, and **Log in** returns you to the invitation afterwards. An invitation to the server only (no team) is for new accounts: accepting it while signed in changes nothing.
+
+## Sign-up mode
+
+**Admin, Settings, Sign-up** has two settings (needs `settings.manage`):
+
+| Setting | Values |
+|---------|--------|
+| Registration | **Open** (default): anyone can create an account. **Invite only**: creating an account needs a valid invitation. |
+| Team creation | **Everyone** (default) or **Admins only**. |
+
+In invite-only mode the register page shows "Sign-up is by invitation" unless you arrived from an invitation link. The very first account on a new server is always allowed and becomes the admin. An account created with an invitation gets the invitation's site role (`user` by default) and joins its team. If an invitation's creator can no longer give its site role, the new account gets `user`.
+
 ## Manage users in the web UI
 
 Open **Admin** from the account menu (your name at the bottom of the sidebar), or press **Ctrl+Shift+A**, then choose **Users**. The Admin item shows for anyone who holds at least one site permission, and the section menu lists only the sections your permissions allow (see [The admin page](#the-admin-page)).
@@ -81,18 +116,28 @@ sparky user assign-role <username-or-email> admin   # the role must exist
 
 ## The admin page
 
-The admin page is a set of sections, each at its own address: `/admin/users`, `/admin/roles`, `/admin/mcp`, `/admin/skills`, `/admin/settings` and `/admin/system`. A menu on the left lists the sections (on a narrow screen it is a **Section** select above the content). Each section needs a permission, and the menu shows only the ones you have:
+The admin page is a set of sections, each at its own address: `/admin/users`, `/admin/roles`, `/admin/teams`, `/admin/invites`, `/admin/mcp`, `/admin/skills`, `/admin/settings` and `/admin/system`. A menu on the left lists the sections (on a narrow screen it is a **Section** select above the content). Each section needs a permission, and the menu shows only the ones you have:
 
 | Section | Needs |
 |---------|-------|
 | Users | `users.view` (`users.manage` to change anything) |
+| Teams | `teams.manage` |
+| Invites | `invites.manage` |
 | Roles | `roles.manage` |
 | MCP servers | `mcp.manage` |
 | Skills | `skills.manage` |
-| Environment variables | `settings.manage` |
+| Settings (Sign-up and Environment variables) | `settings.manage` |
 | System (system info and tool cache) | `system.view` |
 
 `/admin` opens the first section you may use. Opening the address of a section you may not use shows "No access". The built-in `admin` role has every permission.
+
+### Teams
+
+Every team on the server with its member count (needs `teams.manage`). **Create team** makes one (you become its owner), **Delete** removes a team after a confirmation, and **Open** shows the team's members, invitations and settings. A holder of `teams.manage` has every team permission on every team, member or not.
+
+### Invites
+
+Invitation links for the server (needs `invites.manage`), each with a status: **Active**, **Expired**, **Revoked** or **Used up**. **Create invitation** asks for an optional team and team role, the site role the new account gets, the expiry (1 to 30 days, default 7), a maximum number of uses and a note. The link is shown **once**, with a **Copy link** button: only a hash of the token is stored, so it cannot be shown again. **Revoke** ends an active invitation. You can only give a site role whose permissions you hold, and a team role whose permissions you hold in that team.
 
 ### MCP servers
 
@@ -109,9 +154,9 @@ Both have **Name**, **Description** and **Enabled**. Changes are written to `age
 
 Lists the site roles and the team roles in two groups, each with a **Built-in** badge, a permission count and, for site roles, how many users hold it. **Create role** asks for a name, a description, a scope (**Site** or **Team**, fixed once created) and the permissions, shown as checkboxes grouped by area with a one-line description each. **Edit** changes the description and permissions, and the name of a custom role. The built-in `admin` role is shown with every permission checked and locked, and built-in roles cannot be renamed. **Delete** asks first and is unavailable (with the reason in a tooltip) for built-in roles and roles that users still hold. Refusals from the server, such as granting a permission you do not have, show in the dialog.
 
-### Environment variables
+### Settings
 
-A list of the documented settings with their current values. Secrets show only the last four characters. You can edit a value; it applies to the running server process only and is lost on restart. Variables whose name contains `API_KEY`, `SECRET`, `PASSWORD` or `TOKEN`, and `GEMINI_API_KEY` and `DATABASE_URL`, cannot be changed here. For lasting changes edit `.env` and run `docker compose up -d server worker`.
+The section has two parts. **Sign-up** holds the controls described in [Sign-up mode](#sign-up-mode). **Environment variables** is a list of the documented settings with their current values. Secrets show only the last four characters. You can edit a value; it applies to the running server process only and is lost on restart. Variables whose name contains `API_KEY`, `SECRET`, `PASSWORD` or `TOKEN`, and `GEMINI_API_KEY` and `DATABASE_URL`, cannot be changed here. For lasting changes edit `.env` and run `docker compose up -d server worker`.
 
 ### System
 

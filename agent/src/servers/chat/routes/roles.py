@@ -35,8 +35,13 @@ class RoleUpdate(BaseModel):
 
 
 async def _announce() -> None:
-    """Role changes alter what users can do: refresh admin user views."""
+    """Role changes alter what users can do: refresh admin user views and the chat server's
+    cached permissions of every connected user."""
+    from services.live_permissions import refresh_cached_permissions
+
+    await refresh_cached_permissions(None)
     await emit_resource_event("user", "updated", scope="admin")
+    await emit_resource_event("team", "updated", scope="all")
 
 
 def _bad(detail: str, code: int = status.HTTP_400_BAD_REQUEST) -> HTTPException:
@@ -59,7 +64,15 @@ def _checked_permissions(scope: str, permissions: List[str]) -> List[str]:
 
 async def _members(db: AsyncSession, role: Role) -> int:
     if role.scope != perm.SCOPE_SITE:
-        return 0  # team membership arrives with teams
+        from database.auth_models import TeamMember
+
+        return int(
+            (
+                await db.execute(
+                    select(func.count()).select_from(TeamMember).where(TeamMember.role_id == role.id)
+                )
+            ).scalar_one()
+        )
     stmt = select(func.count()).select_from(UserRole).where(UserRole.role == role.name)
     return int((await db.execute(stmt)).scalar_one())
 

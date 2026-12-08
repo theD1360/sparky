@@ -116,7 +116,7 @@ async def test_migration_backfills_custom_roles_from_existing_assignments(migrat
                 sa.text("INSERT INTO user_roles (id, user_id, role, created_at) VALUES (:i, :u, :r, now())"),
                 {"i": str(uuid.uuid4()), "u": uid, "r": legacy},
             )
-            conn.execute(sa.text("DROP TABLE roles"))
+            conn.execute(sa.text("DROP TABLE roles CASCADE"))  # 029 tables reference it; restored below
             mod.op = Operations(MigrationContext.configure(conn))
             mod.upgrade()
             rows = conn.execute(
@@ -128,6 +128,18 @@ async def test_migration_backfills_custom_roles_from_existing_assignments(migrat
         with engine.begin() as conn:
             conn.execute(sa.text("DELETE FROM users WHERE id = :i"), {"i": uid})
             conn.execute(sa.text("DELETE FROM roles WHERE name = :n"), {"n": legacy})
+            # DROP ... CASCADE removed the foreign keys of the teams tables: put them back.
+            for table, column, extra in (
+                ("team_members", "role_id", ""),
+                ("invites", "team_role_id", " ON DELETE SET NULL"),
+            ):
+                conn.execute(sa.text(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {table}_{column}_fkey"))
+                conn.execute(
+                    sa.text(
+                        f"ALTER TABLE {table} ADD CONSTRAINT {table}_{column}_fkey "
+                        f"FOREIGN KEY ({column}) REFERENCES roles (id){extra}"
+                    )
+                )
         engine.dispose()
 
 

@@ -228,6 +228,9 @@ async def update_user(
     await ensure_can_manage(db, current_user.id, user_id)
     if request.is_active is False:
         await _refuse_if_last_admin(user_service, user_id)
+        from services.teams import refuse_if_last_team_owner
+
+        await refuse_if_last_team_owner(db, user_id)
 
     # Build update kwargs
     update_kwargs = {}
@@ -281,6 +284,9 @@ async def _refresh_cached_roles(
             _connection_manager.user_roles[user_id] = set(
                 await user_service.get_user_roles(user_id)
             )
+        from services.live_permissions import refresh_cached_permissions
+
+        await refresh_cached_permissions([user_id], revoke=revoke)
     except Exception:
         logger.warning("Could not refresh cached roles of user %s", user_id, exc_info=True)
 
@@ -347,8 +353,12 @@ async def delete_user(
     user_service = UserManagementService(db)
     await ensure_can_manage(db, current_user.id, user_id)
     await _refuse_if_last_admin(user_service, user_id)
+    from services.teams import delete_solo_teams, refuse_if_last_team_owner
+
+    await refuse_if_last_team_owner(db, user_id)
     chat_ids = await _list_chat_ids(user_id)
     await _cancel_user_turns(user_id)
+    await delete_solo_teams(db, user_id)
     success = await user_service.delete_user(user_id)
 
     if not success:

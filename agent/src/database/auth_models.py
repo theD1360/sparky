@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     UniqueConstraint,
 )
@@ -243,3 +244,49 @@ class UserSession(Base):
             "expires_at": self.expires_at.isoformat() if self.expires_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class Team(Base):
+    """A group of users sharing resources; members hold a team-scope role."""
+
+    __tablename__ = "teams"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String, nullable=False)
+    slug = Column(String, nullable=False, unique=True)
+    description = Column(String, nullable=False, default="", server_default="")
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+
+class TeamMember(Base):
+    """A user in a team, with one team-scope role (``roles.id``)."""
+
+    __tablename__ = "team_members"
+
+    team_id = Column(String, ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role_id = Column(String, ForeignKey("roles.id"), nullable=False)
+    joined_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class Invite(Base):
+    """An invitation link. Only the SHA-256 of the token is stored."""
+
+    __tablename__ = "invites"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    token_hash = Column(String, nullable=False, unique=True)
+    team_id = Column(String, ForeignKey("teams.id", ondelete="CASCADE"), nullable=True)
+    team_role_id = Column(String, ForeignKey("roles.id", ondelete="SET NULL"), nullable=True)
+    site_role = Column(String, nullable=False, default="user", server_default="user")
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    max_uses = Column(Integer, nullable=True)
+    uses = Column(Integer, nullable=False, default=0, server_default="0")
+    revoked_at = Column(DateTime, nullable=True)
+    note = Column(String, nullable=True)
