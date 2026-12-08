@@ -52,6 +52,40 @@ describe('ApprovalCard for git changes and file edits', () => {
   });
 });
 
+describe('ApprovalCard for deleting a document', () => {
+  const del = {
+    name: 'delete_document',
+    args: { document: 'msa.md', reason: 'superseded', kind: 'document', collection: 'Contracts' },
+    description:
+      'Delete document: msa.md\nKind: document\nCollection: Contracts\nReason: superseded\nThis removes the document for good.',
+  };
+
+  test('is titled as a deletion and shows the document, its kind, collection and the reason', () => {
+    renderCard({ actions: [del] });
+    expect(screen.getByText('Sparky wants to delete a document')).toBeInTheDocument();
+    expect(screen.getByText('Delete document')).toBeInTheDocument();
+    expect(screen.getByTestId('approval-tool').textContent).toBe('delete_document');
+    expect(screen.getByTestId('approval-target').textContent).toBe('msa.md');
+    const text = screen.getByTestId('approval-command').textContent;
+    expect(text).toContain('Kind: document');
+    expect(text).toContain('Collection: Contracts');
+    expect(text).toContain('Reason: superseded');
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+  });
+
+  test('is its own kind, by the real tool name only', () => {
+    expect(kindOf(del)).toBe('document');
+    expect(kindOf({ name: 'my_delete_document_helper' })).toBe('other');
+    expect(targetOf(del)).toBe('msa.md');
+  });
+
+  test('several deletions are titled with their count', () => {
+    renderCard({ actions: [del, { ...del, args: { ...del.args, document: 'b.md' } }] });
+    expect(screen.getByText('Sparky wants to delete 2 documents')).toBeInTheDocument();
+  });
+});
+
 describe('ApprovalCard trusted header', () => {
   const spoof = {
     name: 'write_file',

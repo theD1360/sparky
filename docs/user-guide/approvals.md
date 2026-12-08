@@ -12,6 +12,7 @@ Sparky pauses and shows an approval card before it does any of these:
 |--------|-----------|-------|
 | Run a shell command (`execute`) | Shell command | Shown with the full command. The setting `SPARKY_APPROVE_SHELL=false` turns this off. |
 | Change a git repository: commit, add, reset, checkout, create a branch, merge, or any other git tool that is not read-only | Git action | Reading tools (`git_status`, `git_diff*`, `git_log`, `git_show`, `git_branch`, `git_remote`) never ask. |
+| Delete one of your documents (`delete_document`) | Delete document | The card shows the document, its kind and collection, and the reason. See [Documents](documents.md#deleting-needs-your-approval). |
 | Write, edit or delete a sensitive file | File change | See the list below. Deleting any file that is not blocked outright also asks. |
 
 Sensitive files include: the code that enforces approvals and permissions; the agent's prompts (`prompts/**`); `docker-compose*.yml`, `Dockerfile*` and `.github/**`; MCP configuration (`mcp*.json`); dependency files and lockfiles (`pyproject.toml`, `package.json`, `package-lock.json`, `poetry.lock`, `requirements*.txt` and similar); migrations; the approval card itself; `Makefile` and `.pre-commit-config.yaml`; the CLI. The full list is in [Safety](../concepts/safety.md#approval-gates-human-in-the-loop).

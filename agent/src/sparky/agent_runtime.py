@@ -76,8 +76,8 @@ APPROVAL_TTL_ENV = "SPARKY_APPROVAL_TTL_SECONDS"
 DEFAULT_APPROVAL_TTL_SECONDS = 600
 EXECUTE_TOOL = "execute"
 NO_APPROVER_MESSAGE = (
-    "No approver available: shell commands, git changes and edits to sensitive files "
-    "need approval in the web UI"
+    "No approver available: shell commands, git changes, edits to sensitive files and "
+    "deleting documents need approval in the web UI"
 )
 MAX_AUTO_REJECTS = 25
 
@@ -602,6 +602,35 @@ def verify_approval_gates(mode: Optional[str] = None) -> None:
         _file_gates(m)
 
 
+def _document_gate_name() -> str:
+    from knowledge_graph.document_tools import DELETE_DOCUMENT_TOOL
+
+    return DELETE_DOCUMENT_TOOL
+
+
+def _document_gates() -> dict:
+    """The approval gate of ``delete_document``: always asked, with a card that shows the
+    document, its kind and collection and the reason (``document_tools.approval_description``).
+
+    A run that can never be approved (unattended, MCP-sourced, research, delegate chat) is not
+    asked: the tool refuses there by itself (``document_tools.delete_document_text``), so the
+    pause only happens where the user can answer it. The predicate and the tool read the same
+    per-turn facts (``recall.document_delete_allowed``)."""
+    from knowledge_graph.document_tools import DELETE_DOCUMENT_TOOL, approval_description
+    from knowledge_graph.recall import document_delete_allowed
+
+    def when(req: Any) -> bool:
+        return document_delete_allowed()
+
+    return {
+        DELETE_DOCUMENT_TOOL: InterruptOnConfig(
+            allowed_decisions=["approve", "reject"],
+            description=approval_description,
+            when=when,
+        )
+    }
+
+
 def build_approval_gates(
     mode: Optional[str] = None,
     tool_names: Iterable[str] = (),
@@ -612,7 +641,9 @@ def build_approval_gates(
     * every git-server tool except the read-only allow-set (computed from
       ``tool_names``, the live tool list);
     * ``write_file`` / ``edit_file`` / ``delete`` only when the target is in
-      ``SENSITIVE_WRITE_PATHS``.
+      ``SENSITIVE_WRITE_PATHS``;
+    * ``delete_document`` (the agent deleting one of the user's documents), when that tool is in
+      the live list: always asked in a run the user can answer.
     Both apply to unattended and MCP-origin turns as well; with no approver the
     orchestrator auto-rejects them (see ``NO_APPROVER_MESSAGE``).
     """
@@ -626,6 +657,8 @@ def build_approval_gates(
         gates[name] = InterruptOnConfig(
             allowed_decisions=["approve", "reject"], description=_git_description
         )
+    if _document_gate_name() in names:
+        gates.update(_document_gates())
     return gates
 
 

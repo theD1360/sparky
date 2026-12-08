@@ -108,6 +108,15 @@ describe('deriveRail: findings and approvals', () => {
     expect(JSON.stringify(rail.approvals)).not.toContain('rm -rf');
   });
 
+  test('a document deletion is labelled, never "undefined"', () => {
+    const rail = deriveRail([
+      { role: 'approval', approvalId: 'd1', state: 'pending', actions: [{ name: 'delete_document', args: { document: 'notes.md', reason: 'old' } }] },
+    ]);
+    expect(rail.approvals).toHaveLength(1);
+    expect(rail.approvals[0].label).toMatch(/^Delete document/);
+    expect(rail.approvals[0].label).not.toContain('undefined');
+  });
+
   test('an empty or missing transcript gives empty sections', () => {
     expect(deriveRail(undefined)).toEqual({ progress: null, subagents: [], files: [], attachments: [], findings: [], approvals: [] });
   });

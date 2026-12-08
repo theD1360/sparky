@@ -20,6 +20,7 @@ const RESULT = {
 const KIND = {
   shell: { one: 'a command', many: 'commands', label: 'Shell command' },
   file: { one: 'a file change', many: 'file changes', label: 'File change' },
+  document: { one: 'a document deletion', many: 'document deletions', label: 'Delete document' },
   git: { one: 'a git action', many: 'git actions', label: 'Git action' },
   other: { one: 'an action', many: 'actions', label: 'Action' },
 };
@@ -146,9 +147,13 @@ const ApprovalCard = React.memo(function ApprovalCard({ runId, approvalId, actio
       ? many
         ? `Sparky wants to run ${actions.length} commands`
         : 'Sparky wants to run a command'
-      : many
-        ? `Sparky needs approval for ${actions.length} ${kindNames.many}`
-        : `Sparky needs approval for ${kindNames.one}`
+      : kinds.has('document')
+        ? many
+          ? `Sparky wants to delete ${actions.length} documents`
+          : 'Sparky wants to delete a document'
+        : many
+          ? `Sparky needs approval for ${actions.length} ${kindNames.many}`
+          : `Sparky needs approval for ${kindNames.one}`
     : `Sparky needs approval for ${actions.length} actions`;
   const effective = state === 'pending' && lapsed ? 'expired' : state;
   const open = effective === 'pending';

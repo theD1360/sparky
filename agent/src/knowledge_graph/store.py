@@ -8,6 +8,7 @@ caller (the compiler) can run many operations in ONE transaction; with
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy import text
 
 from knowledge_graph import claims as _claims
+from knowledge_graph import document_catalog as _document_catalog
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph import relevance as _relevance
 from knowledge_graph.summaries import adds_information
@@ -127,6 +129,7 @@ _DOC_FULL_SELECT = """
                    CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
                         THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
                    provenance->>'chat_id' AS chat_id,
+                   COALESCE(provenance->'chat_ids', '[]'::jsonb) AS chat_ids,
                    provenance->>'kind' AS kind,
                    provenance->>'title' AS title,
                    provenance->>'goal' AS goal,
@@ -161,6 +164,33 @@ _LATEST_ONLY = (
     " AND COALESCE(provenance->>'proposed_for', '') = ''"
 )
 _LATEST_ONLY_D = _LATEST_ONLY.replace("provenance", "d.provenance")
+
+
+def _bumps_document_catalog(method):
+    """After a store method that adds, removes, moves, reviews or keeps a user's documents
+    (first argument ``user_id``), retire that user's cached per-turn document catalog (see
+    ``document_catalog``). Best effort: a failure only leaves the short TTL to do it."""
+
+    @functools.wraps(method)
+    async def wrapper(self, user_id, *args, **kwargs):
+        result = await method(self, user_id, *args, **kwargs)
+        await asyncio.to_thread(_document_catalog.invalidate_catalog, user_id)
+        return result
+
+    return wrapper
+
+
+def _bumps_document_catalog_of_chat(method):
+    """Same, for the methods that delete by chat id and return ``[{user_id, ...}]``."""
+
+    @functools.wraps(method)
+    async def wrapper(self, chat_id, *args, **kwargs):
+        result = await method(self, chat_id, *args, **kwargs)
+        for uid in {r.get("user_id") for r in result or [] if isinstance(r, dict)}:
+            await asyncio.to_thread(_document_catalog.invalidate_catalog, uid)
+        return result
+
+    return wrapper
 
 # chunk (unaliased outer ``kg_nodes``) belongs to one of the caller's documents that matches
 _DOC_IN_COLLECTION = """
@@ -2247,6 +2277,7 @@ class KGStore:
         async with self.session(session) as s:
             return int((await s.execute(sql, {"user_id": user_id})).rowcount or 0)
 
+    @_bumps_document_catalog
     async def delete_documents_for_user(
         self, user_id: str, *, session: Any = None
     ) -> int:
@@ -2634,6 +2665,7 @@ class KGStore:
             row = (await s.execute(sql, {"user_id": user_id, "h": doc_hash})).mappings().first()
         return dict(row) if row else None
 
+    @_bumps_document_catalog
     async def save_document(
         self,
         user_id: str,
@@ -2761,6 +2793,7 @@ class KGStore:
                    CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
                         THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
                    provenance->>'chat_id' AS chat_id,
+                   COALESCE(provenance->'chat_ids', '[]'::jsonb) AS chat_ids,
                    provenance->>'kind' AS kind,
                    provenance->>'title' AS title,
                    provenance->>'goal' AS goal,
@@ -2868,6 +2901,7 @@ class KGStore:
                 {"p": json.dumps({**info, "stored": True}), "id": doc_id, "user_id": user_id},
             )
 
+    @_bumps_document_catalog
     async def set_document_reviewed(
         self, user_id: str, doc_id: uuid.UUID, reviewed: bool, *, session: Any = None
     ) -> bool:
@@ -2890,6 +2924,7 @@ class KGStore:
                 (await s.execute(text(sql), {"p": json.dumps(patch), "id": doc_id, "user_id": user_id})).rowcount
             )
 
+    @_bumps_document_catalog
     async def update_document_provenance(
         self,
         user_id: str,
@@ -2961,6 +2996,7 @@ class KGStore:
             ).first()
         return row[0] if row else None
 
+    @_bumps_document_catalog_of_chat
     async def delete_generated_documents_for_chat(
         self, chat_id: str, *, session: Any = None
     ) -> List[Dict[str, Any]]:
@@ -2997,6 +3033,7 @@ class KGStore:
                 )
         return [{"user_id": r["user_id"], "doc_hash": r["doc_hash"]} for r in rows]
 
+    @_bumps_document_catalog
     async def add_document_chat(
         self, user_id: str, doc_id: uuid.UUID, chat_id: str, *, session: Any = None
     ) -> bool:
@@ -3061,6 +3098,7 @@ class KGStore:
             ).all()
         return [str(r[0]) for r in rows]
 
+    @_bumps_document_catalog
     async def set_document_kept(
         self, user_id: str, doc_id: uuid.UUID, kept: bool, *, session: Any = None
     ) -> bool:
@@ -3082,6 +3120,7 @@ class KGStore:
                 (await s.execute(text(sql), {"p": json.dumps(patch), "id": doc_id, "u": user_id})).rowcount
             )
 
+    @_bumps_document_catalog_of_chat
     async def delete_chat_uploads_for_chat(
         self, chat_id: str, *, session: Any = None
     ) -> List[Dict[str, Any]]:
@@ -3134,6 +3173,7 @@ class KGStore:
                 gone.append({"id": str(r["id"]), "user_id": r["user_id"], "doc_hash": prov.get("doc_hash")})
         return gone
 
+    @_bumps_document_catalog
     async def set_document_collection(
         self, user_id: str, doc_id: uuid.UUID, collection_id: Optional[uuid.UUID],
         *, session: Any = None,
@@ -3235,6 +3275,7 @@ class KGStore:
         ).first()
         return row is not None
 
+    @_bumps_document_catalog
     async def rename_collection(
         self, user_id: str, collection_id: uuid.UUID, name: str, *, session: Any = None
     ) -> Optional[Dict[str, Any]]:
@@ -3257,6 +3298,7 @@ class KGStore:
             ).rowcount
         return await self.get_collection(user_id, collection_id) if done else None
 
+    @_bumps_document_catalog
     async def delete_collection(
         self, user_id: str, collection_id: uuid.UUID, *, session: Any = None
     ) -> Optional[int]:
@@ -3301,6 +3343,7 @@ class KGStore:
                     return c
             raise
 
+    @_bumps_document_catalog
     async def delete_collections_for_user(self, user_id: str, *, session: Any = None) -> int:
         if not user_id:
             raise ValueError("delete_collections_for_user requires a user_id")
@@ -3315,6 +3358,7 @@ class KGStore:
                 or 0
             )
 
+    @_bumps_document_catalog
     async def delete_document(
         self, user_id: str, doc_id: uuid.UUID, *, session: Any = None
     ) -> bool:

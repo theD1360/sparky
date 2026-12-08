@@ -57,7 +57,7 @@ call waits for the user's approval (see "Shell approval" below).
 
 ## Approval gates (human in the loop)
 
-Three things pause for the user's approval, all with stock Deep Agents / LangChain
+Four things pause for the user's approval, all with stock Deep Agents / LangChain
 human-in-the-loop (`HumanInTheLoopMiddleware` through `create_deep_agent(interrupt_on=...)`),
 decisions `approve` / `reject` only, one frame/card flow (see below):
 
@@ -98,7 +98,18 @@ decisions `approve` / `reject` only, one frame/card flow (see below):
    mapping lacks a tool of `FILE_GATED_TOOLS` the build raises `ApprovalGateError`; the same
    check runs when the server / worker toolchain is created, which then refuses to start.
 
-`build_all_interrupt_on(mode, unattended, tool_names)` merges all three; the provider passes it
+4. **deleting a document**: the in-process `delete_document` tool (one of the user's own documents,
+   a plan with all its versions) always pauses, in a run the user can answer. The gate is added
+   when the tool is in the live tool list (`_document_gates` in `agent_runtime.py`) and its
+   `when` predicate (`recall.document_delete_allowed`) is false for a turn nobody can approve
+   (unattended, MCP-sourced, research, a delegate typing), where the tool itself refuses
+   instead of asking. The card shows the document name, the kind and collection the agent
+   names and the reason; after approval the tool checks that kind and collection against the
+   real document, resolves the name to exactly one document (a partial or shared name deletes
+   nothing) and deletes through `documents.remove_document`. Unattended runs are not offered
+   the tool at all, and sub-agents never get it.
+
+`build_all_interrupt_on(mode, unattended, tool_names)` merges all four; the provider passes it
 the live tool names. Sub-agents inherit it (no spec sets its own `interrupt_on`).
 
 **No approver** (scheduled / unattended runs, MCP-origin turns, the terminal CLI, agent tasks):

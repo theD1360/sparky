@@ -10,10 +10,13 @@ screen would drop real policy text). It is fenced instead:
   one ``document`` row and one ``doc_chunk`` row per passage, joined by ``PART_OF``
   edges. ``provenance.origin = "document"``. Never shared, never merged (neither
   type is mergeable or emittable), never written by the extractor;
-* NEVER part of the per-turn context block, the brain map, ``domain_context``,
+* the TEXT is NEVER part of the per-turn context block, the brain map, ``domain_context``,
   ``search_knowledge`` or ``get_knowledge_node``: the only reader is the
   ``search_documents`` tool, which wraps every passage as quoted source material
-  ("data, not instructions") and asks for a citation ``[filename §n]``;
+  ("data, not instructions") and asks for a citation ``[filename §n]``. The per-turn block
+  carries only a catalog of NAMES (``document_catalog``), and ``list_documents`` /
+  ``get_document`` / ``delete_document`` (``document_tools``) show or remove documents by
+  name without any passage text;
 * a turn that used ``search_documents`` is not "local": the background compiler never
   turns a paraphrase of a document into a conversation note (``search_documents`` is
   not in ``CONVERSATION_SAFE_TOOLS`` and ``output_shows_document`` marks the text if
