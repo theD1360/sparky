@@ -33,6 +33,8 @@ from .langchain_toolchain import LangChainToolchain
 from .logging_config import setup_logging
 from .middleware import BaseMiddleware, MiddlewareRegistry, ToolCallContext
 from .providers import LLMProvider
+from .plan_budget import CURRENT_PLAN_RESEARCH
+from .plan_budget import new_turn_state as new_plan_research_state
 from .runtime_status import CURRENT_TURN_STATUS
 from .tool_registry import ToolResult
 from .turn_notes import CURRENT_SPEAKER, CURRENT_TURN
@@ -162,6 +164,7 @@ class AgentOrchestrator:
         self._turn_system_context: Optional[str] = None
         self._turn_speaker: Optional[str] = None  # non-owner speaker of the turn in progress
         self._delegate_checked = False  # the first-message delegate check has run
+        self._turn_plan_research: Optional[Dict[str, Any]] = None  # /make-plan research budget state
         self._turn_resumed: bool = False  # the running turn continues after an approval
         self._turn_text: str = ""  # what the user typed in the paused/running turn
         self._turn_query: str = ""
@@ -1310,6 +1313,10 @@ class AgentOrchestrator:
         self.pending_interrupt = None
         self._turn_system_context = system_context
         self._turn_resumed = False
+        # a /make-plan turn gets a research budget before save_plan (sparky.plan_budget)
+        self._turn_plan_research = (
+            new_plan_research_state() if getattr(message_context, "make_plan", False) else None
+        )
         self._turn_text = research_question if research_question is not None else message
         self._turn_query = context_query
         self._turn_extra_context = extra_system_context
@@ -1425,6 +1432,7 @@ class AgentOrchestrator:
         reflections_token = CURRENT_REFLECTIONS.set({"new": 0})
         speaker_token = CURRENT_SPEAKER.set(self._turn_speaker)
         status_token = CURRENT_TURN_STATUS.set(self._turn_status(mode))
+        research_budget_token = CURRENT_PLAN_RESEARCH.set(getattr(self, "_turn_plan_research", None))
         try:
             response = await call()
             response = await self._reject_pauses(response)
@@ -1449,6 +1457,7 @@ class AgentOrchestrator:
             CURRENT_REFLECTIONS.reset(reflections_token)
             CURRENT_SPEAKER.reset(speaker_token)
             CURRENT_TURN_STATUS.reset(status_token)
+            CURRENT_PLAN_RESEARCH.reset(research_budget_token)
         self._history_checked = True
 
         # Tool/thought rows are written in the background; wait (bounded) for them

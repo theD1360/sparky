@@ -27,25 +27,39 @@ logger = logging.getLogger(__name__)
 PLAN_COMMANDS = PLAN_COMMANDS_DASHED
 
 
+CANNOT_RUN_PREFIX = "The user typed a plan command that cannot run."
+
+
 def _tell(text: str) -> str:
     return (
-        "The user typed a plan command that cannot run. Reply with this message in your own words, "
+        f"{CANNOT_RUN_PREFIX} Reply with this message in your own words, "
         "briefly, and do nothing else (call no tools):\n\n" + text
     )
 
 
-def make_plan_message(problem: str) -> str:
+def make_plan_message(problem: str, budget: Optional[int] = None) -> str:
+    """The instruction for ``/make-plan``: research in three phases, then ``save_plan``. The research
+    budget (``plan_budget``) is also enforced by ``PlanResearchBudgetMiddleware``."""
+    from sparky.plan_budget import research_budget
+
+    n = research_budget() if budget is None else budget
     return (
         f"Make a plan for this problem. Do NOT carry it out.\n\nProblem: {problem}\n\n"
-        "1. Research first: use your memory and the user's documents (`search_knowledge`, "
-        "`search_documents`), the workspace files and the web where they help. Read, do not change anything.\n"
-        "2. Then call the `save_plan` tool ONCE with: `title`, `goal` (what done looks like), `steps` "
-        "(short, concrete, in order, one action each, usually 3 to 12; no numbering), and where they "
-        "help `approach`, `risks` and `success_criteria`. Keep [filename §n] citations of documents you "
-        "used inside the text of those fields.\n"
-        "3. Do not call `write_todos`. `save_plan` stores a draft and the chat shows a plan card; the user "
-        "approves it before anything runs. After it returns, tell the user the plan's name and that "
-        "`/execute-plan <name>` runs it once it is approved."
+        "Work in three phases and keep research short:\n"
+        "1. Discovery: start from the document catalog in your context and the user's memory; run targeted "
+        "`search_knowledge` / `search_documents` queries, and look at workspace files only where the plan "
+        "depends on them. Never repeat a search with reworded queries. Read, do not change anything.\n"
+        "2. Validation: check a dependency, interface or fact only where a step relies on it. Skip this "
+        "phase when nothing does.\n"
+        "3. Drafting: call the `save_plan` tool ONCE with: `title`, `goal` (what done looks like), `steps` "
+        "(atomic and concrete, in order, one action each, usually 3 to 12; no numbering), and where they "
+        "help `approach`, `risks` and `success_criteria`. Put open questions in `risks`. Keep "
+        "[filename §n] citations of documents you used inside the text of those fields.\n\n"
+        f"Budget: at most {n} research tool calls (a sub-agent counts as one) before `save_plan`; after "
+        "that, further tools are refused until you save. If the user says not to research, go straight to "
+        "Drafting. Do not call `write_todos`. `save_plan` stores a draft and the chat shows a plan card; "
+        "the user approves it before anything runs. After it returns, tell the user the plan's name and "
+        "that `/execute-plan <name>` runs it once it is approved."
     )
 
 

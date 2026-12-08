@@ -45,6 +45,7 @@ from ..chat_models import (
     split_model_name,
 )
 from ..context_assembler import SAFETY_DIRECTIVES
+from ..plan_budget import PlanResearchBudgetMiddleware
 from ..plan_sync import PlanSyncMiddleware
 from ..runtime_status import CURRENT_TURN_STATUS
 from ..gemini_schema import (
@@ -496,6 +497,8 @@ class LangChainProvider(LLMProvider):
             middleware.extend(planning_middleware())
             # writes `write_todos` progress back to the plan the chat is running (if any)
             middleware.append(PlanSyncMiddleware())
+            # /make-plan turns only: a research budget before save_plan (a no-op otherwise)
+            middleware.append(PlanResearchBudgetMiddleware())
 
             if ToolRetryMiddleware is not None:
                 middleware.append(

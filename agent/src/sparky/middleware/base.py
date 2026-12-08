@@ -46,6 +46,8 @@ class MessageContext:
     bot_instance: Optional[Any] = None  # Reference to bot for accessing methods
     # Skills the user pinned with ``/skill-name``: their SKILL.md joins the turn
     pinned_skills: list = field(default_factory=list)
+    # True when the turn started from ``/make-plan``: it gets a research budget (sparky.plan_budget)
+    make_plan: bool = False
 
 
 @dataclass

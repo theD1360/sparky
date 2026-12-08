@@ -72,13 +72,16 @@ class CommandPromptMiddleware(BaseMiddleware):
 
         # Built-in plan commands are not MCP prompts (see sparky/plan_commands.py)
         if plan_command(command_name):
-            from sparky.plan_commands import plan_command_message
+            from sparky.plan_commands import CANNOT_RUN_PREFIX, plan_command_message
 
             planned = await plan_command_message(
                 context.bot_instance, plan_command(command_name), command_input
             )
             if planned is not None:
                 context.modified_message = planned
+                context.make_plan = plan_command(command_name) == "make-plan" and not planned.startswith(
+                    CANNOT_RUN_PREFIX
+                )
                 return await next_call(context)
 
         # Try to get the prompt from MCP servers
