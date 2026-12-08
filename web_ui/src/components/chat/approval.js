@@ -68,19 +68,20 @@ export const isCommand = (action) =>
 
 const FILE_TOOLS = new Set(['write_file', 'edit_file', 'delete']);
 
-/** The kind of action, from the real tool name only: 'shell', 'file', 'git' or 'other'. */
+/** The kind of action, from the real tool name only: 'shell', 'file', 'document', 'git' or 'other'. */
 export function kindOf(action) {
   const name = (action && action.name) || '';
   if (isCommand(action)) return 'shell';
   if (FILE_TOOLS.has(name)) return 'file';
+  if (name === 'delete_document') return 'document';
   if (/(^|_)git_/.test(name)) return 'git';
   return 'other';
 }
 
-/** The target from structured arguments (file path or repository path), '' when there is none. */
+/** The target from structured arguments (file path, repository path or document name), '' when there is none. */
 export function targetOf(action) {
   const args = (action && action.args) || {};
-  for (const key of ['file_path', 'path', 'repo_path']) {
+  for (const key of ['file_path', 'path', 'repo_path', 'document']) {
     if (typeof args[key] === 'string' && args[key]) return args[key];
   }
   return '';

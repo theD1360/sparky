@@ -302,7 +302,10 @@ class LangChainProvider(LLMProvider):
         kept = [t for t in (tools or []) if not is_knowledge_tool_name(t.name)]
         # note_finding keeps tool-derived text and reflect writes the self-model:
         # neither in an unattended run
-        return kept + build_memory_tools(findings=not unattended, reflect=not unattended)
+        # delete_document needs a user to approve it: not in an unattended run either
+        return kept + build_memory_tools(
+            findings=not unattended, reflect=not unattended, manage_documents=not unattended
+        )
 
     def _provider_model_kwargs(self) -> Dict[str, Any]:
         """Extra model kwargs that only apply to the resolved provider."""
