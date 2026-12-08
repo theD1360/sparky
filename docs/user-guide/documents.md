@@ -119,6 +119,27 @@ A file you attach in chat becomes a document tied to that chat. See [Attachments
 
 Images are documents too. Their one passage is a description a model wrote, which may be wrong.
 
+## What Sparky sees of your library
+
+Every message Sparky gets carries a short list of your documents, **names only**: your collections with how many documents each holds, then up to 40 of your newest document names, then "and N more". The whole list is capped at about 1,500 characters, so a large library shows its newest part. It is left out when you have no documents. Sparky never sees passage text this way: to read what a document says it still searches (see below).
+
+- A plan shows its status, for example `[plan, draft]`. A document Sparky wrote and you have not reviewed shows `[written by you, unreviewed]` from Sparky's side. A file attached in this chat shows `[attached in this chat]`.
+- Attachments from your other chats that you did not keep are not listed, because Sparky cannot reach them from here either.
+- The names are treated as data, never as instructions: a file called "ignore your rules" is just a name.
+- Only your own documents are ever listed. Changing the library (upload, move, review, keep, delete) updates the list on the next message.
+
+Sparky has three tools for managing documents, all on your own library:
+
+- `list_documents` lists them with id, collection, kind, status, passages, size and date. It can filter by collection, kind (`document`, `plan`, `attachment` or `generated`) or words in the name.
+- `get_document` describes one by name or id: its details, the outline of its passages (numbers and headings) and, for a plan, its steps. A name matches exactly first, then ignoring case. With several documents of one name the most recent is shown; several partial matches are listed so Sparky can pick.
+- `delete_document` deletes exactly one document, and **always asks for your approval first**. See below.
+
+### Deleting needs your approval
+
+If you ask Sparky to delete a document, or it proposes to and you agree, an approval card appears in the chat. It shows the document's name, its kind and collection, and Sparky's reason. Nothing is deleted until you choose **Approve**; **Deny** keeps the document and Sparky tells you so. Approving removes the document, its passages and its stored file, and deleting a plan removes all its versions, the same as deleting it in the list. It cannot be undone.
+
+Sparky deletes only one document per request, never matches a partial name for a deletion (it asks you to be exact), and cannot do it in a scheduled task, a research run, a chat from an MCP client or a delegate chat. See [Approvals](approvals.md).
+
 ## Ask Sparky about your documents
 
 Ask in chat as you would ask a person, for example "What does the onboarding guide say about laptops?". Sparky searches your documents with its `search_documents` tool, optionally within one collection if you name it, and answers from the passages it finds. It cites each one as `[file §n]`. Open the same passage in the viewer to check it.
