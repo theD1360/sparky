@@ -475,3 +475,23 @@ async def test_shell_approval_is_auto_rejected_for_mcp_turns_and_get_run_shows_i
     run = await call(mcp_app, alice, "get_run", {"run_id": got["run_id"]})
     assert run["approvals"] == got["approvals"]
     assert "need approval in the web UI" in run["approvals"][0]["reason"]
+
+
+async def test_trusted_follows_the_users_per_app_setting_on_the_next_turn(
+    mcp_app, make_chat, world, alice, monkeypatch
+):
+    from servers.chat.mcp import store
+
+    monkeypatch.delenv("SPARKY_TRUSTED_MCP_CLIENTS", raising=False)
+    chat = await make_chat(alice, "Trust2")
+    await call(mcp_app, alice, "send_message", {"chat_id": chat, "text": "one"})
+    client_id = world.bot(alice, chat).calls[0]["source"]["client_id"]
+    assert world.bot(alice, chat).calls[0]["source"]["trusted"] is False
+
+    await store.set_can_teach(alice, client_id, True)
+    await call(mcp_app, alice, "send_message", {"chat_id": chat, "text": "two"})
+    assert world.bot(alice, chat).calls[1]["source"]["trusted"] is True
+
+    await store.set_can_teach(alice, client_id, False)
+    await call(mcp_app, alice, "send_message", {"chat_id": chat, "text": "three"})
+    assert world.bot(alice, chat).calls[2]["source"]["trusted"] is False

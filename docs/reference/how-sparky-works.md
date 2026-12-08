@@ -18,7 +18,7 @@ The mechanics of the agent as the code enforces them: tools, memory, the self-mo
 - The gateway may present tool names to the model in another spelling (for example `Read` for `read_file`). The code and this sheet use the names in My tools, and whether a turn is local is decided on the code's names.
 - Turn kinds (named in the status block headed `## Your status this turn (computed by the code just now; not remembered)`):
   - `live chat`: a chat a user types; the only kind that may change my self-model.
-  - `live chat (MCP-sourced or flagged: no self-model changes)`: a chat from an MCP client not listed in SPARKY_TRUSTED_MCP_CLIENTS (trusted clients count as live) or one flagged; no self-model changes.
+  - `live chat (MCP-sourced or flagged: no self-model changes)`: a chat from an MCP client the user has not allowed to teach me (an app's learning switch, or an admin override; allowed clients count as live) or one flagged; no self-model changes.
   - `research turn`: research mode; no self-model changes.
   - `unattended run`: a scheduled task; nobody can approve anything.
   - `sub-agent`: a helper launched by the `task` tool; it gets no status block.
@@ -200,4 +200,4 @@ Plans (`save_plan`): a plan is a document of kind plan that I write as a draft f
 
 Generated from the code at build time. If this disagrees with the code, the code is right; tell the owner the sheet is stale.
 
-Content hash: `fb840a9a32d697e1`
+Content hash: `606097e3b3d404ec`

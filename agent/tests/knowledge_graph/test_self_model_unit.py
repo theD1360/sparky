@@ -1383,6 +1383,59 @@ async def test_a_trusted_turn_does_not_taint_and_does_not_clear_an_earlier_taint
     assert not bot._self_writes_allowed()
 
 
+async def test_db_trust_is_resolved_per_turn_and_never_from_the_source(monkeypatch):
+    from sparky import mcp_trust
+    from sparky.runtime_status import KIND_LIVE, KIND_RESTRICTED
+
+    monkeypatch.delenv("SPARKY_TRUSTED_MCP_CLIENTS", raising=False)
+    rows = {("u1", "cid-1"): True}
+
+    async def can_teach(user_id, client_id):
+        return rows.get((user_id, client_id), False)
+
+    from servers.chat.mcp import store
+
+    monkeypatch.setattr(store, "get_can_teach", can_teach)
+    src = {"kind": "mcp", "client": "CC", "client_id": "cid-1", "trusted": False}
+    bot = _bot()
+    bot._self_store = _TaintStore()
+    await bot._set_current_source(src)
+    assert not bot._is_mcp_source() and bot._self_writes_allowed()
+    assert bot._turn_status("chat").kind == KIND_LIVE
+
+    # toggled off: the next turn is untrusted, no restart; the source's own flag is ignored
+    rows[("u1", "cid-1")] = False
+    await bot._set_current_source({**src, "trusted": True})
+    assert bot._is_mcp_source() and not bot._self_writes_allowed()
+    assert bot._turn_status("chat").kind == KIND_RESTRICTED
+    # missing row, other user, and a source without a client id are untrusted
+    await bot._set_current_source({"kind": "mcp", "client": "x"})
+    assert bot._is_mcp_source()
+    bot._user_id = "u2"
+    rows[("u1", "cid-1")] = True
+    await bot._set_current_source(src)
+    assert bot._is_mcp_source()
+    # the env override still works
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", "cid-1")
+    await bot._set_current_source(src)
+    assert not bot._is_mcp_source()
+    # a database error fails closed
+    monkeypatch.delenv("SPARKY_TRUSTED_MCP_CLIENTS")
+
+    async def boom(user_id, client_id):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(store, "get_can_teach", boom)
+    bot._user_id = "u1"
+    await bot._set_current_source(src)
+    assert bot._is_mcp_source()
+    # resetting the source clears the cached decision; non-MCP sources are unaffected
+    await bot._set_current_source(None)
+    assert bot._current_source_trusted is None and not bot._is_mcp_source()
+    await bot._set_current_source({"kind": "scheduler"})
+    assert not bot._is_mcp_source() and bot._current_source_trusted is None
+
+
 def test_every_taint_call_site_asks_whether_the_client_is_trusted():
     """Regression: the send path tainted every MCP turn with a raw ``kind == "mcp"``
     check, so a trusted client's chat was still tainted. Each call site must be

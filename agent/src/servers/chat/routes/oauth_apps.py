@@ -52,6 +52,11 @@ class ConnectedApp(BaseModel):
     scopes: List[str]
     created_at: str | None
     last_used_at: str | None
+    can_teach: bool = False
+
+
+class AppUpdate(BaseModel):
+    can_teach: bool
 
 
 class ConnectedAppsResponse(BaseModel):
@@ -115,6 +120,24 @@ async def deny_pending(
 async def list_apps(current_user=Depends(get_current_user)):
     """The calling user's connected apps."""
     return {"apps": await store.list_user_apps(current_user.id)}
+
+
+@router.patch("/apps/{client_id}", response_model=ConnectedApp)
+async def update_app(
+    client_id: str, body: AppUpdate, current_user=Depends(get_current_user)
+):
+    """Let (or stop letting) chats sent by this app teach Sparky. 404 unless the caller
+    has a live grant for the app."""
+    if not any(a["client_id"] == client_id for a in await store.list_user_apps(current_user.id)):
+        raise HTTPException(status_code=404, detail="App not found")
+    await store.set_can_teach(current_user.id, client_id, body.can_teach)
+    app = next(
+        a for a in await store.list_user_apps(current_user.id) if a["client_id"] == client_id
+    )
+    await emit_resource_event(
+        "oauth_app", "updated", id=client_id, user_id=current_user.id
+    )
+    return app
 
 
 @router.delete("/apps/{client_id}")

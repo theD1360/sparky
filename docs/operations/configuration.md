@@ -114,7 +114,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_PERSONA_MIN_EVIDENCE` | `3` | Sightings an inferred persona item needs to become active. |
 | `SPARKY_PERSONA_CACHE_TTL_SECONDS` | `3600` | Lifetime of the cached persona. |
 | `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold. |
-| `SPARKY_TRUSTED_MCP_CLIENTS` | empty | Comma-separated OAuth client ids (not names) of MCP clients whose chats count like your own live chats, so you can teach Sparky through them. Empty: every MCP chat is untrusted for learning (the chat is marked tainted and self writes are refused). A chat already marked stays marked. |
+| `SPARKY_TRUSTED_MCP_CLIENTS` | empty | Admin override: comma-separated OAuth client ids (not names) of MCP clients that always count like your own live chats. The normal way is the per-app "Sparky learns from this app's chats" switch in Settings, Connected apps (stored per user, effective on the next turn, no restart). Not trusted by either: the MCP chat is untrusted for learning (the chat is marked tainted and self writes are refused). A chat already marked stays marked. |
 | `SPARKY_FINDINGS_MAX` | `200` | Findings (`note_finding`) one user may hold. At the cap new ones are refused; old ones are never deleted automatically. |
 | `SPARKY_SELF_MIN_EVIDENCE` | `2` | Distinct chats a lesson Sparky drew himself (or a fact) needs to become active. A user's own explicit note, and a view Sparky records or states himself, is active after one sighting, in a thread free of outside content. |
 | `SPARKY_SELF_MAX_ITEMS` | `12` | Most lessons and facts from the self-model in each turn's context. |

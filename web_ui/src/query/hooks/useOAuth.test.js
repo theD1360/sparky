@@ -2,7 +2,7 @@ import React from 'react';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as api from '../../services/api';
-import { useOAuthApps, useDisconnectOAuthApp } from './useOAuth';
+import { useOAuthApps, useDisconnectOAuthApp, useSetOAuthAppCanTeach } from './useOAuth';
 import { qk } from '../keys';
 
 jest.mock('../../services/api');
@@ -111,5 +111,48 @@ describe('connected apps hooks', () => {
       await p1;
     });
     expect(ids(client)).toEqual(['a', 'b']);
+  });
+});
+
+describe('app learning switch', () => {
+  const flags = (client) => client.getQueryData(qk.oauthApps('u1')).apps.map((a) => !!a.can_teach);
+
+  test('flips at once, calls the API and refetches when settled', async () => {
+    const client = makeClient();
+    client.setQueryData(qk.oauthApps('u1'), { apps: apps() });
+    const gate = deferred();
+    api.updateOAuthApp.mockReturnValue(gate.promise);
+    const spy = jest.spyOn(client, 'invalidateQueries');
+    const { result } = renderHook(() => useSetOAuthAppCanTeach(), { wrapper: wrapperFor(client) });
+    let promise;
+    act(() => {
+      promise = result.current.mutateAsync({ clientId: 'b', canTeach: true });
+    });
+    await waitFor(() => expect(flags(client)).toEqual([false, true, false]));
+    await act(async () => {
+      gate.resolve({});
+      await promise;
+    });
+    expect(api.updateOAuthApp).toHaveBeenCalledWith('b', { can_teach: true });
+    expect(spy).toHaveBeenCalledWith({ queryKey: qk.oauthApps('u1') });
+  });
+
+  test('a refused change puts the flag back', async () => {
+    const client = makeClient();
+    client.setQueryData(qk.oauthApps('u1'), { apps: apps() });
+    const gate = deferred();
+    api.updateOAuthApp.mockReturnValue(gate.promise);
+    api.fetchOAuthApps.mockReturnValue(new Promise(() => {}));
+    const { result } = renderHook(() => useSetOAuthAppCanTeach(), { wrapper: wrapperFor(client) });
+    let promise;
+    act(() => {
+      promise = result.current.mutateAsync({ clientId: 'b', canTeach: true }).catch((e) => e);
+    });
+    await waitFor(() => expect(flags(client)).toEqual([false, true, false]));
+    await act(async () => {
+      gate.reject(new Error('nope'));
+      await promise;
+    });
+    expect(flags(client)).toEqual([false, false, false]);
   });
 });

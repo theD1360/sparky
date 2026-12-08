@@ -409,9 +409,17 @@ export const denyOAuthPending = async (requestId) =>
     fallback: 'Could not deny the request',
   });
 
-/** Connected apps: `{ apps: [{ client_id, client_name, scopes, created_at, last_used_at }] }`. */
+/** Connected apps: `{ apps: [{ client_id, client_name, scopes, created_at, last_used_at, can_teach }] }`. */
 export const fetchOAuthApps = async () =>
   apiRequest('/api/oauth/apps', { fallback: 'Failed to load connected apps' });
+
+/** Let (or stop letting) an app's chats teach Sparky. Resolves with the updated app. */
+export const updateOAuthApp = async (clientId, { can_teach }) =>
+  apiRequest(`/api/oauth/apps/${encodeURIComponent(clientId)}`, {
+    method: 'PATCH',
+    body: { can_teach },
+    fallback: 'Could not change the app',
+  });
 
 /** Disconnect an app: revokes its access. */
 export const deleteOAuthApp = async (clientId) =>

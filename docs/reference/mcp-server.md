@@ -130,10 +130,11 @@ All routes need the Sparky web JWT (`Authorization: Bearer <jwt>`) and act on th
 * `GET /api/oauth/pending/{id}` → `{id, client_name, client_id, redirect_host, scopes: [{name, description, sensitive, default, required, allowed}], expires_at}`. `404` when unknown or expired. `allowed: false` for scopes the user's role cannot hold. `required: true` is set for `chats:read` (extra field; approve fails with 400 without it).
 * `POST /api/oauth/pending/{id}/approve` body `{"scopes": [...]}` → `{redirect_url}` (redirect URI + `code` + `state`). `400` for a scope that was not requested, is not allowed, or when a required scope is missing (the request stays usable); `404` when gone. A request can be approved or denied once.
 * `POST /api/oauth/pending/{id}/deny` → `{redirect_url}` carrying `error=access_denied` and `state`.
-* `GET /api/oauth/apps` → `{apps: [{client_id, client_name, scopes, created_at, last_used_at}]}`, the caller's own live grants.
+* `GET /api/oauth/apps` → `{apps: [{client_id, client_name, scopes, created_at, last_used_at, can_teach}]}`, the caller's own live grants.
+* `PATCH /api/oauth/apps/{client_id}` body `{"can_teach": bool}` → the updated app; `404` unless the caller has a live grant for that client. `can_teach` is the "Sparky learns from this app's chats" switch (table `mcp_client_trust`, per user and client, default off, deleted when the app is revoked). On, that app's turns count like the user's own live chats (no taint, self writes allowed); off, they are untrusted for learning. It is read once at the start of each turn, so it takes effect on the next turn with no restart. `SPARKY_TRUSTED_MCP_CLIENTS` stays as an admin override that trusts a client for everyone.
 * `DELETE /api/oauth/apps/{client_id}` → `{ok: true}`; revokes all of the caller's tokens for that client (idempotent).
 
-`authorize()` redirects the browser to `<SPARKY_UI_URL>/oauth/consent?req=<id>` (`SPARKY_UI_URL`, else the first `API_CORS_ORIGINS` entry, else `http://localhost:3000`). Connecting or disconnecting an app emits `resource_event` `oauth_app` (`created` / `deleted`, id = client id) to the user's tabs; see [WebSocket protocol](websocket.md).
+`authorize()` redirects the browser to `<SPARKY_UI_URL>/oauth/consent?req=<id>` (`SPARKY_UI_URL`, else the first `API_CORS_ORIGINS` entry, else `http://localhost:3000`). Connecting or disconnecting an app emits `resource_event` `oauth_app` (`created` / `updated` / `deleted`, id = client id) to the user's tabs; see [WebSocket protocol](websocket.md).
 
 ## Configuration
 

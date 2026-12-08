@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, Chip, CircularProgress, IconButton, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton, Switch, Tooltip, Typography } from '@mui/material';
 import { ContentCopy as CopyIcon, Check as CheckIcon, Refresh as RefreshIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../common';
 import { copyText } from '../chat/clipboard';
 import { announce } from '../chat/announce';
 import { API_ORIGIN } from '../../config';
-import { useOAuthApps, useDisconnectOAuthApp } from '../../query/hooks/useOAuth';
+import { useOAuthApps, useDisconnectOAuthApp, useSetOAuthAppCanTeach } from '../../query/hooks/useOAuth';
 import { relativeTime } from '../../utils/relativeTime';
 
 /** The MCP endpoint external clients connect to. */
@@ -89,7 +89,9 @@ function EmptyState() {
 function ConnectedAppsPane({ enabled = true }) {
   const query = useOAuthApps({ enabled });
   const disconnect = useDisconnectOAuthApp();
+  const setCanTeach = useSetOAuthAppCanTeach();
   const [toDisconnect, setToDisconnect] = useState(null);
+  const [toTeach, setToTeach] = useState(null);
   const [actionError, setActionError] = useState(null);
 
   const confirmDisconnect = async () => {
@@ -102,6 +104,28 @@ function ConnectedAppsPane({ enabled = true }) {
     } catch (error) {
       setActionError(error.message || `Could not disconnect ${app.client_name}.`);
     }
+  };
+
+  const changeCanTeach = async (app, canTeach) => {
+    setActionError(null);
+    try {
+      await setCanTeach.mutateAsync({ clientId: app.client_id, canTeach });
+    } catch (error) {
+      setActionError(error.message || `Could not change ${app.client_name}.`);
+    }
+  };
+
+  const confirmTeach = async () => {
+    const app = toTeach;
+    if (!app) return;
+    setToTeach(null);
+    await changeCanTeach(app, true);
+  };
+
+  // Turning learning on needs a confirmation; turning it off does not.
+  const onToggleTeach = (app, checked) => {
+    if (checked) setToTeach(app);
+    else changeCanTeach(app, false);
   };
 
   const { apps } = query;
@@ -190,6 +214,18 @@ function ConnectedAppsPane({ enabled = true }) {
                       ))}
                     </Box>
                   ) : null}
+                  <FormControlLabel
+                    sx={{ mt: 0.5, ml: 0 }}
+                    control={
+                      <Switch
+                        size="small"
+                        checked={Boolean(app.can_teach)}
+                        onChange={(event) => onToggleTeach(app, event.target.checked)}
+                        slotProps={{ input: { 'aria-label': `Sparky learns from ${app.client_name}'s chats` } }}
+                      />
+                    }
+                    label={<Typography sx={{ fontSize: 13 }}>Sparky learns from this app's chats</Typography>}
+                  />
                 </Box>
                 <Button
                   variant="outlined"
@@ -204,6 +240,15 @@ function ConnectedAppsPane({ enabled = true }) {
           })}
         </Box>
       )}
+
+      <ConfirmDialog
+        open={Boolean(toTeach)}
+        title={toTeach ? `Let Sparky learn from ${toTeach.client_name}?` : 'Let Sparky learn?'}
+        message="Chats sent by this app will count like your own: Sparky can update its memory of you and its own self-model from them. Only turn this on for an app you control."
+        confirmLabel="Turn on"
+        onClose={() => setToTeach(null)}
+        onConfirm={confirmTeach}
+      />
 
       <ConfirmDialog
         open={Boolean(toDisconnect)}

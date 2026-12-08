@@ -353,7 +353,7 @@ def _what_i_am() -> List[str]:
 
     kinds = [
         (rs.KIND_LIVE, "a chat a user types; the only kind that may change my self-model"),
-        (rs.KIND_RESTRICTED, "a chat from an MCP client not listed in SPARKY_TRUSTED_MCP_CLIENTS (trusted clients count as live) or one flagged; no self-model changes"),
+        (rs.KIND_RESTRICTED, "a chat from an MCP client the user has not allowed to teach me (an app's learning switch, or an admin override; allowed clients count as live) or one flagged; no self-model changes"),
         (rs.KIND_RESEARCH, "research mode; no self-model changes"),
         (rs.KIND_UNATTENDED, "a scheduled task; nobody can approve anything"),
         (rs.KIND_SUBAGENT, "a helper launched by the `task` tool; it gets no status block"),
