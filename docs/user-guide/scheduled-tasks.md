@@ -61,7 +61,7 @@ Only one catch-up run happens, however many times were missed. If the missed tim
 
 ## Safety
 
-Unattended runs are more restricted than a chat. They run as you, never as a service user. They get the file tools but no shell, and any approval request is rejected automatically, so they cannot run commands, commit, or change sensitive files. They do not read or learn your persona. They cannot create other schedules. A run stops after 60 model calls (`SPARKY_SCHED_MAX_MODEL_CALLS`). See [Approvals](approvals.md#when-nobody-can-approve) and [Scheduled tasks API](../reference/scheduled-tasks-api.md#safety).
+Unattended runs are more restricted than a chat. They run as you, never as a service user. They get the file tools but no shell, and any approval request is rejected automatically, so they cannot run commands, commit, or change sensitive files. They do not read or learn your persona. They cannot create other schedules. A run stops after 60 model calls (`SPARKY_SCHED_MAX_MODEL_CALLS`). A run uses [skills](skills.md#scheduled-tasks) too, but only the built-in and server skills that are on and your own skills you marked **Allow in scheduled tasks**. See [Approvals](approvals.md#when-nobody-can-approve) and [Scheduled tasks API](../reference/scheduled-tasks-api.md#safety).
 
 A worker must be running. Without the `worker` service, tasks stay queued.
 

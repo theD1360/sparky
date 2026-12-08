@@ -91,16 +91,18 @@ Agent Skills (see [Skills](../user-guide/skills.md)). Every route needs a token 
 
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
-| `GET /api/skills` | token | Every skill you can see, built-in, server and yours: `[{name, description, source, enabled, in_prompt, overridden_by, refused, files, bytes, ...}]`. `enabled` is your own switch. `in_prompt` says Sparky sees it in its skill list; `overridden_by` is the source of the skill that replaces it for you (or `null`); `refused` marks a skill of yours that an admin does not let replace a built-in or server skill. Your own skills also have `origin` (`upload`, `editor`), `source_ref` (the file name), `allow_unattended`, `version` and `updated_at`. |
+| `GET /api/skills` | token | Every skill you can see, built-in, server and yours: `[{name, description, source, enabled, in_prompt, overridden_by, refused, files, bytes, ...}]`. `enabled` is your own switch. `in_prompt` says Sparky sees it in its skill list; `overridden_by` is the source of the skill that replaces it for you (or `null`); `refused` marks a skill of yours that an admin does not let replace a built-in or server skill. A skill an admin turned off for everyone is not listed. Your own skills also have `origin` (`upload`, `url`, `editor`, `sparky`), `source_ref` (the file name; the URL and `@<commit>` for `url`; the chat id for a draft by Sparky), `allow_unattended` (scheduled runs may use it), `version` and `updated_at`. |
 | `GET /api/skills/{source}/{name}` | token | The list item plus `skill_md` (the text of `SKILL.md`) and `file_list` (`[{path, size}]`). |
 | `GET /api/skills/{source}/{name}/files/{path}` | token | One file of the skill. Text is sent as `text/plain` and images with their type, with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. `404` for a path outside the skill. |
-| `POST /api/skills/import` | token | A preview; nothing is saved. Multipart, field `file` (`.zip`, `.skill` or `SKILL.md`, at most 10 MB), or JSON `{name, description, body, files?}` from the editor (`files` is `{path: text}`). Returns `{name, description, skill_md, files, warnings, source, source_ref, total_bytes, replaces, exists}`: `replaces` is the built-in or server skill the new one would replace for you, `exists` says you already have the name. `422` with the reason for an invalid skill (frontmatter, name, size or count limits, a symlink, an unsafe path, an encrypted or damaged archive, more than one skill), `413` over 10 MB. |
-| `POST /api/skills` | token | Save a reviewed skill, switched off. Send the same body as the import. Validated again. `201` with the list item; `409` when you already have the name, or an admin does not allow replacing a built-in or server skill; `422` and `413` as for the import. |
-| `PUT /api/skills/user/{name}` | token | Edit one of your skills (a new `version`). JSON `{skill_md}` (the whole file) or `{description, body}`, and optionally `files` (`{path: text}`; `null` deletes a supporting file). The name cannot change (`422`). Returns the item with its text. |
+| `POST /api/skills/import` | token | A preview; nothing is saved. Multipart, field `file` (`.zip`, `.skill` or `SKILL.md`, at most 10 MB), JSON `{url, path?}` to fetch from a URL, or JSON `{name, description, body, files?}` from the editor (`files` is `{path: text}`). The `url` is a GitHub repository, `…/tree/<ref>/<folder>` or `…/blob/<ref>/<file>` link, or a direct `https` link to a `.zip` or `.skill` file. Every request and redirect goes through the [outbound URL guard](../operations/mcp-servers.md#the-outbound-url-guard) (public `https` only), with timeouts and the 10 MB cap; a GitHub ref is resolved to a commit and that commit is downloaded. Returns `{name, description, skill_md, files, warnings, source, source_ref, total_bytes, replaces, exists, pinned_url}`: `replaces` is the built-in or server skill the new one would replace for you, `exists` says you already have the name; for a URL `source` is `url`, `source_ref` is the canonical URL plus `@<commit>` and `pinned_url` fetches the same version again. A URL with several skills is a `422` whose body is `{detail, candidates}` (folders inside the archive, `""` for its root): send one back as `path`. `422` with the reason for an invalid skill (frontmatter, name, size or count limits, a symlink, an unsafe path, an encrypted or damaged archive, more than one skill), `413` over 10 MB. |
+| `POST /api/skills` | token | Save a reviewed skill, switched off. Send the same body as the import (for a URL: `{url: pinned_url, path?, expect_ref: source_ref}`; the save is a `422` when the URL now serves another version than `expect_ref`). Validated again. `201` with the list item; `409` when you already have the name, or an admin does not allow replacing a built-in or server skill; `422` and `413` as for the import. |
+| `PUT /api/skills/user/{name}` | token | Edit one of your skills (a new `version`). JSON `{skill_md}` (the whole file) or `{description, body}`, and optionally `files` (`{path: text}`; `null` deletes a supporting file). The name cannot change (`422`). With JSON `{url, path?, expect_ref?}` instead, a skill imported from a URL is updated from it: the new version replaces the old one, `source_ref` changes and the skill is **switched off** until reviewed (`422` when the URL serves a differently named skill, `422` with `candidates` as for the import). Returns the item with its text. |
 | `PATCH /api/skills/{source}/{name}` | token | `{enabled?, allow_unattended?}` for you. For a built-in or server skill `enabled` is your own preference. `allow_unattended` is only for your own skills (`422` otherwise). `409` when turning a skill on would pass `SPARKY_SKILLS_MAX`. Returns the item. |
 | `DELETE /api/skills/user/{name}` | token | Delete one of your skills and its files. Returns `{deleted: true, name}`. |
 
 The agent re-reads skills at the start of every turn, so a change applies from your next message in every chat. Uploads are read in memory: symlinks, paths that leave the folder and archives that unpack to more than 5 MB are refused. As for documents, the upload size is checked from `Content-Length` before the body is parsed.
+
+Skills written by Sparky's `draft_skill` tool are in the same list (`origin: "sparky"`, `source_ref` = the chat id, `enabled: false`). Server-wide skill management is under [Admin](#admin-apiadmin): `/api/admin/skills`.
 
 ## Plans `/api/plans`
 
@@ -192,6 +194,20 @@ All need the `admin` role.
 | `GET /api/admin/env` | The documented environment variables, secrets masked. |
 | `PUT /api/admin/env/{key}` | Set a variable for the running process. `403` for secrets. Not persistent. |
 | `GET /api/admin/system` | Python version, platform, uptime, memory, disk, sessions. |
+
+### Skills `/api/admin/skills`
+
+Server skills (folders in `SPARKY_SKILLS_DIR`) and the server-wide switches. `{source}` is `built-in` or `server`. Validation and limits are those of [`/api/skills`](#skills-apiskills); a `url` import and its `422` with `candidates` work the same.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/admin/skills` | Every built-in and server skill: `[{name, description, source, enabled, files, bytes, overrides}]`. `enabled` is the setting **for everyone**; a skill that is off is still listed here. `overrides` is `built-in` for a server skill that replaces a built-in one. |
+| `GET /api/admin/skills/{source}/{name}` | The item plus `skill_md` and `file_list`, on or off. `GET …/files/{path}` returns one file. |
+| `POST /api/admin/skills/import` | A preview of a server skill from a multipart `file`, JSON `{url, path?}` or the editor's fields. Saves nothing. `exists` says a server skill has the name; `replaces` is `built-in` when it would replace a built-in skill. |
+| `POST /api/admin/skills` | Save it to `SPARKY_SKILLS_DIR` (written atomically). **On for every user at once.** `201`; `409` when a server skill has the name; `500` when the folder cannot be written. |
+| `PUT /api/admin/skills/server/{name}` | Replace a server skill: `{skill_md}` or `{description, body}`, optionally `files` (`null` deletes one), or `{url, path?, expect_ref?}`. The name cannot change. |
+| `PATCH /api/admin/skills/{source}/{name}` | `{enabled}`: turn a built-in or server skill on or off for everyone (stored in `server_settings`). |
+| `DELETE /api/admin/skills/server/{name}` | Delete a server skill's folder. Built-in skills answer `422`. |
 
 ### Users `/api/admin/users`
 

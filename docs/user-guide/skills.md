@@ -40,8 +40,10 @@ Other fields of the format (`license`, `compatibility`, `metadata`) are accepted
 | Source | What it is | Who manages it |
 |--------|------------|----------------|
 | **Built-in** | Skills that ship with Sparky, such as `deep-dive` and `solve-problem`. | Sparky's maintainers |
-| **Server** | Skills the administrator put in the folder set by `SPARKY_SKILLS_DIR`. | The administrator |
+| **Server** | Skills the administrator added on the admin page, or put in the folder set by `SPARKY_SKILLS_DIR`. | The administrator |
 | **Yours** | Skills you added. They are stored with your account and nobody else sees them. | You |
+
+The administrator can also turn a built-in or server skill **off for everyone**. It then disappears from your list and Sparky does not use it. What stays on is still yours to switch off for yourself.
 
 When two sources have a skill with the same name, the later source wins for you: yours over server, server over built-in. Your skill replaces the other one only for you. The list says so on both rows. An administrator can turn this off with `SPARKY_SKILLS_USER_OVERRIDE=false`.
 
@@ -50,7 +52,7 @@ When two sources have a skill with the same name, the later source wins for you:
 Open **Settings**, then **Skills**. The list has the groups **Built-in**, **Server** (when the administrator added some) and **Yours**. Each row shows the name, the description and where the skill came from, with a switch on the right.
 
 - The **switch** turns a skill on or off **for you**. Turning off a built-in or server skill does not affect other users.
-- Choose a row to read its `SKILL.md` and see its files. Your own skills also have **Edit** and **Delete** there.
+- Choose a row to read its `SKILL.md` and see its files. Your own skills also have **Allow in scheduled tasks**, **Edit** and **Delete** there, **Check for update** when you imported them from a URL, and **Open the chat** when Sparky drafted them.
 - A note under a skill says when it is switched on but Sparky does not see it: another skill of the same name replaces it, or too many skills are on and it did not fit the list Sparky reads (about 8,000 characters of descriptions, `SPARKY_SKILLS_PROMPT_CHARS`).
 
 You can have at most 50 skills switched on at once (`SPARKY_SKILLS_MAX`).
@@ -59,15 +61,23 @@ Changes apply from your **next message**, in every chat you have open.
 
 ## Add a skill
 
-Choose **Add skill** (or the button under **Yours** when it is empty). There are two ways.
+Choose **Add skill** (or the button under **Yours** when it is empty). There are four ways: upload, a URL, write one, or ask Sparky.
 
 **Upload.** Choose a `.zip` or `.skill` file that holds one skill folder (this is what claude.ai exports), or a single `SKILL.md`. Sparky reads it and shows the review screen. Nothing is saved yet.
+
+**From URL.** Paste the address of a GitHub repository or folder (`https://github.com/owner/repo`, or a `…/tree/<branch>/<folder>` link) or a direct link to a `.zip` or `.skill` file. Sparky fetches it once and shows the review screen. Only public `https` addresses work, the same rule that protects [MCP server URLs](../operations/mcp-servers.md#the-outbound-url-guard): a private or internal address, and any redirect to one, is refused. A download over 10 MB is cut off.
+
+- For GitHub, Sparky resolves the branch (or the default branch) to a **commit** and downloads exactly that commit. The review screen shows the commit, and Save fetches that same commit again, so what you read is what you save. If the file changed in between, Save fails and you review again.
+- If the repository holds one skill folder anywhere in it, that one is used. If it holds several, Sparky lists them and asks which one. A link to a folder (`…/tree/main/skills/pdf-forms`) picks it directly.
+- A skill from a URL is **never updated by itself**. Its row says where it came from (`Imported from <url> (<commit>)`). **Check for update** fetches the URL again: if the version is the same it says so; if not, you see the new text on the review screen and can **Replace, switched off**. The updated skill is off until you switch it on again.
 
 **Write.** Fill in the **Name**, the **Description** and the **Instructions** (markdown), then choose **Review**.
 
 The **review screen** shows what Sparky found: the name and description, the whole `SKILL.md`, the list of files with their sizes and any warnings (files that were left out, header fields that are ignored, a built-in skill the new one would replace). Choose **Save, switched off** to keep it, or **Back** to change it. A name you already use cannot be saved.
 
 A new skill is **always saved switched off**. Read it on the list, then turn the switch on.
+
+**Ask Sparky.** Say "make a skill from what we just did" (the word *skill* has to be in your message). Sparky writes the skill with its `draft_skill` tool and tells you where to find it. The draft is saved **switched off**, with the note **Drafted by Sparky in <chat name>** and an **Open the chat** button. Sparky cannot switch a draft on, change a skill you already have, or draft one in a scheduled task or a delegate chat, and at most 20 drafts can wait for review. Read it, edit it if you like, then turn it on.
 
 ### What is refused
 
@@ -91,7 +101,11 @@ An archive with a symbolic link, a file path that leaves the skill folder (`../x
 - **By name.** Type `/` in the composer: the menu lists your skills, marked **skill**, with their descriptions, before the commands from the tool servers. `/pdf-forms fill in the attached form` makes Sparky follow that skill for the message. A skill wins over a command of the same name, and `/deep_dive` finds the skill `deep-dive`.
 - **In the chat.** A skill Sparky reads, or one you name, shows in the turn's list of tools as **Used skill: pdf-forms**.
 
-Sub-agents do not get your skills, except the general-purpose one. [Scheduled tasks](scheduled-tasks.md) use only built-in and server skills.
+Sub-agents do not get your skills, except the general-purpose one.
+
+### Scheduled tasks
+
+A [scheduled task](scheduled-tasks.md) runs while you are away, so it is stricter. It uses the built-in and server skills that are on (for everyone, and for you), plus **your own skills that you marked "Allow in scheduled tasks"**. Open one of your skills in Settings and turn the switch on. A skill you did not mark is not read in a scheduled run, even if it is switched on for your chats. Skills Sparky drafted and skills you imported start with the switch off.
 
 ## What a skill cannot do
 
@@ -101,6 +115,14 @@ Sub-agents do not get your skills, except the general-purpose one. [Scheduled ta
 - **Its scripts do not run by themselves.** A skill may mention a script. Running one needs the `execute` tool, which exists only in shell mode and always asks for your [approval](approvals.md). Skill files are not copied to the workspace.
 - **It is yours alone.** Nobody else sees or changes your skills, and a skill of yours is never read in another user's chat.
 
-## Not available yet
+## For administrators
 
-Adding a skill from a URL or a GitHub repository, skills that Sparky drafts for you, the admin page for server skills and the setting that lets a skill of yours run in scheduled tasks are planned. For now an administrator adds server skills by putting folders in `SPARKY_SKILLS_DIR`.
+Open **Admin** (see [Accounts, roles and the admin page](accounts-and-admin.md#skills)) and choose **Skills**. You can:
+
+- **Add a server skill** by upload, URL or by writing one, with the same review screen and the same checks as users get. A server skill is written to `SPARKY_SKILLS_DIR` and is **on for every user as soon as you save it**, so read it first. Users can still switch it off for themselves. A server skill with the name of a built-in skill replaces the built-in one for everyone.
+- **Edit** or **delete** a server skill. Built-in skills cannot be edited or deleted.
+- **Turn a built-in or server skill off for everyone** with its switch. The setting is stored in the database, so it applies to every process and survives a restart.
+
+## Not built yet
+
+Sharing a skill between two users ("publish to server") and reading skills from a project's `.claude/skills` folder are not built.

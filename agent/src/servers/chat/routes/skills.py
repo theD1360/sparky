@@ -11,11 +11,16 @@ user skill replace a built-in or server one) and, for the caller's own skills, `
 file (text is served as ``text/plain``). An unknown skill, source or path, and any other
 user's skill, is a 404.
 ``POST /api/skills/import``: a preview, nothing is saved. Multipart ``file`` (a ``.zip`` or
-``.skill`` archive with one skill, or a ``SKILL.md``; at most 10 MB) or JSON ``{name,
+``.skill`` archive with one skill, or a ``SKILL.md``; at most 10 MB), JSON ``{url, path?}`` (a
+GitHub repository, ``tree`` or ``blob`` link, or a direct ``.zip`` / ``.skill`` link, fetched
+through the outbound URL guard: see ``sparky.skills.remote``; ``path`` picks the folder when the
+URL holds several skills, which is a 422 ``{detail, candidates}``) or JSON ``{name,
 description, body, files?}`` (the editor). Returns ``name``, ``description``, ``skill_md``,
 ``files`` (``path``, ``size``), ``warnings``, ``source``, ``source_ref``, ``total_bytes``,
 ``replaces`` (a built-in or server skill of the same name the new one would replace for the
-caller) and ``exists`` (the caller already has a skill of this name). 422 with the reason when
+caller), ``exists`` (the caller already has a skill of this name) and ``pinned_url`` (for a URL
+import, a URL that fetches exactly this version again; save with ``{url: pinned_url,
+expect_ref: source_ref}``). 422 with the reason when
 the skill is invalid (bad frontmatter or name, too many or too large files, a symlink, an
 unsafe path), 413 over the upload cap.
 ``POST /api/skills``: save a reviewed skill, DISABLED. The same body as the import (send the
@@ -23,13 +28,15 @@ file again, or the editor JSON); it is validated again. 201 with the listing ent
 the caller already has the name, or an admin refuses a replacement.
 ``PUT /api/skills/user/{name}``: edit one of the caller's skills (a new version). JSON
 ``{skill_md}`` (the whole file) or ``{description, body}``, and optionally ``files`` (path to
-text, or null to delete a supporting file). The name cannot change.
+text, or null to delete a supporting file). The name cannot change. JSON ``{url, expect_ref?}``
+instead updates a skill imported from a URL: the new version replaces the old, ``source_ref``
+changes and the skill is switched OFF until it is reviewed.
 ``PATCH /api/skills/{source}/{name}``: ``{enabled?, allow_unattended?}`` for the caller (turning
 a built-in or server skill off is a preference of the caller only; ``allow_unattended`` is for
 the caller's own skills). 409 past ``SPARKY_SKILLS_MAX`` enabled skills.
 ``DELETE /api/skills/user/{name}``: delete one of the caller's skills.
 
-Changes apply from the caller's next message in every chat (the agent re-reads skills each
+Skills an admin turned off for everyone are not listed and cannot be switched on. Changes apply from the caller's next message in every chat (the agent re-reads skills each
 turn). Nobody gets another user's skills; every query carries the caller's id.
 """
 

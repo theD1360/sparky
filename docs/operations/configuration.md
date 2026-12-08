@@ -150,11 +150,13 @@ Settings for [skills](../user-guide/skills.md). Set them in `.env`.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `SPARKY_SKILLS_DIR` | `agent/uploads/skills/server` | Folder of server skills, one folder per skill with a `SKILL.md`. Read-only to the agent. Skills in it are on for every user until they switch them off. The folder is read on every turn, so new skills appear without a restart. |
+| `SPARKY_SKILLS_DIR` | `agent/uploads/skills/server` | Folder of server skills, one folder per skill with a `SKILL.md`. Read-only to the agent. Skills in it are on for every user until they switch them off. The folder is read on every turn, so new skills appear without a restart. The admin page writes here (a new folder is built and renamed into place), so the folder must be writable by the server process; if it is not, only copying folders in by hand works. Folders whose name starts with `.` are ignored. |
 | `SPARKY_SKILLS_MAX` | `50` | Skills one user can have switched on at once. |
 | `SPARKY_SKILLS_USER_OVERRIDE` | `true` | `true`: a skill of a user may replace a built-in or server skill of the same name for that user. `false`: such a skill is refused when saved and never loaded. |
 | `SPARKY_SKILLS_PROMPT_CHARS` | `8000` | Budget for the descriptions of skills in the agent's prompt. User skills that do not fit (least recently changed first) are left out and flagged in Settings. |
 | `SPARKY_BUILTIN_SKILLS_DIR` | `agent/skills` | Folder of the built-in skills. Meant for tests; leave it alone. |
+
+The admin's "off for everyone" switches are not environment settings: they are stored in the database (`server_settings`, key `skills.disabled`, migration 026). Scheduled tasks use the built-in and server skills that are on plus the owner's skills marked "allow in scheduled tasks".
 
 Invalid numbers fall back to the default. The built-in and server folders and the `/skills/` paths are refused to the agent's file tools by [permission rules](../concepts/safety.md).
 
