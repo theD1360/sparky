@@ -118,6 +118,19 @@ test('add a server skill by upload: review, then save for everyone', async () =>
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
 
+test('add a server skill: Enter in the URL field fetches it', async () => {
+  api.previewAdminSkill.mockResolvedValue(preview({ source: 'url', source_ref: `https://github.com/o/r@${'a'.repeat(40)}`, pinned_url: 'https://github.com/o/r' }));
+  renderPane();
+  await screen.findByText('deep-dive');
+  fireEvent.click(screen.getByRole('button', { name: 'Add server skill' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('tab', { name: 'From URL' }));
+  const field = within(dialog).getByRole('textbox', { name: 'URL' });
+  fireEvent.change(field, { target: { value: 'https://github.com/o/r' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  await waitFor(() => expect(api.previewAdminSkill).toHaveBeenCalledWith({ url: 'https://github.com/o/r' }));
+});
+
 test('add a server skill from a URL', async () => {
   api.previewAdminSkill.mockResolvedValue(
     preview({ source: 'url', source_ref: `https://github.com/o/r@${'a'.repeat(40)}`, pinned_url: `https://github.com/o/r/tree/${'a'.repeat(40)}` })
