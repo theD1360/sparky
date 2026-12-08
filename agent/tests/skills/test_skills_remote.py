@@ -87,7 +87,10 @@ def github(files: Dict[str, bytes], *, refs: Dict[str, int] = None, seen: List[s
             status = (refs or {}).get(ref, 200)
             if status != 200:
                 return httpx.Response(status, json={"message": "nope"})
-            return httpx.Response(200, json={"sha": SHA})
+            if request.headers.get("accept") == "application/vnd.github.sha":
+                return httpx.Response(200, text=SHA)
+            # like the real API: the full commit carries every file's diff, often past the cap
+            return httpx.Response(200, json={"sha": SHA, "files": [{"patch": "x" * 400_000}]})
         if host == "api.github.com" and "/git/trees/" in url:
             assert url.split("/git/trees/")[1] == SHA + "?recursive=1"
             return httpx.Response(200, json=tree if tree is not None else {"truncated": False, "tree": entries()})

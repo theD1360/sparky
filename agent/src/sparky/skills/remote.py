@@ -188,6 +188,7 @@ def _is_zip_url(url: str) -> bool:
 
 
 _GH_HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+_GH_SHA_ACCEPT = "application/vnd.github.sha"
 
 
 def _check_rate(status: int, headers: Any) -> None:
@@ -199,8 +200,11 @@ def _check_rate(status: int, headers: Any) -> None:
     raise FetchError("GitHub refused the request (a private repository, or the rate limit); try again later")
 
 
-async def _gh_get(url: str, factory: Optional[ClientFactory], max_bytes: int = API_MAX_BYTES) -> Tuple[int, bytes]:
-    status, body, headers = await fetch_response(url, max_bytes=max_bytes, headers=_GH_HEADERS, client_factory=factory)
+async def _gh_get(
+    url: str, factory: Optional[ClientFactory], max_bytes: int = API_MAX_BYTES, accept: Optional[str] = None
+) -> Tuple[int, bytes]:
+    headers_out = dict(_GH_HEADERS, Accept=accept) if accept else _GH_HEADERS
+    status, body, headers = await fetch_response(url, max_bytes=max_bytes, headers=headers_out, client_factory=factory)
     _check_rate(status, headers)
     return status, body
 
@@ -219,11 +223,17 @@ async def _resolve_commit(gh: GithubRef, client_factory: Optional[ClientFactory]
     last_status = 404
     for taken, ref in candidates:
         api = f"https://api.github.com/repos/{quote(gh.owner)}/{quote(gh.repo)}/commits/{quote(ref, safe='/')}"
-        status, body = await _gh_get(api, client_factory)
+        # Ask for the bare SHA: the full commit JSON carries every file's diff and can run to
+        # hundreds of KB for a large commit.
+        status, body = await _gh_get(api, client_factory, accept=_GH_SHA_ACCEPT)
         last_status = status
         if status == 200:
-            data = _json(body)
-            sha = str(data.get("sha", "")) if isinstance(data, dict) else ""
+            text = body.decode("utf-8", "replace").strip()
+            if _SHA.match(text):
+                sha = text
+            else:  # a JSON commit (servers that ignore the media type)
+                data = _json(body)
+                sha = str(data.get("sha", "")) if isinstance(data, dict) else ""
             if not _SHA.match(sha):
                 raise FetchError("GitHub's answer could not be read")
             path = "/".join(segs[taken:])
