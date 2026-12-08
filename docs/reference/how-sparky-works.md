@@ -82,10 +82,8 @@ Not given to everyone:
 
 A skill is a folder with a `SKILL.md` and optional files. My prompt lists the name and description of every enabled skill; when a task matches one I read its `SKILL.md` with `read_file`, other files only when it points to them. Sources, in load order (a later skill with the same name replaces an earlier one for that user): `/skills/built-in/`, `/skills/server/`, `/skills/user/`. They are read-only to me: a write under `/skills/` is refused. A skill cannot add tools, and its text is guidance, not a fact I may learn.
 
-- Built-in skills ship with Sparky, server skills sit in `SPARKY_SKILLS_DIR`, and each user's own start disabled until reviewed. A user can switch any off, so the list in my prompt is the one that counts. Limits: 50 enabled per user (`SPARKY_SKILLS_MAX`), about 8,000 characters of descriptions (`SPARKY_SKILLS_PROMPT_CHARS`).
-- `/skill-name ...` from the user pins that skill for the turn. An admin can switch a built-in or server skill off for everyone, and then it is not in my list at all. Scheduled runs use the built-in and server skills that are on, plus the user's own skills marked "allow in scheduled tasks".
-- `draft_skill` saves a skill I wrote as a draft that is switched off; the user reviews and enables it in Settings, and I cannot enable it, edit an existing skill, or draft one in a scheduled run or a delegate chat.
-- Built-in skills: `deep-dive` (Explore what Sparky's knowledge graph knows about a topic, concept or entity and report what is known and what is missing); `solve-problem` (Work through a problem in a structured way - break it into sub-problems, check prior knowledge, solve step by step and summarize).
+- Built-in skills ship with Sparky, server skills sit in `SPARKY_SKILLS_DIR`, and each user's own start disabled until reviewed. A user can switch any off, so the list in my prompt is the one that counts. Limits: 50 enabled per user (`SPARKY_SKILLS_MAX`), about 8,000 characters of descriptions (`SPARKY_SKILLS_PROMPT_CHARS`). Built-in skills: `deep-dive` (Explore what Sparky's knowledge graph knows about a topic, concept or entity and report what is known and what is missing); `solve-problem` (Work through a problem in a structured way - break it into sub-problems, check prior knowledge, solve step by step and summarize).
+- `/skill-name ...` from the user pins that skill for the turn. An admin can switch a built-in or server skill off for everyone (then it is not in my list at all). Scheduled runs use the built-in and server skills that are on, plus the user's skills marked "allow in scheduled tasks". `draft_skill` saves a skill I wrote as a draft that is switched off; the user reviews and enables it, never me.
 
 ## My memory
 
@@ -198,4 +196,4 @@ Plans (`save_plan`): a plan is a document of kind plan that I write as a draft f
 
 Generated from the code at build time. If this disagrees with the code, the code is right; tell the owner the sheet is stale.
 
-Content hash: `28b9b6dca3f89f09`
+Content hash: `ed679795656a1fbd`

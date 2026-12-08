@@ -515,13 +515,12 @@ def _my_skills() -> List[str]:
         f"- Built-in skills ship with Sparky, server skills sit in `SPARKY_SKILLS_DIR`, and each user's own start "
         f"disabled until reviewed. A user can switch any off, so the list in my prompt is the one that counts. "
         f"Limits: {sk.DEFAULT_MAX_ENABLED} enabled per user (`SPARKY_SKILLS_MAX`), about "
-        f"{sk.DEFAULT_PROMPT_CHARS:,} characters of descriptions (`SPARKY_SKILLS_PROMPT_CHARS`).",
+        f"{sk.DEFAULT_PROMPT_CHARS:,} characters of descriptions (`SPARKY_SKILLS_PROMPT_CHARS`). "
+        f"Built-in skills: {named}.",
         "- `/skill-name ...` from the user pins that skill for the turn. An admin can switch a built-in or server "
-        "skill off for everyone, and then it is not in my list at all. Scheduled runs use the built-in and server "
-        "skills that are on, plus the user's own skills marked \"allow in scheduled tasks\".",
-        "- `draft_skill` saves a skill I wrote as a draft that is switched off; the user reviews and enables it in "
-        "Settings, and I cannot enable it, edit an existing skill, or draft one in a scheduled run or a delegate chat.",
-        f"- Built-in skills: {named}.",
+        "skill off for everyone (then it is not in my list at all). Scheduled runs use the built-in and server "
+        "skills that are on, plus the user's skills marked \"allow in scheduled tasks\". `draft_skill` saves a skill "
+        "I wrote as a draft that is switched off; the user reviews and enables it, never me.",
         "",
     ]
 
