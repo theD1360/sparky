@@ -150,6 +150,8 @@ def base_chat(chat_id: Optional[str]) -> Optional[str]:
 
 
 def attached_here(doc: Dict[str, Any], chat_id: Optional[str]) -> bool:
+    """Attached in this chat; a ``<chat>:task:<id>`` thread (scheduled run) counts as its chat."""
+    chat_id = base_chat(chat_id)
     return bool(chat_id) and chat_id in (doc.get("chat_ids") or [])
 
 

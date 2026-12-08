@@ -136,7 +136,7 @@ def test_fact_support_check():
     assert not fact_supported_by_user_text("anything", None)
 
 
-# -- 4. sub-agents never get the memory tools ---------------------------------------
+# -- 4. sub-agents never get the memory-writing tools (general-purpose: read-only ones) ----
 
 
 @tool
@@ -151,7 +151,7 @@ def write_file(path: str) -> str:
     return path
 
 
-def test_no_subagent_receives_the_memory_tools():
+def test_no_subagent_receives_a_memory_writing_tool():
     mem = build()[0]
     main_tools = [web_search, write_file, *mem.values()]
     custom = {"name": "helper", "description": "d", "system_prompt": "p"}
@@ -167,19 +167,23 @@ def test_no_subagent_receives_the_memory_tools():
     names = {s["name"]: s for s in specs}
     # Deep Agents' default general-purpose sub-agent is overridden explicitly
     assert set(names) == {"general-purpose", "helper", "scoped"}
+    reads = {"search_knowledge", "get_knowledge_node", "search_documents", "list_documents", "get_document"}
     for spec in specs:
         got = {t.name for t in spec["tools"]}
         assert not {
-            "draft_skill", "search_knowledge", "get_knowledge_node", "remember", "forget_memory", "note_finding",
-            "grounding_report", "search_documents", "save_document",
-            "save_plan", "update_plan_text", "list_documents", "get_document", "delete_document",
+            "draft_skill", "remember", "forget_memory", "note_finding",
+            "grounding_report", "save_document",
+            "save_plan", "update_plan_text", "delete_document", "reflect", "list_self_model",
+            "link_views", "outside_view",
         } & got
-    assert {t.name for t in names["general-purpose"]["tools"]} == {"web_search", "write_file"}
+        if spec["name"] != "general-purpose":  # only general-purpose reads the user's documents and knowledge
+            assert not reads & got
+    assert {t.name for t in names["general-purpose"]["tools"]} == {"web_search", "write_file", *reads}
     assert {t.name for t in names["helper"]["tools"]} == {"web_search", "write_file"}
     assert [t.name for t in names["scoped"]["tools"]] == ["web_search"]
 
 
-def test_researcher_and_default_specs_are_memory_free_and_deepagents_accepts_them():
+def test_researcher_is_memory_free_general_purpose_is_read_only_and_deepagents_accepts_them():
     from deepagents import create_deep_agent
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 
@@ -191,8 +195,8 @@ def test_researcher_and_default_specs_are_memory_free_and_deepagents_accepts_the
         tools=[web_search, write_file, *mem.values()],
         subagents=specs,
     )
-    # What the BUILT graphs hold: the main agent has the memory tools, no
-    # sub-agent (default general-purpose included) has any.
+    # What the BUILT graphs hold: the main agent has the memory tools; no sub-agent has a
+    # writing one, and only general-purpose has the five read-only ones.
     import inspect
 
     main_tools = agent.nodes["tools"].bound.tools_by_name
@@ -207,13 +211,10 @@ def test_researcher_and_default_specs_are_memory_free_and_deepagents_accepts_the
     for name, graph in graphs.items():
         sub_tools = set(graph.nodes["tools"].bound.tools_by_name)
         assert "web_search" in sub_tools, name
-        assert not sub_tools & {
-            "search_knowledge",
-            "get_knowledge_node",
-            "remember",
-            "forget_memory",
-            "note_finding",
-        }, name
+        assert not sub_tools & {"remember", "forget_memory", "note_finding", "save_document", "reflect"}, name
+        reads = {"search_knowledge", "get_knowledge_node", "search_documents", "list_documents", "get_document"}
+        assert (reads <= sub_tools) == (name == "general-purpose"), name
+        assert not (sub_tools & reads) or name == "general-purpose", name
 
 
 def test_identity_prompt_tells_the_agent_about_its_memory():

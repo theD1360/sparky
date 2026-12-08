@@ -1098,9 +1098,10 @@ async def test_search_and_get_node_label_the_self_namespace_for_their_owner_only
         assert (await get_memory_node(str(nid), user_id=who, store=S())).startswith("Error:")
 
 
-def test_sub_agents_get_no_memory_tools():
+def test_sub_agents_get_no_memory_writing_tools():
     """The self-write path is closed for every sub-agent spec: none of them is
-    ever handed ``remember`` / ``forget_memory`` / ``reflect`` (the only ways to write self notes)."""
+    ever handed ``remember`` / ``forget_memory`` / ``reflect`` (the only ways to write self notes);
+    only ``general-purpose`` gets the read-only ``search_knowledge``."""
     from langchain_core.tools import StructuredTool
 
     from knowledge_graph.recall import is_knowledge_tool_name
@@ -1121,7 +1122,9 @@ def test_sub_agents_get_no_memory_tools():
     assert resolved
     for spec in resolved:
         names = {t.name for t in spec.get("tools", [])}
-        assert not names & {"remember", "forget_memory", "reflect", "search_knowledge", "get_knowledge_node"}, spec["name"]
+        assert not names & {"remember", "forget_memory", "reflect"}, spec["name"]
+        # the read-only search_knowledge reaches general-purpose only
+        assert ("search_knowledge" in names) == (spec["name"] == "general-purpose"), spec["name"]
     assert LangChainProvider._resolve_subagents(None, wrapped)  # defaults too
 
 

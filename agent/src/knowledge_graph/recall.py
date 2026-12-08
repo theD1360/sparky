@@ -85,8 +85,8 @@ CURRENT_THREAD_ID: ContextVar[Optional[str]] = ContextVar(
 # orchestrator for the duration of the turn). ``remember(about="self")`` and
 # ``reflect`` refuse otherwise: MCP-sourced and unattended/scheduled runs never write the
 # self-model. The default is False (fail closed): anything that does not set it
-# explicitly, sub-agent tasks included, cannot write self notes. Sub-agents also
-# never receive the memory tools at all.
+# explicitly, sub-agent tasks included, cannot write self notes. Sub-agents receive only
+# the read-only tools of ``SUBAGENT_READ_TOOL_NAMES``, never a memory-writing tool.
 CURRENT_SELF_WRITES_OK: ContextVar[bool] = ContextVar(
     "sparky_self_writes_ok", default=False
 )
@@ -129,6 +129,12 @@ MEMORY_CONTROL_TOOL_NAMES = (
     "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views",
     "outside_view", "grounding_report", "search_documents", "save_document",
     "save_plan", "update_plan_text", "list_documents", "get_document", "delete_document",
+)
+# The only memory/document tools a sub-agent (``general-purpose``) is given: read-only, exact
+# names. They act for the chat's owner through the same ContextVars as the main agent's
+# (``CURRENT_USER_ID``, ``CURRENT_THREAD_ID``), which Deep Agents' sub-agent runs inherit.
+SUBAGENT_READ_TOOL_NAMES = (
+    "search_documents", "list_documents", "get_document", "search_knowledge", "get_knowledge_node",
 )
 # Skills (``sparky.skills.drafts``): in-process, exact names, attended runs only.
 SKILL_TOOL_NAMES = ("draft_skill",)

@@ -223,4 +223,7 @@ def test_unattended_runs_are_not_offered_delete_document_and_sub_agents_never():
     assert {"list_documents", "get_document"} <= {t.name for t in build_memory_tools(manage_documents=False)}
     specs = LangChainProvider._resolve_subagents(None, build_memory_tools())
     for spec in specs:
-        assert not {"delete_document", "list_documents", "get_document"} & {t.name for t in spec.get("tools") or []}
+        got = {t.name for t in spec.get("tools") or []}
+        assert "delete_document" not in got
+        # only general-purpose may read the user's documents (see test_subagent_read_access)
+        assert (spec["name"] == "general-purpose") == ({"list_documents", "get_document"} <= got)
