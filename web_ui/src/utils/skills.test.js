@@ -63,7 +63,7 @@ describe('skillNote', () => {
 describe('buildSlashItems', () => {
   const prompts = [
     { name: 'ask', description: 'Ask' },
-    { name: 'deep_dive', description: 'Prompt version' },
+    { name: 'deep-dive', description: 'Prompt version' },
   ];
 
   test('lists usable skills first, with descriptions, then prompts', () => {
@@ -76,6 +76,24 @@ describe('buildSlashItems', () => {
       { name: 'deep-dive', description: 'Explore a topic', kind: 'skill' },
       { name: 'ask', description: 'Ask' },
     ]);
+  });
+
+  test('shows commands dashed, once, and a skill still hides a command of its name', () => {
+    const skills = [{ name: 'deep-dive', description: 'Explore', enabled: true, in_prompt: true }];
+    const old = [
+      { name: 'report_issue', description: null },
+      { name: 'deep_dive', description: 'Prompt version' },
+      { name: 'make-plan', description: 'Plan' },
+    ];
+    expect(buildSlashItems(old, skills).map((i) => i.name)).toEqual(['deep-dive', 'report-issue', 'make-plan']);
+  });
+
+  test('two prompts the server keeps apart stay apart', () => {
+    const both = [
+      { name: 'foo_bar', description: null, prompt_name: 'foo_bar' },
+      { name: 'foo-bar', description: null, prompt_name: 'foo-bar' },
+    ];
+    expect(buildSlashItems(both, []).map((i) => i.name)).toEqual(['foo_bar', 'foo-bar']);
   });
 
   test('a prompt keeps its place when no skill has its name', () => {

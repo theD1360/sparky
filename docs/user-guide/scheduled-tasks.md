@@ -30,7 +30,7 @@ You can also ask Sparky, for example "Every weekday at 9 summarize the unread he
 
 ## Run a plan on a schedule
 
-A task can run one of your [plans](plans.md#schedule-a-plan). On the **Plan** tab of an approved plan choose **Schedule...**: the new-task dialog opens with the prompt `/execute_plan <plan id>`, and a note under the prompt says it runs an approved plan with nobody to approve anything. You can write the same prompt in any task. Each run:
+A task can run one of your [plans](plans.md#schedule-a-plan). On the **Plan** tab of an approved plan choose **Schedule...**: the new-task dialog opens with the prompt `/execute-plan <plan id>`, and a note under the prompt says it runs an approved plan with nobody to approve anything. You can write the same prompt in any task. Each run:
 
 - takes only an **approved** plan (a draft or abandoned plan is not run, and the run's chat says why), using its latest approved version;
 - starts a finished plan over, so a recurring task runs all its steps each time, and does not take over a plan you are running in a chat;

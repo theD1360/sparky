@@ -6,10 +6,10 @@ A plan is a [document](documents.md) that Sparky writes for you. It has a goal a
 
 ## Make a plan
 
-Type `/make_plan` and the problem:
+Type `/make-plan` and the problem:
 
 ```text
-/make_plan move the blog to a static site
+/make-plan move the blog to a static site
 ```
 
 Sparky researches first, using your memory, your documents, the workspace files and the web where they help. It then saves a plan with its `save_plan` tool and does not start on it. You can also just ask for a plan in your own words; Sparky uses the same tool.
@@ -32,7 +32,7 @@ A plan card appears in the chat under the step that saved it. It shows the title
 | Button | When | What it does |
 |--------|------|--------------|
 | **Approve** | Draft | The plan becomes approved. Sparky can now search it, cite it and run it. |
-| **Run** | Approved | Runs the plan in this chat. It sends `/execute_plan <name>` for you. It reads **Continue here** while the plan is running. |
+| **Run** | Approved | Runs the plan in this chat. It sends `/execute-plan <name>` for you. It reads **Continue here** while the plan is running. |
 | **Open** | Always | Opens the plan in the [document viewer](documents.md#the-document-viewer). |
 | **Discard** | Draft | Deletes the draft. |
 | **Abandon** | Approved or running | Stops the plan. It stays in your documents, marked abandoned. |
@@ -41,14 +41,14 @@ The card reads the plan's current state, so it stays correct when you approve or
 
 ## Approve before it runs
 
-Sparky does not run a draft. Typing `/execute_plan` for a draft gets a short reply that asks you to approve it first. Approving also sets the document as reviewed, which is the existing rule for documents Sparky writes: until you approve it, a plan is not searched or cited, and it is deleted with the chat it came from. An approved plan stays.
+Sparky does not run a draft. Typing `/execute-plan` for a draft gets a short reply that asks you to approve it first. Approving also sets the document as reviewed, which is the existing rule for documents Sparky writes: until you approve it, a plan is not searched or cited, and it is deleted with the chat it came from. An approved plan stays.
 
 Sparky cannot change a plan after you approve it. It can propose a change, which you approve first (see [Edit a plan](#edit-a-plan)).
 
 ## Run a plan
 
 ```text
-/execute_plan move-the-blog.md
+/execute-plan move-the-blog.md
 ```
 
 The name is the file name or the title. Sparky finds your plan by trying, in order: the id, the exact name, the name ignoring case and the `.md`, then any plan whose name contains your words. If several plans match, the most recent one that can run is used. Only an approved or running plan can run. A draft, an abandoned plan or a finished one gets a one-sentence reply that says so, and nothing starts.
@@ -71,7 +71,7 @@ A plan has at most one active chat. If you run it in a second chat, the second c
 
 ### Pick it up later
 
-Choose **Run in a new chat** in the viewer to start a new chat with `/execute_plan` for you. Sparky loads only the steps that are not done, so a plan that stopped half way carries on with the rest.
+Choose **Run in a new chat** in the viewer to start a new chat with `/execute-plan` for you. Sparky loads only the steps that are not done, so a plan that stopped half way carries on with the rest.
 
 ## Edit a plan
 
@@ -90,7 +90,7 @@ What carries over from one version to the next:
 | Plan status | An approved or running plan stays so, and its active chat moves to the new version. If every step left is finished the plan is done. A done plan that gets a new step is approved again. A draft stays a draft. |
 | Reworded steps | A step you reword at the same position keeps its id when the new text is still similar. Moving a step in the editor keeps its id and progress. |
 
-A run that is going on carries on with the new version: its progress is saved to it. A step you reworded still reports under its old wording, so a chat that started before your edit does not lose progress. A step you added is not in that chat's list yet. Send `/execute_plan <name>` in the chat again to give it the remaining steps of the new version.
+A run that is going on carries on with the new version: its progress is saved to it. A step you reworded still reports under its old wording, so a chat that started before your edit does not lose progress. A step you added is not in that chat's list yet. Send `/execute-plan <name>` in the chat again to give it the remaining steps of the new version.
 
 ### Changes Sparky proposes
 
@@ -104,7 +104,7 @@ When you ask Sparky to change a plan, it uses its `update_plan_text` tool with o
 
 ## Schedule a plan
 
-A plan can run on a schedule, with nobody watching. Choose **Schedule...** on the **Plan** tab of an approved, running or done plan. It opens the new-task dialog on the **Tasks** page with a name and the prompt `/execute_plan <plan id>` filled in; you choose when it repeats and where the results go, as for any [scheduled task](scheduled-tasks.md). You can also type the command into a task yourself. The command carries the plan's stable id, so the task keeps running the plan's latest approved version after you edit it, and after you rename it.
+A plan can run on a schedule, with nobody watching. Choose **Schedule...** on the **Plan** tab of an approved, running or done plan. It opens the new-task dialog on the **Tasks** page with a name and the prompt `/execute-plan <plan id>` filled in; you choose when it repeats and where the results go, as for any [scheduled task](scheduled-tasks.md). You can also type the command into a task yourself. The command carries the plan's stable id, so the task keeps running the plan's latest approved version after you edit it, and after you rename it.
 
 An unattended run follows the rules of scheduled tasks and a few more for plans:
 

@@ -7,12 +7,12 @@ Knowledge search (search_knowledge, get_knowledge_node) is provided in-process b
 ``knowledge_graph.recall``, not by this server (see Section 6.1).
 
 PROMPTS (guidance templates):
-- ask, deep_dive: Answer questions / explore a topic using search_knowledge
-- solve_problem: Structured problem solving
-(Plans are not prompts any more: /make_plan and /execute_plan are built-in
-commands, see sparky/plan_commands.py.)
+- ask: Answer questions using search_knowledge
 - execute_workflow: Run stored workflows
 - report_issue, request_feature: Templates for writing up an issue or a feature request
+(deep-dive and solve-problem are built-in skills, and plans are not prompts: /make-plan and
+/execute-plan are built-in commands, see sparky/plan_commands.py. Users type prompt names dashed,
+e.g. /report-issue; the underscore spelling still works.)
 
 RESOURCES (direct read-only access):
 - knowledge://workflows - List workflows
@@ -341,33 +341,6 @@ async def delete_workflow(workflow_name: str, version: int = None) -> dict:
 # ============================================================================
 # SECTION 6.7: PROMPTS FOR QUERY GUIDANCE
 # ============================================================================
-
-
-@mcp.prompt()
-def deep_dive(concept_name: str) -> str:
-    """Template for discovering what the knowledge graph knows about a topic."""
-    return f"""I want to explore what I know about '{concept_name}'. Help me:
-
-1. Use search_knowledge with natural language queries (try a few phrasings)
-2. Use get_knowledge_node to read the full details of promising results
-3. Follow the neighbors listed on each result to find related concepts
-4. Summarize what is known and what gaps exist
-
-The knowledge graph is compiled in the background and is read-only: you cannot write to it directly. Items marked as proposals are unverified hypotheses."""
-
-
-@mcp.prompt()
-def solve_problem(problem_description: str) -> str:
-    """Template for applying structured thinking to solve problems."""
-    return f"""I need to solve this problem: {problem_description}
-
-Follow this approach:
-1. Break the problem into sub-problems
-2. Use search_knowledge to look for relevant prior knowledge (read-only)
-3. Execute the solution step by step
-4. Summarize the approach and the outcome
-
-Focus on learning from past experience."""
 
 
 @mcp.prompt()

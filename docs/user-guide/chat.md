@@ -43,24 +43,26 @@ The header shows how much of the model's context is in use, as "12% of context".
 
 ![The slash command list after typing a slash](../assets/screenshots/slash-autocomplete.png)
 
-Type `/` at the start of a message to see your [skills](skills.md) (marked **skill**, with their descriptions) and then the prompts that Sparky's tool servers offer (names only). The list filters as you type. `/deep-dive black holes` makes Sparky follow the skill for that message; a skill wins over a prompt of the same name. Use the arrow keys to move through it and **Enter** to insert the choice. With the list open, **Enter** inserts the choice instead of sending, and **Esc** closes it.
+Type `/` at the start of a message to see your [skills](skills.md) (marked **skill**, with their descriptions) and then the commands that Sparky's tool servers offer (names only). Every command is shown with dashes, such as `/report-issue`, and picking one inserts that spelling. The older underscore spellings (`/report_issue`, `/execute-plan`) still work if you type them; they are just not listed. The list filters as you type. `/deep-dive black holes` makes Sparky follow the skill for that message; a skill wins over a prompt of the same name. Use the arrow keys to move through it and **Enter** to insert the choice. With the list open, **Enter** inserts the choice instead of sending, and **Esc** closes it.
 
 Sparky ships these prompts (from the `knowledge` server):
 
-`ask`, `deep_dive`, `solve_problem`, `execute_workflow`, `report_issue`, `request_feature`
+`ask`, `execute-workflow`, `report-issue`, `request-feature`
+
+(`/deep-dive` and `/solve-problem` are built-in [skills](skills.md).)
 
 Give a prompt its arguments as `name=value` pairs. For example:
 
 ```text
-/deep_dive concept_name=Python
+/report-issue prompt=The export button does nothing
 ```
 
 A value ends at the first space, so `concept_name=Machine learning` sends only `Machine`. Use one word per value. The argument names are the ones in the table on [Message middleware and slash commands](../concepts/message-middleware.md#prompts-bundled-with-sparky). If you type plain text after the command instead, it is sent as one argument named `input`, which the bundled prompts do not accept. Sparky then tells you the command failed and answers your text as a normal message.
 
 Two more commands are built into Sparky and appear first in the list:
 
-- `/make_plan <problem>` has Sparky research the problem and save a draft plan for you to approve.
-- `/execute_plan <name or id>` runs an approved plan in this chat. A [scheduled task](scheduled-tasks.md#run-a-plan-on-a-schedule) can use it as its prompt.
+- `/make-plan <problem>` has Sparky research the problem and save a draft plan for you to approve.
+- `/execute-plan <name or id>` runs an approved plan in this chat. A [scheduled task](scheduled-tasks.md#run-a-plan-on-a-schedule) can use it as its prompt.
 
 They take plain text, not `name=value` pairs. See [Plans](plans.md).
 

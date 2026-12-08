@@ -2147,7 +2147,7 @@ SAVE_DOCUMENT_DESCRIPTION = (
 
 SAVE_PLAN_DESCRIPTION = (
     "Save a plan as a DRAFT in the user's document store: use it when the user asks you to "
-    "plan something (the /make_plan command does), after you have researched the problem. "
+    "plan something (the /make-plan command does), after you have researched the problem. "
     "`title` (1-120 characters), `goal` (what done looks like, up to 2,000 characters), "
     "`steps` (a list of short, concrete steps, one action each, in order; at most 50, each "
     "up to 300 characters; no numbering and no 'Step 1:' style prefix, start with the action), optional `approach`, `risks` and `success_criteria` "
@@ -2156,7 +2156,7 @@ SAVE_PLAN_DESCRIPTION = (
     "plan is a draft: the chat shows a plan card and the user approves it before it can run; "
     "it is not searched or cited until then. Do NOT carry the plan out, do not call it again "
     "to change it, and do not call write_todos for it. Afterwards tell the user the plan's "
-    "name and that /execute_plan <name> runs it once approved."
+    "name and that /execute-plan <name> runs it once approved."
 )
 
 UPDATE_PLAN_DESCRIPTION = (

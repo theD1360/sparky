@@ -30,7 +30,7 @@ citable). Approving an approved plan is a no-op; an abandoned or finished plan i
 EDIT (a draft version Sparky made with ``update_plan_text``) approves it: it replaces the approved version
 as the plan, carrying the plan status and every step's state by step id; a run in progress goes on with it.
 ``POST /api/plans/{id}/abandon``: stop a plan (any status but done; a 409 for a done one).
-A plan runs from a chat with ``/execute_plan <name or id>`` (the web UI's Run button sends it) or from
+A plan runs from a chat with ``/execute-plan <name or id>`` (the web UI's Run button sends it) or from
 a scheduled task whose prompt is that command; there is no endpoint that starts a run. A plan that is not the caller's, or an unknown id, is a 404.
 Deleting a plan (``DELETE /api/documents/{id}``) is the way to discard a draft (or a proposed edit, which
 deletes only that version); deleting the plan itself deletes all its versions.

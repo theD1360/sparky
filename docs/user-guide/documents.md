@@ -104,7 +104,7 @@ These documents are labelled **Sparky · Unreviewed** in the list, **Written by 
 
 ## Plans
 
-A plan Sparky makes with `/make_plan`, or when you ask for one, is a document too. It goes into your **Plans** collection, which is created on first use, and its row reads **Plan · Draft**, **Plan · Approved**, **Plan · In progress**, **Plan · Done** or **Plan · Abandoned**. Choose **Plans** in the origin filter at the top of the list to see only plans.
+A plan Sparky makes with `/make-plan`, or when you ask for one, is a document too. It goes into your **Plans** collection, which is created on first use, and its row reads **Plan · Draft**, **Plan · Approved**, **Plan · In progress**, **Plan · Done** or **Plan · Abandoned**. Choose **Plans** in the origin filter at the top of the list to see only plans.
 
 A plan is a draft, and so unreviewed, until you approve it. Sparky does not search or cite a draft, and a draft is deleted with the chat it came from. **Approve** (on the plan card in the chat, or in the viewer) makes it a source like any reviewed document. A plan is approved with **Approve**, not with **Mark as reviewed**, which a plan's row menu does not offer. Only the latest version of a plan is listed here. How plans are made, edited, run and scheduled is on [Plans](plans.md).
 

@@ -20,7 +20,7 @@ Sparky has no skills. The nearest things are:
 
 | | What it is | Limits |
 |---|---|---|
-| MCP prompts as slash commands | `/deep_dive`, `/solve_problem`, `/make_plan`, … are prompts on the `knowledge` MCP server. `message_middlewares.py` replaces the message with the rendered prompt. | Only an admin can add them (they are code on an MCP server). The user has to know and type the command; Sparky never reaches for one on its own. |
+| MCP prompts as slash commands | `/deep_dive`, `/solve_problem`, `/make-plan`, … were prompts on the `knowledge` MCP server. `message_middlewares.py` replaces the message with the rendered prompt. | Only an admin can add them (they are code on an MCP server). The user has to know and type the command; Sparky never reaches for one on its own. |
 | Workflows | Step lists in the knowledge graph (`knowledge://workflows`, `execute_workflow`). | Tool-call sequences, not instructions. No supporting files. |
 | The "How I work" sheet | Generated description of Sparky's own tools and rules (`sparky/self_sheet.py`). | Not user-extendable. |
 
@@ -142,7 +142,7 @@ User skills live in Postgres, not on disk, so they follow the user, are backed u
 ## Relation to other work
 
 - **MCP prompts.** `deep_dive`, `solve_problem` and `execute_workflow` become built-in skills, so Sparky can reach for them without the user typing a command. `report_issue` and `request_feature` can stay prompts or become skills; either way `/name` keeps working.
-- **Planning.** [Planning](planning-design.md) replaces `/make_plan` and `/execute_plan` with plan documents and built-in commands. A built-in `planning` skill can hold the guidance for writing a good plan, with `save_plan` in its `include_tools`.
+- **Planning.** [Planning](planning-design.md) replaces `/make-plan` and `/execute-plan` with plan documents and built-in commands. A built-in `planning` skill can hold the guidance for writing a good plan, with `save_plan` in its `include_tools`.
 - **"How I work".** The self sheet lists enabled skills by name and source.
 
 ## Interfaces

@@ -344,7 +344,21 @@ async def test_make_plan_command_rewrites_the_message(store):
     ctx = await run_command(fake_bot(store), "/make_plan move the blog to a static site")
     assert "Problem: move the blog to a static site" in ctx.modified_message and "`save_plan`" in ctx.modified_message
     empty = await run_command(fake_bot(store), "/make_plan")
-    assert "Usage: /make_plan" in empty.modified_message
+    assert "Usage: /make-plan" in empty.modified_message
+
+
+async def test_dashed_and_underscore_plan_commands_behave_the_same(store, tools):
+    for a, b in (("/make_plan move the blog", "/make-plan move the blog"), ("/make_plan", "/make-plan")):
+        one, two = await run_command(fake_bot(store), a), await run_command(fake_bot(store), b)
+        assert one.modified_message == two.modified_message
+        assert one.modified_message.replace("/make_plan", "/make-plan") == two.modified_message
+    pid = await approved(store, tools)
+    old = (await run_command(fake_bot(store, chat="c-old"), "/execute_plan MOVE-THE-BLOG.md")).modified_message
+    new = (await run_command(fake_bot(store, chat="c-new"), "/execute-plan MOVE-THE-BLOG.md")).modified_message
+    assert old == new and "Carry out the approved plan" in new and pid
+    assert (await run_command(fake_bot(store), "/execute_plan")).modified_message == (
+        await run_command(fake_bot(store), "/execute-plan")
+    ).modified_message
 
 
 async def test_execute_plan_command_starts_the_plan_and_loads_its_steps(store, tools):
@@ -368,7 +382,7 @@ async def test_execute_plan_command_problems_are_a_message_not_a_run(store, tool
     assert "still a draft" in msg and "Approve it first" in msg and "do nothing else" in msg
     assert "no plan named" in (await run_command(bot, "/execute_plan nothing")).modified_message
     usage = (await run_command(bot, "/execute_plan")).modified_message
-    assert "Usage: /execute_plan" in usage and "no approved plans" in usage
+    assert "Usage: /execute-plan" in usage and "no approved plans" in usage
     assert "Plans belong" in (await run_command(fake_bot(store, user=None), "/execute_plan x")).modified_message
     assert "no plan named" in (await run_command(fake_bot(store, user=BOB), "/execute_plan move-the-blog")).modified_message
     assert "delegate" in (await run_command(fake_bot(store, chat="delegate-chat"), "/execute_plan x")).modified_message

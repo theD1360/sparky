@@ -247,7 +247,7 @@ async def save_plan(
         "The chat now shows a plan card. The plan is a DRAFT: the user has to approve it before "
         "it can run, and it is not searched or cited until then. Do not carry the plan out. "
         f"Tell the user its name ({result.filename}) and that they can approve it on the card, "
-        f"then run it with /execute_plan {result.filename}."
+        f"then run it with /execute-plan {result.filename}."
     )
 
 

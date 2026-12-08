@@ -74,7 +74,7 @@ Your goal is to reflect on whether your recent activities align with your core v
 - How can you better align actions with purpose?
 
 **Use structured problem-solving if needed:**
-- For significant misalignments, use `/solve_problem <description>`
+- For significant misalignments, use `/solve-problem <description>`
 
 ## Step 6: Embrace Evolution
 

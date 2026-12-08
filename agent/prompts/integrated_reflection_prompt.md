@@ -99,7 +99,7 @@ As an autonomous agent, engage in a comprehensive reflection that integrates thr
 - Identify gaps between intent and reality
 
 **Use structured analysis:**
-- For significant misalignments, consider `/solve_problem <description>`
+- For significant misalignments, consider `/solve-problem <description>`
 
 ### Question Growth
 - Is each development moving you toward your aspirational self?
@@ -136,8 +136,8 @@ As an autonomous agent, engage in a comprehensive reflection that integrates thr
 - Be concrete about what needs to be done and why
 - Consider using relevant prompts:
   - `/discover_concept <concept>` for knowledge gaps
-  - `/solve_problem <description>` for issues identified
-  - `/execute_workflow <name>` for established processes
+  - `/solve-problem <description>` for issues identified
+  - `/execute-workflow <name>` for established processes
 
 **Use the `add_task` tool to add high-priority items to your queue**
 

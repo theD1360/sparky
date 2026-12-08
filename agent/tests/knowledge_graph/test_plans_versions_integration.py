@@ -478,6 +478,17 @@ async def test_a_scheduled_run_takes_only_an_approved_plan_and_notes_itself_in_t
     assert "scheduled run the user set up" not in await run_command(fake_bot(store, chat="c2", autonomous=False), f"/execute_plan {other}")
 
 
+async def test_a_scheduled_run_takes_either_spelling_of_the_command(store, tools):
+    """Saved tasks hold ``/execute_plan <id>``; new ones hold ``/execute-plan <id>``. Same run."""
+    pid = await approved(store, tools)
+    old = await run_command(fake_bot(store), f"/execute_plan {pid}")
+    assert "scheduled run the user set up" in old
+    await P.abandon_plan(store, ALICE, pid)
+    other = await approved(store, tools, title="Other")
+    new = await run_command(fake_bot(store), f"/execute-plan {other}")
+    assert "scheduled run the user set up" in new and 'Carry out the approved plan "Other"' in new
+
+
 async def test_a_scheduled_run_uses_the_current_version_of_the_plan_by_its_stable_id(store, tools):
     pid = await approved(store, tools)
     v2 = (await user_edit(store, pid, steps=["Only this"]))["plan"]

@@ -1,6 +1,6 @@
 """Write ``write_todos`` progress back to the plan a chat is running.
 
-``/execute_plan`` makes a chat the active chat of a plan and has the model call ``write_todos``
+``/execute-plan`` makes a chat the active chat of a plan and has the model call ``write_todos``
 with the plan's steps. The model keeps using ``write_todos`` as it always does; this agent
 middleware watches those calls (after the tool ran) and stores step status changes in the
 plan's state (``knowledge_graph/plans.py``). A todo is matched to a step by its exact text (or a

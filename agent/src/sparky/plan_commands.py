@@ -1,11 +1,11 @@
-"""The built-in plan commands: ``/make_plan <problem>`` and ``/execute_plan <name>``.
+"""The built-in plan commands: ``/make-plan <problem>`` and ``/execute-plan <name>``.
 
 They are handled in ``CommandPromptMiddleware`` (``message_middlewares.py``) instead of being
 MCP prompts. Each one only REWRITES the message the model sees (the chat history keeps what the
 user typed); the work happens through tools the model already has:
 
-* ``/make_plan``: tells Sparky to research, then call ``save_plan`` (a draft the user approves).
-* ``/execute_plan``: finds an approved plan of the user's by name, makes this chat its one active
+* ``/make-plan``: tells Sparky to research, then call ``save_plan`` (a draft the user approves).
+* ``/execute-plan``: finds an approved plan of the user's by name, makes this chat its one active
   chat (``plans.start_plan``) and tells Sparky to call ``write_todos`` first with the plan's steps
   word for word. ``PlanSyncMiddleware`` (``plan_sync.py``) then writes each ``write_todos`` call back
   to the plan. A problem (a draft, an unknown name, a delegate chat) is not an error: the model is
@@ -18,10 +18,13 @@ import logging
 from typing import Any, List, Optional
 
 from knowledge_graph import plans
+from sparky.slash_names import PLAN_COMMANDS as PLAN_COMMANDS_DASHED
+from sparky.slash_names import plan_command
 
 logger = logging.getLogger(__name__)
 
-PLAN_COMMANDS = ("make_plan", "execute_plan")
+# Dashed is canonical; ``/make_plan`` and ``/execute_plan`` stay as hidden aliases (slash_names.py).
+PLAN_COMMANDS = PLAN_COMMANDS_DASHED
 
 
 def _tell(text: str) -> str:
@@ -42,7 +45,7 @@ def make_plan_message(problem: str) -> str:
         "used inside the text of those fields.\n"
         "3. Do not call `write_todos`. `save_plan` stores a draft and the chat shows a plan card; the user "
         "approves it before anything runs. After it returns, tell the user the plan's name and that "
-        "`/execute_plan <name>` runs it once it is approved."
+        "`/execute-plan <name>` runs it once it is approved."
     )
 
 
@@ -87,12 +90,13 @@ def _store_for(bot: Any) -> Optional[Any]:
 
 
 async def plan_command_message(bot: Any, command: str, text: str) -> Optional[str]:
-    """The message for the model for ``/make_plan`` or ``/execute_plan``; None when the
-    command cannot be handled here (no bot or database), so the caller carries on as usual."""
+    """The message for the model for ``/make-plan`` or ``/execute-plan`` (either spelling); None
+    when the command cannot be handled here (no bot or database), so the caller carries on as usual."""
     text = (text or "").strip()
-    if command == "make_plan":
+    command = plan_command(command) or command
+    if command == "make-plan":
         if not text:
-            return _tell("Usage: /make_plan <the problem to plan>. Example: /make_plan move the blog to a static site")
+            return _tell("Usage: /make-plan <the problem to plan>. Example: /make-plan move the blog to a static site")
         return make_plan_message(text)
 
     store = _store_for(bot)
@@ -126,7 +130,7 @@ async def plan_command_message(bot: Any, command: str, text: str) -> Optional[st
                 )
             return _tell(
                 f"The plan '{plan['name']}' is still a draft. Approve it first (Approve on its card in the "
-                "chat, or on the Documents page), then run /execute_plan again."
+                "chat, or on the Documents page), then run /execute-plan again."
             )
         if plan["status"] not in plans.RUNNABLE and not (unattended and plan["status"] == plans.DONE):
             return _tell(
@@ -147,4 +151,4 @@ async def _usage_with_names(store: Any, user_id: str) -> str:
         p["name"] for p in await plans.list_plans(store, user_id) if p["status"] in plans.RUNNABLE
     ][:8]
     listing = ("Plans ready to run: " + ", ".join(ready) + ".") if ready else "There are no approved plans yet."
-    return "Usage: /execute_plan <plan name>. " + listing
+    return "Usage: /execute-plan <plan name>. " + listing

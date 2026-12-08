@@ -248,7 +248,7 @@ describe('scheduling', () => {
     const where = await screen.findAllByTestId('where');
     const text = where.map((w) => w.textContent).join(' ');
     expect(text).toContain('/tasks');
-    expect(text).toContain('"prompt":"/execute_plan root1"');
+    expect(text).toContain('"prompt":"/execute-plan root1"');
     expect(text).toContain('"name":"Run plan: Move the blog"');
   });
 

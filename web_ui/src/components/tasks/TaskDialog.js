@@ -22,7 +22,7 @@ import { useCreateScheduledTask, useUpdateScheduledTask } from '../../query/hook
 
 export const MAX_PROMPT_CHARS = 8000;
 /** A task whose prompt is the plan command runs a saved plan unattended. */
-const isPlanRun = (prompt) => /^\s*\/execute_plan\b/.test(prompt || '');
+const isPlanRun = (prompt) => /^\s*\/execute[-_]plan\b/.test(prompt || '');
 const DEFAULT_MODEL = { id: '', label: 'Default model' };
 
 function initialForm(task, prefill) {

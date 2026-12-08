@@ -119,7 +119,7 @@ A plan is a [document](#documents-apidocuments) of kind `plan` that Sparky saved
 
 The history fields of a plan (`GET`, and the result of `PUT`): `plan_id` (stable: the first version's id), `version` and `version_count`, `latest_id`, `is_latest`, `previous_version_id`, `author` (`user` or `sparky`), `note`, `proposal` (`{id, author, note, created_at, title}` of a proposed change waiting on this version, or `null`) and `proposed_for` (on a proposed change: the id of the version it would replace, else `null`). Only the latest version of a plan is listed by `GET /api/plans` and `GET /api/documents`, found by `search_documents` and run. A proposed change is not listed or searched either.
 
-There is no endpoint that starts a run: a plan runs in a chat, from `/execute_plan <name or id>` (the web UI's **Run** buttons send it), or from a [scheduled task](scheduled-tasks-api.md) whose prompt is that command. To discard a draft or a proposed change, delete it with `DELETE /api/documents/{id}`; deleting a plan's latest version deletes every version of it.
+There is no endpoint that starts a run: a plan runs in a chat, from `/execute-plan <name or id>` (the web UI's **Run** buttons send it), or from a [scheduled task](scheduled-tasks-api.md) whose prompt is that command. To discard a draft or a proposed change, delete it with `DELETE /api/documents/{id}`; deleting a plan's latest version deletes every version of it.
 
 ## Personal MCP servers `/api/user/{user_id}/mcp`
 

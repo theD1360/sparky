@@ -106,7 +106,7 @@ Your goal is to identify recurring multi-step patterns in your activities and ab
 - Flexible enough to adapt to context
 
 **Test them:**
-- Try using `/execute_workflow <name>` to run your workflows
+- Try using `/execute-workflow <name>` to run your workflows
 - Verify they work as intended
 - Refine based on actual usage
 

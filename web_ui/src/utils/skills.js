@@ -78,9 +78,12 @@ export const toSlashItem = (skill) => ({ name: skill.name, description: skill.de
 const hyphenated = (name) => String(name).replace(/_/g, '-');
 
 /**
- * What the composer offers after a slash: the user's usable skills first, then the MCP prompts. A prompt
- * whose name is a skill's (`deep_dive` and the skill `deep-dive`) is left out: the skill wins, as it does
- * when the message is sent.
+ * What the composer offers after a slash: the user's usable skills first, then the commands from the
+ * server (built-in plan commands and MCP prompts). Commands are shown dashed (`/report-issue`; the
+ * server already lists them that way, and an old underscore name is dashed here too), and inserting one
+ * inserts the dashed form. The underscore spellings still work when typed, but are not listed. A command
+ * whose name is a skill's is left out: the skill wins, as it does when the message is sent. Two prompts
+ * the server keeps apart (`foo_bar` and `foo-bar`, which it lists by their real names) stay apart.
  */
 export function buildSlashItems(prompts, skills) {
   const usable = (skills || []).filter((s) => s && s.enabled && s.in_prompt !== false);
@@ -91,8 +94,15 @@ export function buildSlashItems(prompts, skills) {
     seen.add(s.name);
     items.push(toSlashItem(s));
   });
-  (prompts || []).forEach((p) => {
-    if (p && p.name && !seen.has(hyphenated(p.name)) && !seen.has(p.name)) items.push(p);
+  const list = (prompts || []).filter((p) => p && p.name);
+  const names = list.map((p) => String(p.name));
+  list.forEach((p) => {
+    const name = String(p.name);
+    // an underscore name is shown dashed unless the dashed name is another entry of its own
+    const shown = names.includes(hyphenated(name)) && hyphenated(name) !== name ? name : hyphenated(name);
+    if (seen.has(shown) || seen.has(hyphenated(name))) return;
+    seen.add(shown);
+    items.push(shown === p.name ? p : { ...p, name: shown });
   });
   return items;
 }

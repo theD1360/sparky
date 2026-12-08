@@ -13,7 +13,7 @@ import { formatUploaded } from '../../utils/documents';
 
 /** The new-task dialog, prefilled to run this plan: the command carries the plan's stable id, so it follows edits. */
 export const scheduleState = (plan) => ({
-  newTask: { name: `Run plan: ${plan.title || plan.name}`.slice(0, 120), prompt: `/execute_plan ${plan.plan_id || plan.id}` },
+  newTask: { name: `Run plan: ${plan.title || plan.name}`.slice(0, 120), prompt: `/execute-plan ${plan.plan_id || plan.id}` },
 });
 
 const SCHEDULABLE = ['approved', 'in_progress', 'done'];

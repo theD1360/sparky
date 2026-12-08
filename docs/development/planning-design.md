@@ -5,17 +5,17 @@ Status: phases 1 to 4 built. Where the build differs from the proposal, or is no
 - `PUT /api/plans/{id}` takes the structured fields and the whole step list (`{id?, text}`), not edited markdown. The editor and `update_plan_text(plan, title?, goal?, steps?, approach?, risks?, success_criteria?, note?)` use the same fields; the markdown is always rendered from them. Plans keep these fields in their state so an edit does not have to parse markdown (plans saved earlier are parsed once).
 - A version of a plan is a document with `plan_id`, `previous_version_id` and `superseded_by` in its provenance, and no migration. A proposed edit of an approved plan is a draft version hidden by `proposed_for` until approved.
 - Step ids are `s1`, `s2`, ... and never reused. A reworded step keeps its earlier wordings (`aliases`), so a chat that started before the edit still reports progress for it.
-- A run in progress goes on with the new version's state, but its chat is not told about steps added by an edit. The user sends `/execute_plan <name>` again in that chat to hand over the remaining steps. Not built: telling the chat on its own.
-- A scheduled task runs a plan with the prompt `/execute_plan <plan id>`, not with a `plan_id` field. A finished plan starts over in an unattended run so a recurring task works; an attended `/execute_plan` still refuses a finished plan.
-- Not built: `POST /api/plans/{id}/run`, `/execute_plan` asking whether to move a plan that runs in another chat (an attended run takes it over and notes the move), and importing the old `plans/` files.
+- A run in progress goes on with the new version's state, but its chat is not told about steps added by an edit. The user sends `/execute-plan <name>` again in that chat to hand over the remaining steps. Not built: telling the chat on its own.
+- A scheduled task runs a plan with the prompt `/execute-plan <plan id>`, not with a `plan_id` field. A finished plan starts over in an unattended run so a recurring task works; an attended `/execute-plan` still refuses a finished plan.
+- Not built: `POST /api/plans/{id}/run`, `/execute-plan` asking whether to move a plan that runs in another chat (an attended run takes it over and notes the move), and importing the old `plans/` files.
 
-This page proposes how Sparky should make, keep and carry out plans. It replaces the `/make_plan` and `/execute_plan` prompts with plans that live in the user's document store and drive the progress list in the chat.
+This page proposes how Sparky should make, keep and carry out plans. It replaces the `/make-plan` and `/execute-plan` prompts with plans that live in the user's document store and drive the progress list in the chat.
 
 ## Today
 
 Sparky has two unrelated ideas of a plan.
 
-| | `/make_plan`, `/execute_plan` | `write_todos` |
+| | `/make-plan`, `/execute-plan` | `write_todos` |
 |---|---|---|
 | What it is | Two prompt templates on the `knowledge` MCP server ([`tools/knowledge/server.py`](https://github.com/theD1360/sparky/blob/main/agent/src/tools/knowledge/server.py)). The slash command expands into instructions for the model. | The planning tool the main agent gets from `TodoListMiddleware` (`planning_middleware()` in `sparky/providers/langchain_provider.py`). |
 | Where the plan lives | A markdown file the model writes with its file tools into `plans/` in the workspace. `SPARKY_WORKSPACE` defaults to `/app`, the repository itself. | The agent's graph state for that chat. The web UI shows the latest call as **Progress** in the chat rail (`deriveProgress` in `web_ui/src/utils/chatRail.js`). |
@@ -26,8 +26,8 @@ Sparky has two unrelated ideas of a plan.
 Problems:
 
 1. **Plans are not private.** They are files in a shared folder of the server, next to the code.
-2. **The app does not know they exist.** No list, no status, no page. `/execute_plan` needs the file name from memory.
-3. **The two plans never meet.** Running a saved plan does not fill the progress list, and ticking steps off does not reach the file. `/execute_plan` asks the model to "update the plan file with execution results" in free text.
+2. **The app does not know they exist.** No list, no status, no page. `/execute-plan` needs the file name from memory.
+3. **The two plans never meet.** Running a saved plan does not fill the progress list, and ticking steps off does not reach the file. `/execute-plan` asks the model to "update the plan file with execution results" in free text.
 4. **Plans cannot be found later.** They are not documents, so `search_documents` does not see them and Sparky cannot cite them.
 5. **Nothing is checked.** No required structure, no approval before running, and progress depends on the model remembering to write it down.
 
@@ -69,7 +69,7 @@ Each step has a stable id, its text (from the markdown list), and a status: `pen
 
 ### Making a plan
 
-`/make_plan <problem>` becomes a built-in slash command handled in `message_middlewares.py`, not an MCP prompt.
+`/make-plan <problem>` becomes a built-in slash command handled in `message_middlewares.py`, not an MCP prompt.
 
 1. Sparky researches as today (knowledge, documents, files), then calls a new tool `save_plan(title, goal, steps, notes)`. The tool builds the markdown from structured fields, so every plan has the same shape and the steps are parsed exactly.
 2. The plan is stored as a `draft` in the **Plans** collection, created on first use, like **Artifacts**.
@@ -87,7 +87,7 @@ A draft that is never approved is deleted with its chat, like other unreviewed g
 
 ### Running a plan
 
-A plan runs in a chat. Start it from the plan card (**Run**), from the viewer (**Run in a new chat**), or with `/execute_plan <name>`, which becomes a built-in command that finds the plan by name with the same matching as citations.
+A plan runs in a chat. Start it from the plan card (**Run**), from the viewer (**Run in a new chat**), or with `/execute-plan <name>`, which becomes a built-in command that finds the plan by name with the same matching as citations.
 
 1. The chat's agent state gets `active_plan_id`.
 2. The plan's steps are loaded into the `write_todos` list, so the **Progress** section shows them.
@@ -146,13 +146,13 @@ Versions: each edit is a new document node with `previous_version_id`; the plan'
 ## Migration
 
 - Remove the `make_plan` and `execute_plan` prompts from the `knowledge` server and the `knowledge://plans` resource, and replace them with the built-in commands.
-- Existing files in `plans/`: list them on first use of `/make_plan` and offer to import each as a draft plan for the user who runs the command. Nothing is deleted from the workspace automatically.
+- Existing files in `plans/`: list them on first use of `/make-plan` and offer to import each as a draft plan for the user who runs the command. Nothing is deleted from the workspace automatically.
 - Docs: [Chatting with Sparky](../user-guide/chat.md) and [Message middleware](../concepts/message-middleware.md) list the commands; [Documents](../user-guide/documents.md) gains a Plans section.
 
 ## Phases
 
-1. **Plans as documents.** `save_plan`, `kind: plan`, draft and approve, plan card, Plans filter, built-in `/make_plan`. No run sync yet.
-2. **Running.** `/execute_plan`, `active_plan_id`, loading steps into `write_todos`, the sync middleware, status in the viewer and the rail.
+1. **Plans as documents.** `save_plan`, `kind: plan`, draft and approve, plan card, Plans filter, built-in `/make-plan`. No run sync yet.
+2. **Running.** `/execute-plan`, `active_plan_id`, loading steps into `write_todos`, the sync middleware, status in the viewer and the rail.
 3. **Editing and versions.** Edit mode in the viewer, `update_plan_text`, version history.
 4. **Scheduling.** Run an approved plan from a scheduled task, unattended rules apply.
 

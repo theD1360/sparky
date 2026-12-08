@@ -160,7 +160,7 @@ describe('PlanCard', () => {
 
 test('the message list shows a plan card below the tool group of a save_plan call', async () => {
   const messages = [
-    { role: 'user', text: '/make_plan move the blog' },
+    { role: 'user', text: '/make-plan move the blog' },
     { role: 'tool', toolName: 'save_plan', args: { title: 'Move the blog' }, result: SAVED, callId: 'c1', status: 'success' },
     { role: 'assistant', text: 'Saved it.' },
   ];
