@@ -66,7 +66,7 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 
 ## Documents `/api/documents`
 
-The document library: files you upload for Sparky to search and cite. Every route needs a token and sees only your own documents and collections; anyone else's is a `404`. The routes and what a document is are explained on [Documents](../user-guide/documents.md).
+The document library: files you upload for Sparky to search and cite. Every route needs a token and sees your own documents and collections plus those of teams you belong to (see [Team documents](../user-guide/documents.md#team-documents)); anyone else's is a `404`. The routes and what a document is are explained on [Documents](../user-guide/documents.md).
 
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
@@ -75,20 +75,20 @@ The document library: files you upload for Sparky to search and cite. Every rout
 | `GET /api/documents/{id}` | token | One of your documents: the list fields plus `passages`, in order, each `{index, passage, heading, text}`. `passage` is `index + 1`, the section number in a citation. `404` if unknown or not yours. |
 | `GET /api/documents/{id}/file` | token | The original file. Types a browser can show safely are sent inline; everything else as a download. The response carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. `404` if the document is unknown, not yours, or has no stored original (`stored: false`). |
 | `GET /api/documents/search?q=&k=10&mode=hybrid\|vector&collection_id=<id>\|unsorted&include_generated=false&chat_id=<id>` | token | Ranked passages of your own documents: `[{doc_id, filename, chunk_index, passage, heading, text, similarity, score, source, reviewed, kept, chat_id}]`. `q` is 1 to 500 characters, `k` is 1 to 25 (default 10) and `mode` defaults to `SPARKY_DOCUMENT_SEARCH_MODE`. Documents Sparky wrote are left out until reviewed, unless `include_generated=true`. Chat attachments are found only when kept or attached to the `chat_id` you give. `404` for a collection or chat that is not yours, `422` for a blank or invalid `q`, `k` or `mode`, `503` when embedding the query fails. |
-| `PATCH /api/documents/{id}` | token | Move a document. Body `{"collection_id": "<id>"}`; `null` moves it to Unsorted. Returns the document. `404` for an unknown document or collection. |
+| `PATCH /api/documents/{id}` | token | Move a document. Body `{"collection_id": "<id>"}`; `null` moves it to Unsorted. Moving into a team's collection shares the document with the team (`team.documents.write`); moving a team document back out is for its uploader only (`409` otherwise); plans and chat attachments cannot join a team collection (`422`). Team documents also list `team_id`, `team_name`, `uploader` and `owner_id`; changing or deleting one needs `team.documents.write` (`403`). Returns the document. `404` for an unknown document or collection. |
 | `POST /api/documents/{id}/review` | token | Review a document Sparky wrote. Body `{"reviewed": true}`. Reviewed documents appear in search. Returns the document. `422` for any other source or for a plan (approve it with `POST /api/plans/{id}/approve`), `404` if unknown. |
 | `POST /api/documents/{id}/keep` | token | Keep or un-keep a chat attachment. Body `{"kept": true}`, and optionally `"collection_id"` (`null` is Unsorted), which also files it. Returns the document. `422` for any other source, `404` if unknown. |
 | `DELETE /api/documents/{id}` | token | Delete the document, its passages and its stored original. Returns `{deleted: true, id}`. `404` if unknown or not yours. |
-| `GET /api/documents/collections` | token | Your collections: `[{id, name, documents, created_at}]`. |
-| `POST /api/documents/collections` | token | Create a collection. Body `{name}`, 1 to 60 characters on one line. Names are unique per user, ignoring case. Returns the collection. `409` if the name exists or is `Unsorted` (reserved), `422` for an invalid name. |
+| `GET /api/documents/collections` | token | Your collections and your teams' collections: `[{id, name, documents, created_at, team_id, team_name}]` (`team_id` is `null` for yours). |
+| `POST /api/documents/collections` | token | Create a collection. Body `{name, team_id?}`; with `team_id` it is the team's collection and needs `team.documents.write` there (`403`). 1 to 60 characters on one line. Names are unique per user (or per team), ignoring case. Returns the collection. `409` if the name exists or is `Unsorted` (reserved), `422` for an invalid name. |
 | `PATCH /api/documents/collections/{id}` | token | Rename. Body `{name}`, same rules. Returns the collection. `404` if unknown, `409`, `422` as for create. |
-| `DELETE /api/documents/collections/{id}` | token | Delete the collection. Its documents move to Unsorted. Returns `{deleted: true, id, moved}`, where `moved` is the number of documents moved. `404` if unknown. |
+| `DELETE /api/documents/collections/{id}` | token | Delete the collection. Its documents move to Unsorted; a team's collection is deleted together with its documents and their original files (`team.documents.write`) and returns `documents_deleted` instead of `moved`. Returns `{deleted: true, id, moved}`, where `moved` is the number of documents moved. `404` if unknown. |
 
 `source` is `uploaded` (from `POST /api/documents`), `generated` (written by Sparky with its `save_document` tool) or `chat_upload` (attached to a message). The API cannot set it. The size limit is checked from the `Content-Length` header before the body is read, so an oversized upload is a `413` without being parsed. A chunked request with no `Content-Length` is only caught after it is read, so put a body-size limit on any reverse proxy.
 
 ## Skills `/api/skills`
 
-Agent Skills (see [Skills](../user-guide/skills.md)). Every route needs a token and sees only your own skills; someone else's skill, an unknown skill and an unknown source are all a `404`. `{source}` is `built-in`, `server` or `user`.
+Agent Skills (see [Skills](../user-guide/skills.md)). Every route needs a token and sees only your own skills; someone else's skill, an unknown skill and an unknown source are all a `404`. `{source}` is `built-in`, `server`, `team` or `user`. A `team` skill also has `team_id`, `team_name` and `conflict_with` (when two of your teams have the same name, the team whose name comes first alphabetically wins and `conflict_with` names it on the other); `GET /api/skills/team/{name}` takes `?team_id=`. Team skills are switched on by the team, not per member (`PATCH` on a team skill is a `422`). Precedence: yours, then team, then server, then built-in.
 
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
@@ -260,6 +260,21 @@ Team permissions come from the member's team role; a holder of the site permissi
 | `DELETE /api/teams/{id}/invites/{invite_id}` | `team.invites.manage` | Revokes it. |
 
 Escalation rules: `403` when the role you give has permissions you do not hold in that team, when the member you change or remove has permissions you do not hold, or when a non-owner touches the owner role. `409` when the change would leave the team without an owner (removing, demoting or leaving as the last owner).
+
+#### Team sharing `/api/teams/{id}/...`
+
+Any member can read; changes need the permission shown. A non-member gets `404`.
+
+| Method and path | Needs | Purpose |
+|-----------------|-------|---------|
+| `GET /api/teams/{id}/sharing` | member | `{collections, documents, skills, mcp_servers}` counts: what deleting the team removes. |
+| `GET /api/teams/{id}/collections` | member | The team's collections with document counts. |
+| `GET /api/teams/{id}/skills`, `GET /skills/{name}`, `GET /skills/{name}/files/{path}` | member | The team's skills, one skill with its text, a file. |
+| `POST /api/teams/{id}/skills/import`, `POST /skills`, `PUT`, `PATCH`, `DELETE /skills/{name}` | `team.skills.manage` | Same bodies as `/api/skills`; a saved skill starts switched off; `PATCH {enabled}` switches it for the team. |
+| `GET /api/teams/{id}/mcp/servers` | member | `{servers: [...]}`; tokens and header values are always `***` (`has_bearer_token` says one exists). |
+| `POST /api/teams/{id}/mcp/servers`, `PUT`/`DELETE /mcp/servers/{name}` | `team.mcp.manage` | `{name, url, description?, bearerToken?, headers?}`. Remote `https` URLs only, through the same outbound URL guard as personal servers. On update, `***` keeps the stored secret and `""` removes the token. Members get the tools as `team:<team-slug>:<name>`. |
+
+Deleting a team (`DELETE /api/teams/{id}`) also deletes its collections, documents (and original files), skills and MCP servers. `GET /api/user/mcp/servers` adds a read-only `team` array.
 
 ### Invitations `/api/invites`
 

@@ -126,7 +126,11 @@ def catalog_rows(docs: List[Dict[str, Any]], collections: List[Dict[str, Any]]) 
     """The compact, cacheable form of the user's ``list_documents`` and ``list_collections``
     rows (newest first, as the store returns them)."""
     return {
-        "collections": {str(c["id"]): c["name"] for c in collections or []},
+        # a team's collection is shown as "Team / Name" so the model knows it is shared
+        "collections": {
+            str(c["id"]): (f"{c['team_name']} / {c['name']}" if c.get("team_name") else c["name"])
+            for c in collections or []
+        },
         "docs": [
             {
                 "id": str(d["id"]),

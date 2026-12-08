@@ -261,7 +261,7 @@ async def test_search_endpoint_scoping_exact_term_and_shape(store, client):
     rows = await asyncio.to_thread(lambda: get(q="INC-48213", mode="hybrid").json())
     assert rows and "INC-48213" in rows[0]["text"]
     top = rows[0]
-    assert set(top) == {"doc_id", "filename", "chunk_index", "passage", "heading", "text", "similarity", "score", "source", "reviewed", "kept", "chat_id"}
+    assert set(top) == {"doc_id", "filename", "chunk_index", "passage", "heading", "text", "similarity", "score", "source", "reviewed", "kept", "chat_id", "collection_id", "team_id", "team_name"}
     assert top["doc_id"] == str(r.doc_id) and top["filename"] == "runbook.md"
     assert top["passage"] == top["chunk_index"] + 1 and top["heading"] == "Runbook > Incidents"
     assert top["similarity"] == pytest.approx(0.3, abs=1e-3)
@@ -401,7 +401,7 @@ async def test_collection_crud_uniqueness_and_scoping(store, client):
     r = await call(c, "post", "/api/documents/collections", json={"name": "  Policies "})
     assert r.status_code == 200
     pol = r.json()
-    assert set(pol) == {"id", "name", "documents", "created_at"} and pol["name"] == "Policies" and pol["documents"] == 0
+    assert set(pol) == {"id", "name", "documents", "created_at", "team_id", "team_name"} and pol["name"] == "Policies" and pol["documents"] == 0
     assert (await call(c, "post", "/api/documents/collections", json={"name": "policies"})).status_code == 409
     assert (await call(c, "post", "/api/documents/collections", json={"name": "UNSORTED"})).status_code == 409
     for bad in ("", " ", "x" * 61, "two\nlines"):
@@ -446,7 +446,7 @@ async def test_upload_into_collection_move_filter_and_delete_collection(store, c
     items = (await call(c, "get", "/api/documents")).json()
     assert {i["filename"] for i in items} == {"a.md", "b.md"}
     item = next(i for i in items if i["id"] == a_id)
-    assert set(item) == {"id", "filename", "chunks", "chars", "uploaded_at", "collection_id", "stored", "bytes", "ext", "source", "reviewed", "kept", "chat_id", "kind"}
+    assert set(item) == {"id", "filename", "chunks", "chars", "uploaded_at", "collection_id", "team_id", "team_name", "uploader", "owner_id", "stored", "bytes", "ext", "source", "reviewed", "kept", "chat_id", "kind"}
     assert item["stored"] is True and item["ext"] == ".md" and item["bytes"] == len(b"alpha policy text")
     assert [i["filename"] for i in (await call(c, "get", "/api/documents", params={"collection_id": pol["id"]})).json()] == ["a.md"]
     assert [i["filename"] for i in (await call(c, "get", "/api/documents", params={"collection_id": "unsorted"})).json()] == ["b.md"]

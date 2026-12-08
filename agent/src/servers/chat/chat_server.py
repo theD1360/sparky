@@ -69,6 +69,7 @@ from servers.chat.routes import (
     brain_router,
     roles_router,
     teams_router,
+    team_sharing_router,
     admin_teams_router,
     invites_router,
     user_management_router,
@@ -328,18 +329,37 @@ class ConnectionManager:
             extras = await user_service.get_user_preference(user_id, "mcp.extra", [])
             if not isinstance(extras, list):
                 return {}
+            from services import team_mcp
+
             out: Dict[str, Any] = {}
             for entry in extras:
                 if not isinstance(entry, dict):
                     continue
                 name = (entry.get("name") or "").strip()
-                if not name:
-                    continue
+                if not name or team_mcp.is_team_server(name):
+                    continue  # the team namespace is not the user's to use
                 out[name] = {k: v for k, v in entry.items() if k != "name"}
+            # servers shared by the user's CURRENT teams, namespaced "team:<slug>:<name>"
+            try:
+                out.update(await team_mcp.servers_for_user(user_id))
+            except Exception as e:
+                logger.warning(f"[{user_id}] Failed to load team MCP servers: {e}")
             return out
         except Exception as e:
             logger.warning(f"[{user_id}] Failed to load user MCP extras: {e}")
             return {}
+
+    async def reload_tools_if_loaded(self, user_ids) -> None:
+        """Rebuild the toolchain of those of ``user_ids`` who have one loaded (a team's servers
+        came, went or changed). Users who are not connected pick the change up when they connect.
+        Errors are logged, never raised."""
+        for uid in {u for u in user_ids or [] if u}:
+            if uid not in self.langchain_toolchains and uid not in self.tools_initialized:
+                continue
+            try:
+                await self.reload_tools_for_user(uid)
+            except Exception as e:
+                logger.warning(f"[{uid}] Reloading tools after a team change failed: {e}")
 
     async def reload_tools_for_user(self, user_id: str) -> Tuple[int, Optional[str]]:
         """Recreate this user's toolchain (system + extras) and refresh active bots.
@@ -1311,6 +1331,7 @@ app.include_router(admin_router)
 app.include_router(user_management_router)
 app.include_router(roles_router)
 app.include_router(teams_router)
+app.include_router(team_sharing_router)
 app.include_router(admin_teams_router)
 app.include_router(invites_router)
 app.include_router(oauth_apps_router)

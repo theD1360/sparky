@@ -385,5 +385,9 @@ async def delete_solo_teams(db: AsyncSession, user_id: str) -> None:
     ).scalars().all()
     solo = [t for t in ids if await _member_total(db, t) == 1]
     if solo:
+        from services import team_sync
+
+        for team_id in solo:  # their collections, documents and originals go with them
+            await team_sync.delete_team_content(team_id)
         await db.execute(delete(Team).where(Team.id.in_(solo)))
         await db.commit()

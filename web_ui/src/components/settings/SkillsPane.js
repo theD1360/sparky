@@ -55,6 +55,7 @@ export default function SkillsPane({ enabled = true, onOpenChat }) {
   }, [chats.active, chats.archived]);
   const builtIn = skills.filter((s) => s.source === 'built-in');
   const server = skills.filter((s) => s.source === 'server');
+  const team = skills.filter((s) => s.source === 'team');
   const mine = skills.filter((s) => s.source === 'user');
 
   const handleToggle = async (skill, on) => {
@@ -144,6 +145,13 @@ export default function SkillsPane({ enabled = true, onOpenChat }) {
             <>
               <GroupHeading>Server</GroupHeading>
               {server.map(row)}
+            </>
+          ) : null}
+
+          {team.length > 0 ? (
+            <>
+              <GroupHeading>Team</GroupHeading>
+              {team.map(row)}
             </>
           ) : null}
 

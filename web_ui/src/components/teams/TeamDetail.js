@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Box,
   Button,
+  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
+  Tabs,
   TextField,
   Typography,
 } from '@mui/material';
@@ -31,6 +33,8 @@ import {
 import { ActionMessage, EmptyRow, LoadError, Loading, errorText, tableSx } from '../admin/adminUi';
 import CreateInviteDialog from './CreateInviteDialog';
 import { InvitesTable } from './inviteUi';
+import { TeamDocumentsTab, TeamMcpTab, TeamSkillsTab } from './TeamSharingTabs';
+import { useTeamSharing } from '../../query/hooks/useTeamSharing';
 
 const Heading = ({ children, action }) => (
   <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, pt: 3, pb: 1 }}>
@@ -50,7 +54,7 @@ export const withinReach = (role, myPermissions) =>
  * (`my_permissions` from the server; the server enforces them again). `onBack` returns to the list;
  * `onGone` runs after the viewer leaves or deletes the team.
  */
-export default function TeamDetail({ teamId, onBack, onGone }) {
+export default function TeamDetail({ teamId, onBack, onGone, onOpenDocuments }) {
   const { user } = useAuth();
   const teamQuery = useTeam(teamId);
   const team = teamQuery.data;
@@ -74,6 +78,9 @@ export default function TeamDetail({ teamId, onBack, onGone }) {
   const [message, setMessage] = useState(null);
   const [confirm, setConfirm] = useState(null); // { kind: 'remove' | 'leave' | 'delete', member? }
   const [inviting, setInviting] = useState(false);
+  const [tab, setTab] = useState('overview'); // overview | documents | skills | mcp
+  // What deleting the team removes (loaded only while the delete confirmation is open).
+  const sharing = useTeamSharing(teamId, { enabled: Boolean(confirm && confirm.kind === 'delete') });
 
   useEffect(() => {
     if (team) setForm({ name: team.name, description: team.description || '' });
@@ -138,7 +145,15 @@ export default function TeamDetail({ teamId, onBack, onGone }) {
 
   const confirmBusy = removeMember.isPending || deleteTeam.isPending;
   const copy = {
-    delete: { title: `Delete ${team.name}?`, message: 'The team, its members and its invitations are removed. This can\'t be undone.', label: 'Delete' },
+    delete: {
+      title: `Delete ${team.name}?`,
+      message: `The team, its members and its invitations are removed${
+        sharing.data
+          ? `, along with its ${sharing.data.collections} ${sharing.data.collections === 1 ? 'collection' : 'collections'} and ${sharing.data.documents} ${sharing.data.documents === 1 ? 'document' : 'documents'} (and their original files), ${sharing.data.skills} ${sharing.data.skills === 1 ? 'skill' : 'skills'} and ${sharing.data.mcp_servers} MCP ${sharing.data.mcp_servers === 1 ? 'server' : 'servers'}`
+          : ' with everything it shares'
+      }. This can't be undone.`,
+      label: 'Delete',
+    },
     leave: { title: `Leave ${team.name}?`, message: 'You lose access to the team until someone adds you again.', label: 'Leave' },
     remove: { title: confirm && confirm.member ? `Remove ${confirm.member.username}?` : '', message: 'They lose access to the team.', label: 'Remove' },
   }[confirm ? confirm.kind : 'remove'];
@@ -181,6 +196,20 @@ export default function TeamDetail({ teamId, onBack, onGone }) {
         </Typography>
       ) : null}
 
+      <Tabs value={tab} onChange={(_, v) => setTab(v)} aria-label="Team sections" sx={{ mt: 2, borderBottom: 1, borderColor: 'border.default' }}>
+        <Tab value="overview" label="Overview" id="team-tab-overview" aria-controls="team-panel" />
+        <Tab value="documents" label="Documents" id="team-tab-documents" aria-controls="team-panel" />
+        <Tab value="skills" label="Skills" id="team-tab-skills" aria-controls="team-panel" />
+        <Tab value="mcp" label="MCP servers" id="team-tab-mcp" aria-controls="team-panel" />
+      </Tabs>
+      <Box role="tabpanel" id="team-panel" aria-labelledby={`team-tab-${tab}`}>
+        {tab === 'documents' ? (
+          <TeamDocumentsTab teamId={teamId} teamName={team.name} canWrite={can('team.documents.write')} onOpenDocuments={onOpenDocuments} />
+        ) : null}
+        {tab === 'skills' ? <TeamSkillsTab teamId={teamId} teamName={team.name} canManage={can('team.skills.manage')} /> : null}
+        {tab === 'mcp' ? <TeamMcpTab teamId={teamId} teamName={team.name} canManage={can('team.mcp.manage')} /> : null}
+        {tab === 'overview' ? (
+          <>
       {can('team.settings.manage') ? (
         <Box component="section" aria-label="Team settings">
           <Heading>Settings</Heading>
@@ -335,6 +364,10 @@ export default function TeamDetail({ teamId, onBack, onGone }) {
           />
         </Box>
       ) : null}
+
+          </>
+        ) : null}
+      </Box>
 
       <ConfirmDialog
         open={Boolean(confirm)}

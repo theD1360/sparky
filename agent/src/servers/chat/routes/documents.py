@@ -1,4 +1,11 @@
-"""Uploaded documents (a retrieval pilot), per user.
+"""Uploaded documents (a retrieval pilot), per user, plus the collections of the caller's teams.
+
+Team sharing: a collection with a ``team_id`` belongs to a team. Every current member reads, searches,
+cites and downloads its documents (membership is checked per query); creating, renaming, deleting a
+team collection, uploading, moving, reviewing or deleting a team document needs ``team.documents.write``
+(403). The uploader stays recorded (``uploader``, ``owner_id``). Deleting a team collection deletes its
+documents and original files (``documents_deleted``). Moving a document into a team collection shares
+it; out of one, only its uploader may (409). Plans and chat attachments cannot join a team (422).
 
 ``POST /api/documents``: multipart ``file`` (txt, md, markdown, rst, csv, pdf, docx; at most
 10 MB) and optional form field ``collection_id`` (empty = Unsorted; unknown = 404). Parsed,
@@ -63,6 +70,8 @@ from pydantic import BaseModel
 from knowledge_graph import document_files as files
 from knowledge_graph import documents as docs
 from knowledge_graph.store import CollectionNameTaken, KGStore
+from services import team_access
+from services.team_events import TEAM_COLLECTION, announce_team_resource
 
 logger = logging.getLogger(__name__)
 
@@ -101,8 +110,12 @@ def _embed_batch(texts: List[str]) -> List[List[float]]:
     return EmbeddingManager.get_instance().embed_batch(texts)
 
 
+WRITE = "team.documents.write"
+
+
 class CollectionBody(BaseModel):
     name: str = ""
+    team_id: Optional[str] = None  # create only: a team's collection (needs team.documents.write)
 
 
 class ReviewBody(BaseModel):
@@ -125,6 +138,8 @@ def _collection_item(c: Dict[str, Any]) -> Dict[str, Any]:
         "name": c["name"],
         "documents": int(c.get("documents") or 0),
         "created_at": created.isoformat() if hasattr(created, "isoformat") else created,
+        "team_id": c.get("team_id") or None,
+        "team_name": c.get("team_name") or None,
     }
 
 
@@ -136,6 +151,10 @@ def _document_item(r: Dict[str, Any]) -> Dict[str, Any]:
         "chars": r["chars"],
         "uploaded_at": r["uploaded_at"],
         "collection_id": r.get("collection_id") or None,
+        "team_id": r.get("team_id") or None,
+        "team_name": r.get("team_name") or None,
+        "uploader": r.get("uploader") or None,
+        "owner_id": str(r["owner_id"]) if r.get("owner_id") else None,
         "stored": bool(r.get("stored")),
         "bytes": r.get("bytes"),
         "ext": r.get("ext"),
@@ -176,7 +195,8 @@ def _uuid_or_404(raw: str, what: str = "Collection") -> uuid.UUID:
 
 
 async def _own_collection(store: KGStore, user_id: str, raw: Optional[str]) -> Optional[uuid.UUID]:
-    """None for empty (Unsorted); the id when it is the caller's collection; else 404."""
+    """None for empty (Unsorted); the id when it is a collection the caller can READ (their own,
+    or one of a team they belong to); else 404."""
     if raw is None or not str(raw).strip():
         return None
     cid = _uuid_or_404(raw)
@@ -185,13 +205,52 @@ async def _own_collection(store: KGStore, user_id: str, raw: Optional[str]) -> O
     return cid
 
 
+async def _writable_collection(
+    store: KGStore, user_id: str, raw: Optional[str]
+) -> tuple:
+    """``(id or None, team_id or None)`` of a collection the caller may put documents into:
+    their own personal one, or a team's where they hold ``team.documents.write`` (403 when they
+    can read it but not write; 404 when they cannot see it)."""
+    cid = await _own_collection(store, user_id, raw)
+    if cid is None:
+        return None, None
+    row = await store.get_collection_any(cid)
+    team_id = (row or {}).get("team_id")
+    if team_id:
+        await team_access.require_team_permission_for(
+            user_id, team_id, WRITE, "add to or change this team's documents"
+        )
+    return cid, team_id
+
+
 async def _filter(store: KGStore, user_id: str, raw: Optional[str]) -> Optional[str]:
-    """``collection_id`` query value: None (all), ``"unsorted"``, or a verified own id."""
+    """``collection_id`` query value: None (all), ``"unsorted"``, or a verified readable id."""
     if raw is None or not raw.strip():
         return None
     if raw.strip().lower() == "unsorted":
         return "unsorted"
     return str(await _own_collection(store, user_id, raw))
+
+
+async def _writable_doc(store: KGStore, user_id: str, parsed: uuid.UUID) -> tuple:
+    """``(row, owner_id)`` of a document the caller may change: their own personal one, or a
+    team's when they hold ``team.documents.write`` there (``owner_id`` is the uploader, whose
+    rows and original the change touches). 404 when it is not visible to them."""
+    row = await store.get_document(user_id, parsed)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if row.get("team_id"):
+        await team_access.require_team_permission_for(
+            user_id, row["team_id"], WRITE, "change this team's documents"
+        )
+        return row, str(row["owner_id"])
+    return row, user_id
+
+
+async def _team_changed(store: KGStore, *team_ids: Optional[str], id: Optional[str] = None) -> None:
+    for tid in {t for t in team_ids if t}:
+        await store.bump_team_catalogs(tid)
+        await announce_team_resource(TEAM_COLLECTION, "updated", tid, id=id)
 
 
 # -- collections (registered before the /{doc_id} routes) -------------------------------
@@ -209,10 +268,21 @@ async def create_collection(
     body: CollectionBody, current_user: User = Depends(get_current_active_user)
 ) -> Dict[str, Any]:
     name = _clean_name(body.name)
+    uid = str(current_user.id)
+    team_id = (body.team_id or "").strip() or None
+    if team_id:
+        if not await team_access.is_member(uid, team_id) and not await team_access.has_team_permission(
+            uid, team_id, WRITE
+        ):
+            raise HTTPException(status_code=404, detail="Team not found")
+        await team_access.require_team_permission_for(uid, team_id, WRITE, "add collections to this team")
     try:
-        return _collection_item(await _store().create_collection(str(current_user.id), name))
+        item = _collection_item(await _store().create_collection(uid, name, team_id=team_id))
     except CollectionNameTaken:
         raise HTTPException(status_code=409, detail="A collection with this name exists")
+    if team_id:
+        await _team_changed(_store(), team_id, id=item["id"])
+    return item
 
 
 @router.patch("/collections/{collection_id}")
@@ -223,12 +293,25 @@ async def rename_collection(
 ) -> Dict[str, Any]:
     cid = _uuid_or_404(collection_id)
     name = _clean_name(body.name)
+    uid = str(current_user.id)
+    store = _store()
+    found = await store.get_collection(uid, cid)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
     try:
-        row = await _store().rename_collection(str(current_user.id), cid, name)
+        if found.get("team_id"):
+            await team_access.require_team_permission_for(uid, found["team_id"], WRITE, "rename this team's collection")
+            if not await store.rename_team_collection(found["team_id"], cid, name):
+                raise HTTPException(status_code=404, detail="Collection not found")
+            row = await store.get_collection(uid, cid)
+        else:
+            row = await store.rename_collection(uid, cid, name)
     except CollectionNameTaken:
         raise HTTPException(status_code=409, detail="A collection with this name exists")
     if row is None:
         raise HTTPException(status_code=404, detail="Collection not found")
+    if found.get("team_id"):
+        await _team_changed(store, found["team_id"], id=str(cid))
     return _collection_item(row)
 
 
@@ -237,10 +320,30 @@ async def delete_collection(
     collection_id: str, current_user: User = Depends(get_current_active_user)
 ) -> Dict[str, Any]:
     cid = _uuid_or_404(collection_id)
-    moved = await _store().delete_collection(str(current_user.id), cid)
+    uid = str(current_user.id)
+    store = _store()
+    found = await store.get_collection(uid, cid)
+    if found is not None and found.get("team_id"):
+        # a team's collection goes WITH its documents and their originals (the UI confirms the count)
+        await team_access.require_team_permission_for(uid, found["team_id"], WRITE, "delete this team's collection")
+        gone = await store.delete_team_collections(found["team_id"], cid)
+        if gone is None:
+            raise HTTPException(status_code=404, detail="Collection not found")
+        await _delete_originals(gone["files"])
+        await announce_team_resource(TEAM_COLLECTION, "deleted", found["team_id"], id=str(cid))
+        return {"deleted": True, "id": str(cid), "moved": 0, "documents_deleted": gone["documents"]}
+    moved = await store.delete_collection(uid, cid)
     if moved is None:
         raise HTTPException(status_code=404, detail="Collection not found")
     return {"deleted": True, "id": str(cid), "moved": moved}
+
+
+async def _delete_originals(entries: List[Dict[str, Any]]) -> None:
+    for e in entries:
+        try:
+            await asyncio.to_thread(files.delete_original, e["user_id"], e["doc_hash"])
+        except Exception:
+            logger.warning("could not delete an original file", exc_info=True)
 
 
 # -- documents --------------------------------------------------------------------------
@@ -260,14 +363,14 @@ async def upload_document(
         )
     store = _store()
     uid = str(current_user.id)
-    cid = await _own_collection(store, uid, collection_id)  # 404 before the file is read
+    cid, team_id = await _writable_collection(store, uid, collection_id)  # 404/403 before the file is read
     data = await file.read(docs.MAX_FILE_BYTES + 1)  # never buffer more than the cap
     if len(data) > docs.MAX_FILE_BYTES:
         raise HTTPException(status_code=413, detail="File is larger than 10 MB")
     try:
         result = await docs.ingest_document(
             uid, name, data, store=store, embed_batch=_embed_batch,
-            collection_id=str(cid) if cid else None,
+            collection_id=str(cid) if cid else None, team_write_ok=bool(team_id),
         )
     except docs.CollectionNotFound:
         raise HTTPException(status_code=404, detail="Collection not found")
@@ -283,6 +386,8 @@ async def upload_document(
             status_code=409,
             detail=f"Document limit reached ({docs.documents_max()}); delete one first",
         )
+    if team_id and result.status == "created":
+        await _team_changed(store, team_id, id=str(cid))
     return {
         "id": str(result.doc_id),
         "filename": result.filename,
@@ -362,6 +467,9 @@ async def search_documents(
             "reviewed": h.get("reviewed"),
             "kept": h.get("kept"),
             "chat_id": h.get("chat_id"),
+            "collection_id": h.get("collection_id"),
+            "team_id": h.get("team_id"),
+            "team_name": h.get("team_name"),
         })
     return out
 
@@ -395,16 +503,35 @@ async def get_document_detail(
 async def move_document(
     doc_id: str, body: MoveBody, current_user: User = Depends(get_current_active_user)
 ) -> Dict[str, Any]:
+    """Move a document between collections. Into a team's collection it is SHARED with the team
+    (needs ``team.documents.write`` there); out of one needs it too, and only the uploader can
+    take it back to their own collections (409 otherwise: it would otherwise leave the team and
+    reach nobody who moved it)."""
     store = _store()
     uid = str(current_user.id)
     parsed = _uuid_or_404(doc_id, "Document")
-    cid = await _own_collection(store, uid, body.collection_id)
-    if not await store.set_document_collection(uid, parsed, cid):
+    row, owner = await _writable_doc(store, uid, parsed)
+    target, target_team = await _writable_collection(store, uid, body.collection_id)
+    if target_team:
+        if row.get("kind") == "plan" or row.get("source") == "chat_upload":
+            raise HTTPException(status_code=422, detail="Plans and chat attachments cannot be shared with a team")
+        if owner != uid and not row.get("team_id"):
+            raise HTTPException(status_code=404, detail="Document not found")
+    elif row.get("team_id") and owner != uid:
+        raise HTTPException(
+            status_code=409,
+            detail="Only the person who uploaded this document can move it back to their own collections; "
+            "move it to another team collection or ask them",
+        )
+    if not await store.set_document_collection(owner, parsed, target):
         raise HTTPException(status_code=404, detail="Document not found")
-    row = await store.get_document(uid, parsed)
-    if row is None:
+    await _team_changed(store, row.get("team_id"), target_team, id=str(parsed))
+    new = await store.get_document(uid, parsed)
+    if new is None:  # moved out of everything the caller can read (their own, in a team they left)
+        new = await store.get_document(owner, parsed, owner_only=True)
+    if new is None:
         raise HTTPException(status_code=404, detail="Document not found")
-    return _document_item(row)
+    return _document_item(new)
 
 
 @router.post("/{doc_id}/review")
@@ -414,14 +541,13 @@ async def review_document(
     store = _store()
     uid = str(current_user.id)
     parsed = _uuid_or_404(doc_id, "Document")
-    doc = await store.get_document(uid, parsed)
-    if doc is None:
-        raise HTTPException(status_code=404, detail="Document not found")
+    doc, owner = await _writable_doc(store, uid, parsed)
     if doc.get("source") != "generated":
         raise HTTPException(status_code=422, detail="Only documents written by Sparky can be reviewed")
     if doc.get("kind") == "plan":
         raise HTTPException(status_code=422, detail="Approve a plan with POST /api/plans/{id}/approve")
-    await store.set_document_reviewed(uid, parsed, body.reviewed)
+    await store.set_document_reviewed(owner, parsed, body.reviewed)
+    await _team_changed(store, doc.get("team_id"), id=str(parsed))
     row = await store.get_document(uid, parsed)
     if row is None:
         raise HTTPException(status_code=404, detail="Document not found")
@@ -437,13 +563,17 @@ async def keep_document(
     store = _store()
     uid = str(current_user.id)
     parsed = _uuid_or_404(doc_id, "Document")
-    doc = await store.get_document(uid, parsed)
+    doc = await store.get_document(uid, parsed, owner_only=True)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found")
     if doc.get("source") != "chat_upload":
         raise HTTPException(status_code=422, detail="Only chat attachments can be kept")
     move = "collection_id" in body.model_fields_set
-    cid = await _own_collection(store, uid, body.collection_id) if move else None
+    cid = None
+    if move:  # an attachment is private: only the caller's own collections
+        cid, team_id = await _writable_collection(store, uid, body.collection_id)
+        if team_id:
+            raise HTTPException(status_code=422, detail="Chat attachments cannot be shared with a team")
     await store.set_document_kept(uid, parsed, body.kept)
     if move:
         await store.set_document_collection(uid, parsed, cid)
@@ -467,7 +597,9 @@ async def get_document_file(
     doc = await _store().get_document(uid, parsed)
     if doc is None or not doc.get("stored") or not doc.get("doc_hash"):
         raise HTTPException(status_code=404, detail="Document not found")
-    data = await asyncio.to_thread(files.read_original, uid, doc["doc_hash"])
+    # the original lives under its uploader (for a team document, a teammate)
+    owner = str(doc.get("owner_id") or uid)
+    data = await asyncio.to_thread(files.read_original, owner, doc["doc_hash"])
     if data is None:
         raise HTTPException(status_code=404, detail="Document not found")
     ext = os.path.splitext(doc["filename"].lower())[1]
@@ -490,6 +622,10 @@ async def delete_document(
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     parsed = _uuid_or_404(doc_id, "Document")
-    if not await docs.remove_document(str(current_user.id), parsed, store=_store()):
+    store = _store()
+    uid = str(current_user.id)
+    row, owner = await _writable_doc(store, uid, parsed)
+    if not await docs.remove_document(owner, parsed, store=store, owner_only=bool(row.get("team_id"))):
         raise HTTPException(status_code=404, detail="Document not found")
+    await _team_changed(store, row.get("team_id"), id=str(parsed))
     return {"deleted": True, "id": str(parsed)}

@@ -112,7 +112,7 @@ async def _collections(store: Any, user_id: str) -> Dict[str, str]:
     lister = getattr(store, "list_collections", None)
     if lister is None:
         return {}
-    return {str(c["id"]): c["name"] for c in await lister(user_id)}
+    return {str(c["id"]): _documents.collection_label(c) for c in await lister(user_id)}
 
 
 async def _own_visible(store: Any, user_id: str, chat_id: Optional[str]) -> List[Dict[str, Any]]:
@@ -383,6 +383,12 @@ async def delete_document_text(
                 + DATA_NOTE
             )
         row = found[0]
+        if row.get("team_id"):
+            return (
+                f"Nothing was deleted: '{clean_name(row.get('filename'))}' belongs to the team "
+                f"'{clean_name(row.get('team_name'), 60)}', and team documents are removed by people "
+                "with permission from the Documents page, not by me. Tell the user."
+            )
         actual_kind, actual_coll = kind_of(row), _collection_name(row, names)
         if kind and " ".join(kind.split()).lower() != actual_kind:
             return (

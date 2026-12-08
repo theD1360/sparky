@@ -303,12 +303,14 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
                 from knowledge_graph.attachments import delete_stubs
 
                 await delete_stubs(KnowledgeRepository(db_manager), stub_ids)
+            # what they shared with a team stays with the team (rows and original files)
+            team_hashes = await kg.team_doc_hashes_for_user(user_id)
             result["document_nodes_deleted"] = await kg.delete_documents_for_user(user_id)
             result["document_collections_deleted"] = await kg.delete_collections_for_user(user_id)
             from knowledge_graph import document_files
 
             result["document_files_deleted"] = await asyncio.to_thread(
-                document_files.delete_user_files, user_id
+                document_files.delete_user_files, user_id, team_hashes
             )
         except Exception:
             logger.warning("Could not delete persona of %s", user_id, exc_info=True)

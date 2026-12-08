@@ -16,7 +16,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -115,14 +115,31 @@ def delete_original(user_id: str, doc_hash: str) -> bool:
         return False
 
 
-def delete_user_files(user_id: str) -> int:
-    """Remove the user's whole store directory; returns how many files it held."""
+def delete_user_files(user_id: str, keep: Iterable[str] = ()) -> int:
+    """Remove the user's store directory; returns how many files it held. Originals whose hash
+    is in ``keep`` (documents they shared with a team, which the team keeps) stay in place, so
+    team downloads keep resolving."""
     try:
         path = _user_dir(user_id)
     except ValueError:
         return 0
     if not path.is_dir():
         return 0
-    count = sum(1 for p in path.iterdir() if p.is_file() and not p.name.startswith(".tmp-"))
-    shutil.rmtree(path, ignore_errors=True)
-    return count
+    kept = {h for h in keep or () if isinstance(h, str)}
+    files = [p for p in path.iterdir() if p.is_file() and not p.name.startswith(".tmp-")]
+    if not kept:
+        shutil.rmtree(path, ignore_errors=True)
+        return len(files)
+    removed = 0
+    for p in path.iterdir():
+        if p.name in kept:
+            continue
+        try:
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink()
+                removed += 1 if not p.name.startswith(".tmp-") else 0
+        except OSError:
+            pass
+    return removed

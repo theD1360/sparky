@@ -43,6 +43,7 @@ const pick = (...files) => fireEvent.change(screen.getByTestId('file-input'), { 
 beforeEach(() => {
   jest.resetAllMocks();
   api.fetchDocumentCollections.mockResolvedValue([]);
+  api.fetchMyTeams.mockResolvedValue({ teams: [] });
 });
 
 test('shows a skeleton while loading', () => {
@@ -512,5 +513,31 @@ describe('chat attachments in the library', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Options for photo.png' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Open chat' }));
     expect(await screen.findByTestId('where')).toHaveTextContent('/chat/chat-3');
+  });
+});
+
+describe('team collections', () => {
+  const teamColl = { id: 'tc1', name: 'Policies', documents: 1, team_id: 't1', team_name: 'Acme' };
+  const mine = { id: 'pc1', name: 'Notes', documents: 0, team_id: null, team_name: null };
+
+  test('groups collections as Personal and per team, and badges team documents with the uploader', async () => {
+    api.fetchDocumentCollections.mockResolvedValue([mine, teamColl]);
+    api.fetchDocuments.mockResolvedValue([doc({ id: 'd9', filename: 'handbook.pdf', collection_id: 'tc1', team_id: 't1', team_name: 'Acme', uploader: 'Ann' })]);
+    renderPage();
+    expect(await screen.findByText('handbook.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Personal')).toBeInTheDocument();
+    expect(screen.getAllByText('Acme').length).toBeGreaterThan(0);
+    expect(screen.getByText('Team: Acme')).toBeInTheDocument();
+    expect(screen.getByText(/uploaded by Ann/)).toBeInTheDocument();
+  });
+
+  test('a team collection the user cannot write to has no options menu', async () => {
+    api.fetchDocumentCollections.mockResolvedValue([mine, teamColl]);
+    api.fetchDocuments.mockResolvedValue([]);
+    api.fetchMyTeams.mockResolvedValue({ teams: [{ id: 't1', name: 'Acme', my_permissions: [] }] });
+    renderPage();
+    expect(await screen.findByText('Policies')).toBeInTheDocument();
+    expect(screen.getByLabelText('Options for Notes')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Options for Policies')).not.toBeInTheDocument();
   });
 });

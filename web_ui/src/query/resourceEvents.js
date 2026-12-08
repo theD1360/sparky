@@ -9,7 +9,7 @@ import { qk } from './keys';
  * invalidates everything after each WebSocket reconnect (see App.js).
  */
 
-export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run', 'team', 'team_member', 'invite'];
+export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run', 'team', 'team_member', 'invite', 'team_collection', 'team_skill', 'team_mcp_server'];
 export const ACTIONS = ['created', 'updated', 'deleted', 'archived', 'unarchived', 'reloaded'];
 
 /** A burst of `knowledge` events (one chat can write many facts) refetches the brain map once. */
@@ -74,6 +74,17 @@ export function invalidationsFor(event, { userId } = {}) {
     case 'invite':
       if (admin) keys.push(qk.admin.invites());
       if (userId) keys.push(qk.teams(userId));
+      break;
+    // Content a team shares with its members: their documents, skills or tools change under them.
+    case 'team_collection':
+      if (admin) keys.push(qk.admin.teams());
+      if (userId) keys.push(qk.documents(userId), qk.teams(userId));
+      break;
+    case 'team_skill':
+      if (userId) keys.push(qk.skills(userId), qk.teams(userId));
+      break;
+    case 'team_mcp_server':
+      if (userId) keys.push(qk.userMcpServers(userId), qk.teams(userId));
       break;
     case 'env':
       keys.push(qk.admin.env());

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Box, Button, ButtonBase, IconButton, Menu, MenuItem, TextField, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
+import { Box, Button, ButtonBase, IconButton, Menu, MenuItem, TextField, Typography, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
 import { Add as AddIcon, MoreVert as MoreIcon } from '@mui/icons-material';
 
 export const ALL = 'all';
@@ -24,8 +24,19 @@ const itemSx = (active) => ({
  * Collection selector: a column on wide screens, a horizontally scrolling row on narrow ones (same markup).
  * `onCreate()`, `onRename(collection)` and `onDelete(collection)` open the page's dialogs.
  */
-export function CollectionsPanel({ collections, selected, onSelect, allCount, unsortedCount, onCreate, onRename, onDelete }) {
+export function CollectionsPanel({ collections, selected, onSelect, allCount, unsortedCount, onCreate, onRename, onDelete, hideUnsorted = false, canManage = () => true }) {
   const [menu, setMenu] = useState({ anchor: null, collection: null });
+  // "Personal" and one group per team, with headings only once a team's collections exist.
+  const personal = collections.filter((c) => !c.team_id);
+  const teamNames = [...new Set(collections.filter((c) => c.team_id).map((c) => c.team_id))];
+  const grouped = teamNames.length > 0;
+  const groups = [
+    { key: 'personal', label: 'Personal', items: personal },
+    ...teamNames.map((id) => {
+      const items = collections.filter((c) => c.team_id === id);
+      return { key: id, label: items[0].team_name || 'Team', items };
+    }),
+  ].filter((g) => g.items.length);
   const closeMenu = () => setMenu({ anchor: null, collection: null });
   const entry = (id, name, count, extra = null) => (
     <Box component="li" key={id} sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, minWidth: { xs: 140, md: 0 } }}>
@@ -40,17 +51,28 @@ export function CollectionsPanel({ collections, selected, onSelect, allCount, un
     <Box component="nav" aria-label="Collections" sx={{ width: { xs: '100%', md: 190 }, flexShrink: 0, minWidth: 0 }}>
       <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0, display: 'flex', flexDirection: { xs: 'row', md: 'column' }, overflowX: { xs: 'auto', md: 'visible' }, gap: 0.5 }}>
         {entry(ALL, 'All', allCount)}
-        {entry(UNSORTED, 'Unsorted', unsortedCount)}
-        {collections.map((c) =>
-          entry(
-            c.id,
-            c.name,
-            c.documents,
-            <IconButton size="small" aria-label={`Options for ${c.name}`} sx={{ color: 'text.muted' }} onClick={(e) => setMenu({ anchor: e.currentTarget, collection: c })}>
-              <MoreIcon fontSize="small" />
-            </IconButton>
-          )
-        )}
+        {hideUnsorted ? null : entry(UNSORTED, 'Unsorted', unsortedCount)}
+        {groups.map((g) => (
+          <React.Fragment key={g.key}>
+            {grouped ? (
+              <Typography component="li" sx={{ fontSize: 12, fontWeight: 600, color: 'text.muted', px: 1.25, pt: 1, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+                {g.label}
+              </Typography>
+            ) : null}
+            {g.items.map((c) =>
+              entry(
+                c.id,
+                c.name,
+                c.documents,
+                canManage(c) ? (
+                  <IconButton size="small" aria-label={`Options for ${c.name}`} sx={{ color: 'text.muted' }} onClick={(e) => setMenu({ anchor: e.currentTarget, collection: c })}>
+                    <MoreIcon fontSize="small" />
+                  </IconButton>
+                ) : null
+              )
+            )}
+          </React.Fragment>
+        ))}
       </Box>
       <Button size="small" color="inherit" startIcon={<AddIcon />} onClick={onCreate} sx={{ mt: 0.5, color: 'text.muted', textTransform: 'none', fontWeight: 400, '&:hover': { bgcolor: 'surface.hover' } }}>
         New collection
@@ -67,8 +89,9 @@ export function CollectionsPanel({ collections, selected, onSelect, allCount, un
  * Create (collection null) or rename. `onSubmit(name)` returns a promise; a rejection's `detail`
  * (409 duplicate or reserved name) is shown under the field and the dialog stays open.
  */
-export function CollectionDialog({ open, collection, onSubmit, onClose }) {
+export function CollectionDialog({ open, collection, onSubmit, onClose, teams = [], defaultTeamId = '' }) {
   const [name, setName] = useState('');
+  const [teamId, setTeamId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [seen, setSeen] = useState(null);
@@ -76,6 +99,7 @@ export function CollectionDialog({ open, collection, onSubmit, onClose }) {
   if (key !== seen) {
     setSeen(key);
     setName(collection ? collection.name : '');
+    setTeamId(collection ? '' : defaultTeamId);
     setError('');
   }
   const trimmed = name.trim();
@@ -85,7 +109,7 @@ export function CollectionDialog({ open, collection, onSubmit, onClose }) {
     setBusy(true);
     setError('');
     try {
-      await onSubmit(trimmed);
+      await onSubmit(trimmed, teamId || null);
       onClose();
     } catch (err) {
       setError((err && (err.detail || err.message)) || 'Could not save the collection.');
@@ -108,6 +132,15 @@ export function CollectionDialog({ open, collection, onSubmit, onClose }) {
             error={Boolean(error)}
             helperText={error || ' '}
           />
+          {!collection && teams.length > 0 ? (
+            <TextField select fullWidth margin="dense" label="For" value={teamId} onChange={(e) => setTeamId(e.target.value)} SelectProps={{ native: true }}
+              helperText={teamId ? 'Every member of the team can read, search and cite its documents.' : ' '}>
+              <option value="">Personal (only you)</option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>{`Team: ${t.name}`}</option>
+              ))}
+            </TextField>
+          ) : null}
         </DialogContent>
         <DialogActions>
           <Button variant="outlined" onClick={onClose} disabled={busy}>Cancel</Button>

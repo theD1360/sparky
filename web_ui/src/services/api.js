@@ -456,17 +456,25 @@ export const searchDocuments = async (q, { k = 10, mode = 'hybrid', collectionId
     fallback: 'Search failed',
   });
 
-/** Collections: [{ id, name, documents, created_at }]. Unsorted (collection_id null) is not a collection. */
+/**
+ * Collections: [{ id, name, documents, created_at, team_id, team_name }], your own first, then those of your
+ * teams (team_id / team_name set). Unsorted (collection_id null) is not a collection.
+ */
 export const fetchDocumentCollections = async () =>
   apiRequest(`${DOCUMENTS}/collections`, { fallback: 'Failed to load collections' });
 
-export const createDocumentCollection = async (name) =>
-  apiRequest(`${DOCUMENTS}/collections`, { method: 'POST', body: { name }, fallback: 'Could not create the collection' });
+/** `teamId` creates the collection for that team (needs team.documents.write there); omitted = your own. */
+export const createDocumentCollection = async (name, teamId = null) =>
+  apiRequest(`${DOCUMENTS}/collections`, {
+    method: 'POST',
+    body: teamId ? { name, team_id: teamId } : { name },
+    fallback: 'Could not create the collection',
+  });
 
 export const renameDocumentCollection = async (id, name) =>
   apiRequest(`${DOCUMENTS}/collections/${encodeURIComponent(id)}`, { method: 'PATCH', body: { name }, fallback: 'Could not rename the collection' });
 
-/** Resolves with { deleted, id, moved }: its documents become Unsorted. */
+/** Resolves with { deleted, id, moved } (its documents become Unsorted); a team's collection is deleted WITH its documents ({ documents_deleted }). */
 export const deleteDocumentCollection = async (id) =>
   apiRequest(`${DOCUMENTS}/collections/${encodeURIComponent(id)}`, { method: 'DELETE', fallback: 'Could not delete the collection' });
 
@@ -535,8 +543,10 @@ const SKILLS = '/api/skills';
 export const fetchSkills = async () => apiRequest(SKILLS, { fallback: 'Failed to load skills' });
 
 /** One skill: the list item plus `skill_md` (text) and `file_list: [{ path, size }]`. */
-export const fetchSkill = async (source, name) =>
-  apiRequest(`${SKILLS}/${encodeURIComponent(source)}/${encodeURIComponent(name)}`, { fallback: 'Failed to load the skill' });
+export const fetchSkill = async (source, name, teamId = null) =>
+  apiRequest(`${SKILLS}/${encodeURIComponent(source)}/${encodeURIComponent(name)}${teamId ? `?team_id=${encodeURIComponent(teamId)}` : ''}`, {
+    fallback: 'Failed to load the skill',
+  });
 
 function skillRequest(input, fallback) {
   if (input && input.file) {
@@ -869,6 +879,52 @@ export const createTeamInvite = async (id, body) =>
 
 export const revokeTeamInvite = async (id, inviteId) =>
   apiRequest(`${teamPath(id)}/invites/${enc(inviteId)}`, { method: 'DELETE', fallback: 'Failed to revoke invitation' });
+
+/** What a team shares: { collections, documents, skills, mcp_servers } counts (what deleting the team removes). */
+export const fetchTeamSharing = async (id) => apiRequest(`${teamPath(id)}/sharing`, { fallback: 'Failed to load the team' });
+
+/** The team's document collections: [{ id, name, documents, team_id, team_name }]. */
+export const fetchTeamCollections = async (id) =>
+  apiRequest(`${teamPath(id)}/collections`, { fallback: 'Failed to load the team documents' });
+
+/** Team skills (any member reads; team.skills.manage changes them). Same shapes as the personal /api/skills. */
+export const fetchTeamSkills = async (id) => apiRequest(`${teamPath(id)}/skills`, { fallback: 'Failed to load the team skills' });
+
+export const fetchTeamSkill = async (id, name) =>
+  apiRequest(`${teamPath(id)}/skills/${enc(name)}`, { fallback: 'Failed to load the skill' });
+
+export const previewTeamSkill = async (id, input) =>
+  apiRequest(`${teamPath(id)}/skills/import`, skillRequest(input, 'Could not read the skill'));
+
+/** Saves a reviewed skill for the team, switched off. */
+export const saveTeamSkill = async (id, input) =>
+  apiRequest(`${teamPath(id)}/skills`, skillRequest(input, 'Could not save the skill'));
+
+export const updateTeamSkill = async (id, name, body) =>
+  apiRequest(`${teamPath(id)}/skills/${enc(name)}`, { method: 'PUT', body, fallback: 'Could not save the skill' });
+
+/** `flags`: { enabled?, allow_unattended? }. */
+export const patchTeamSkill = async (id, name, flags) =>
+  apiRequest(`${teamPath(id)}/skills/${enc(name)}`, { method: 'PATCH', body: flags, fallback: 'Could not change the skill' });
+
+export const deleteTeamSkill = async (id, name) =>
+  apiRequest(`${teamPath(id)}/skills/${enc(name)}`, { method: 'DELETE', fallback: 'Could not delete the skill' });
+
+/**
+ * Team MCP servers: { servers: [{ name, url, description, has_bearer_token, bearerToken: '***', headers: { k: '***' } }] }.
+ * Secrets are write-only: the server never returns them. On an update, send '***' back to keep a stored value.
+ */
+export const fetchTeamMcpServers = async (id) =>
+  apiRequest(`${teamPath(id)}/mcp/servers`, { fallback: 'Failed to load the team MCP servers' });
+
+export const createTeamMcpServer = async (id, body) =>
+  apiRequest(`${teamPath(id)}/mcp/servers`, { method: 'POST', body, fallback: 'Failed to add the MCP server' });
+
+export const updateTeamMcpServer = async (id, name, body) =>
+  apiRequest(`${teamPath(id)}/mcp/servers/${enc(name)}`, { method: 'PUT', body, fallback: 'Failed to save the MCP server' });
+
+export const deleteTeamMcpServer = async (id, name) =>
+  apiRequest(`${teamPath(id)}/mcp/servers/${enc(name)}`, { method: 'DELETE', fallback: 'Failed to remove the MCP server' });
 
 /** Admin: every team, server settings and site invitations. */
 export const fetchAdminTeams = async () => apiRequest('/api/admin/teams', { fallback: 'Failed to load teams' });

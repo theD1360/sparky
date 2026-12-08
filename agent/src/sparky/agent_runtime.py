@@ -243,7 +243,7 @@ def build_backend(mode: Optional[str] = None) -> Optional[Any]:
     # The catch-all "/" route is also what lets FilesystemPermission rules be
     # used together with `execute` (see build_permissions).
     routes: dict[str, Any] = {prefix: StateBackend() for prefix in _ARTIFACT_ROUTES}
-    routes.update(_skill_routes())  # /skills/built-in|server|user/: read-only
+    routes.update(_skill_routes())  # /skills/built-in|server|team|user/: read-only
     routes["/"] = default
     return CompositeBackend(default=default, routes=routes)
 

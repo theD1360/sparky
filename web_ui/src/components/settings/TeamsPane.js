@@ -7,7 +7,7 @@ import { errorText, LoadError, Loading } from '../admin/adminUi';
 import TeamDetail from '../teams/TeamDetail';
 
 /** Settings → Teams: the teams you belong to, with a detail view for members and invitations. */
-export default function TeamsPane({ enabled = true }) {
+export default function TeamsPane({ enabled = true, onOpenDocuments }) {
   const query = useMyTeams({ enabled });
   const create = useCreateTeam();
   const [openId, setOpenId] = useState(null);
@@ -28,7 +28,7 @@ export default function TeamsPane({ enabled = true }) {
     }
   };
 
-  if (openId) return <TeamDetail teamId={openId} onBack={() => setOpenId(null)} onGone={() => setOpenId(null)} />;
+  if (openId) return <TeamDetail teamId={openId} onBack={() => setOpenId(null)} onGone={() => setOpenId(null)} onOpenDocuments={onOpenDocuments} />;
 
   return (
     <Box sx={{ pt: 2 }}>

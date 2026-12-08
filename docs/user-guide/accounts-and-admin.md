@@ -73,6 +73,10 @@ The same limits that apply to site roles apply inside a team:
 
 Who may create teams is a server setting: **Everyone** (the default) or **Admins only** (needs `teams.manage`).
 
+### What a team shares
+
+On a team's page, the **Documents**, **Skills** and **MCP servers** tabs show what the team shares. Every member can read them. Changing them needs **team.documents.write**, **team.skills.manage** or **team.mcp.manage**. What you can see follows your membership, so joining, leaving, being removed or the team being deleted changes your documents, skills and tools straight away. Deleting a team deletes everything it shares. See [Documents](documents.md#team-documents), [Skills](skills.md#team-skills) and [Settings](settings.md#tools).
+
 ## Invitations
 
 An invitation is a link, `/invite/<token>`, that is valid until it expires (7 days by default, 30 at most), is revoked or reaches its maximum number of uses. Opening it shows who invited you and to which team. If you are signed in, **Accept invitation** joins the team with the invitation's role (nothing changes if you are already a member). If you are not, **Create an account** registers you with the invitation, and **Log in** returns you to the invitation afterwards. An invitation to the server only (no team) is for new accounts: accepting it while signed in changes nothing.

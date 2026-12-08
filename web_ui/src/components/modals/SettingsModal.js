@@ -620,7 +620,15 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
 
   const renderConnectedApps = () => <ConnectedAppsPane enabled={isOpen && currentTab === CONNECTED_APPS_TAB} />;
 
-  const renderTeams = () => <TeamsPane enabled={isOpen && currentTab === TEAMS_TAB} />;
+  const renderTeams = () => (
+    <TeamsPane
+      enabled={isOpen && currentTab === TEAMS_TAB}
+      onOpenDocuments={(teamId) => {
+        onClose();
+        navigate(`/documents?team=${encodeURIComponent(teamId)}`);
+      }}
+    />
+  );
 
   const panes = [renderGeneral, renderAppearance, renderTools, renderSkills, renderConnectedApps, renderTeams, renderPrivacy];
 

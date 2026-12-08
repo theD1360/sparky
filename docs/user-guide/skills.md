@@ -47,6 +47,12 @@ The administrator can also turn a built-in or server skill **off for everyone**.
 
 When two sources have a skill with the same name, the later source wins for you: yours over server, server over built-in. Your skill replaces the other one only for you. The list says so on both rows. An administrator can turn this off with `SPARKY_SKILLS_USER_OVERRIDE=false`.
 
+## Team skills
+
+A team manager (permission **team.skills.manage**) can add skills in **Settings, Teams**, on the team's **Skills** tab. A new team skill is switched off; the manager switches it on for the whole team. Members see team skills in **Settings, Skills** under **Team**, read-only, with the team's name.
+
+Order of precedence: your own skill, then a team skill, then a server skill, then a built-in one. If two of your teams have a skill with the same name, the team that comes first alphabetically wins, and the other one shows a note saying so. Slash commands follow the same order.
+
 ## Manage skills in Settings
 
 Open **Settings**, then **Skills**. The list has the groups **Built-in**, **Server** (when the administrator added some) and **Yours**. Each row shows the name, the description and where the skill came from, with a switch on the right.

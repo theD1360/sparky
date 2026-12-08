@@ -35,6 +35,7 @@ This section lists the tools Sparky can use and the MCP servers they come from.
 
 - **Built into Sparky** lists Sparky's own tools, such as memory, documents, schedules and the workspace file tools. Choose **Sparky's own tools** to see them.
 - **System servers** are set by an administrator in `agent/mcp.json` or on the [admin page](accounts-and-admin.md#mcp-servers). They are always on and you cannot change them here.
+- **Team servers** are MCP servers your teams share. They are read-only here and show the team's name. Their tools are named `team:<team>:<server>`. A team manager (permission **team.mcp.manage**) adds them in **Settings, Teams**, on the team's **MCP servers** tab. Tokens and headers are write-only: nobody can read them back. Your tools update when you join or leave a team.
 - **Your servers** are remote MCP servers that are yours alone. Only remote servers by URL are allowed; a personal server cannot start a local command.
 
 Each server row has a status dot and a summary on the right:

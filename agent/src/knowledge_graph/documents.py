@@ -42,7 +42,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from knowledge_graph import document_files as _files
 
@@ -218,6 +218,10 @@ def parse_document(filename: str, data: bytes) -> str:
 
 
 # -- chunking ---------------------------------------------------------------------
+
+
+# keys of a document's provenance that only the ingest code sets
+RESERVED_PROVENANCE = frozenset({"collection_id", "doc_hash", "origin", "source", "team_id"})
 
 
 @dataclass(frozen=True)
@@ -409,6 +413,7 @@ async def ingest_document(
     chunk_kind: Optional[str] = None,
     extra_provenance: Optional[Dict[str, Any]] = None,
     allow_empty: bool = False,
+    team_write_ok: bool = False,
 ) -> IngestResult:
     """Parse, chunk, embed and store one file for ``user_id``.
 
@@ -454,8 +459,11 @@ async def ingest_document(
             int(existing.get("chunks") or 0), int(existing.get("chars") or 0),
             collection_id=prov.get("collection_id") or None,
         )
-    if collection_id and await store.get_collection(user_id, uuid.UUID(str(collection_id))) is None:
-        raise CollectionNotFound("collection not found")
+    if collection_id:
+        found = await store.get_collection(user_id, uuid.UUID(str(collection_id)))
+        # a team's collection only when the caller has already checked team.documents.write
+        if found is None or (found.get("team_id") and not team_write_ok):
+            raise CollectionNotFound("collection not found")
 
     if parsed_text is not None:
         text = parsed_text
@@ -499,7 +507,8 @@ async def ingest_document(
             if source == "chat_upload":
                 provenance["chat_ids"] = [base]
     if extra_provenance:
-        provenance.update(extra_provenance)
+        # filing is decided above, never by a caller's extras
+        provenance.update({k: v for k, v in extra_provenance.items() if k not in RESERVED_PROVENANCE})
     # the original goes to disk BEFORE the transaction; it is dropped again on any outcome
     # that leaves no document row pointing at it
     stored = await _keep_original(user_id, doc_hash, data)
@@ -551,11 +560,18 @@ async def _drop_unreferenced(user_id: str, doc_hash: str, store: Any) -> None:
         logger.warning("could not clean up an unreferenced original", exc_info=True)
 
 
-async def remove_document(user_id: str, doc_id: Any, *, store: Any) -> bool:
-    """Delete one of the caller's documents, its passages and its original file. Deleting a
-    plan (its current version) deletes every version of it; deleting a proposed edit or an
-    older version deletes only that version."""
-    doc = await store.get_document(user_id, doc_id)
+async def remove_document(
+    user_id: str, doc_id: Any, *, store: Any, owner_only: bool = False
+) -> bool:
+    """Delete one document of ``user_id`` (the UPLOADER, for a team document a teammate with
+    ``team.documents.write`` removes: the route authorises, then passes the uploader here with
+    ``owner_only``), its passages and its original file. Deleting a plan (its current version)
+    deletes every version of it; deleting a proposed edit or an older version deletes only that
+    version."""
+    doc = await (
+        store.get_document(user_id, doc_id, owner_only=True) if owner_only
+        else store.get_document(user_id, doc_id)
+    )
     if doc is None:
         return False
     versions = [doc]
@@ -589,6 +605,13 @@ def min_similarity() -> float:
 def default_search_mode() -> str:
     mode = (os.getenv("SPARKY_DOCUMENT_SEARCH_MODE") or "hybrid").strip().lower()
     return mode if mode in ("vector", "hybrid") else "hybrid"
+
+
+def collection_label(c: Dict[str, Any]) -> str:
+    """How a collection is named to the model and in citations: ``Team / Name`` for a team's
+    (so the team shows up in results), the plain name for a personal one."""
+    team = " ".join(str(c.get("team_name") or "").split())
+    return f"{team} / {c['name']}" if team else str(c["name"])
 
 
 def format_hits(hits: Sequence[dict], collection_names: Optional[Dict[str, str]] = None) -> str:
@@ -655,14 +678,24 @@ async def search_documents(
         names: Dict[str, str] = {}
         lister = getattr(store, "list_collections", None)
         if lister is not None:
-            names = {str(c["id"]): c["name"] for c in await lister(user_id)}
+            colls = await lister(user_id)
+            names = {str(c["id"]): collection_label(c) for c in colls}
+            plain = [(str(c["id"]), c["name"]) for c in colls if not c.get("team_id")]
+            team_plain = [(str(c["id"]), c["name"]) for c in colls if c.get("team_id")]
+        else:
+            plain, team_plain = [], []
         scope: Optional[str] = None
         wanted = " ".join((collection or "").split())
         if wanted:
             if wanted.lower() == "unsorted":
                 scope = "unsorted"
             else:
-                scope = next((i for i, n in names.items() if n.lower() == wanted.lower()), None)
+                scope = next((i for i, n in plain if n.lower() == wanted.lower()), None) or next(
+                    (i for i, n in names.items() if n.lower() == wanted.lower()), None
+                )
+                if scope is None:  # a team collection by its plain name, when only one has it
+                    same = [i for i, n in team_plain if n.lower() == wanted.lower()]
+                    scope = same[0] if len(same) == 1 else None
                 if scope is None:
                     listing = ", ".join([*sorted(names.values(), key=str.lower), "Unsorted"])
                     return (
@@ -688,6 +721,28 @@ async def search_documents(
 
 # -- documents Sparky writes ------------------------------------------------------------
 
+
+async def team_documents_writer(user_id: str, team_id: str) -> bool:
+    """Does the user hold ``team.documents.write`` in this team (``teams.manage`` holders do
+    everywhere)? A failing lookup is a no."""
+    try:
+        from database.database import get_database_manager
+        from services.permissions import resolve_site_permissions
+        from services.teams import get_membership, resolve_team_permissions
+
+        manager = get_database_manager()
+        if not manager.engine:
+            await manager.connect()
+        async with manager.get_session() as db:
+            if await get_membership(db, team_id, user_id) is None:
+                return False  # the agent only writes where the user can also read
+            granted = await resolve_team_permissions(db, user_id, team_id)
+            return "team.documents.write" in granted
+    except Exception:
+        logger.warning("team permission lookup failed", exc_info=True)
+        return False
+
+
 ARTIFACTS_COLLECTION = "Artifacts"
 MAX_GENERATED_CHARS = 200_000
 MAX_TITLE_CHARS = 120
@@ -709,9 +764,12 @@ async def save_generated_document(
     store: Any,
     embed_batch: Callable[[List[str]], List[List[float]]],
     delegate: bool = False,
+    can_write_team: Optional[Callable[[str, str], Awaitable[bool]]] = None,
 ) -> str:
     """Store markdown Sparky wrote as a ``generated`` document (reviewed = false). Returns a
-    message for the model; never raises."""
+    message for the model; never raises. ``collection`` may name a team's collection
+    (``Team / Name``, or its plain name when unambiguous) only when ``can_write_team(user_id,
+    team_id)`` says the user holds ``team.documents.write`` there."""
     if not user_id:
         return "Error: there is no user in this run, so there is nowhere to save a document."
     if delegate:
@@ -730,14 +788,27 @@ async def save_generated_document(
             wanted = ""  # the default collection by name: create it on first use too
         if wanted and wanted.lower() != "unsorted":
             colls = await store.list_collections(user_id)
-            match = next((c for c in colls if c["name"].lower() == wanted.lower()), None)
+            match = next(
+                (c for c in colls if not c.get("team_id") and c["name"].lower() == wanted.lower()), None
+            ) or next((c for c in colls if collection_label(c).lower() == wanted.lower()), None)
             if match is None:
-                listing = ", ".join(sorted((c["name"] for c in colls), key=str.lower)) or "none yet"
+                same = [c for c in colls if c.get("team_id") and c["name"].lower() == wanted.lower()]
+                match = same[0] if len(same) == 1 else None
+            if match is not None and match.get("team_id"):
+                check = can_write_team or team_documents_writer
+                if not await check(user_id, str(match["team_id"])):
+                    return (
+                        f"Error: the user may read the team collection '{collection_label(match)}' but "
+                        "does not have permission to add documents to it. Nothing was saved; "
+                        "use one of their own collections."
+                    )
+            if match is None:
+                listing = ", ".join(sorted((collection_label(c) for c in colls), key=str.lower)) or "none yet"
                 return (
                     f"Error: there is no collection named '{wanted[:60]}'. The user's collections: "
                     f"{listing}. Nothing was saved; use one of these names or leave it empty."
                 )
-            cid, cname = str(match["id"]), match["name"]
+            cid, cname = str(match["id"]), collection_label(match)
         elif wanted:
             cid, cname = None, "Unsorted"
         else:
@@ -746,7 +817,7 @@ async def save_generated_document(
         filename = slugify_title(title)
         result = await ingest_document(
             user_id, filename, content.encode("utf-8"), store=store, embed_batch=embed_batch,
-            collection_id=cid, source="generated", thread_id=thread_id,
+            collection_id=cid, source="generated", thread_id=thread_id, team_write_ok=True,
         )
     except DocumentError as e:
         return f"Error: could not save the document ({e})."

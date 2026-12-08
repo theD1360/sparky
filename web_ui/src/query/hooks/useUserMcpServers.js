@@ -29,6 +29,8 @@ export function useUserMcpServers({ enabled = true } = {}) {
     ...query,
     system: (data && data.system) || EMPTY,
     extra: (data && data.extra) || EMPTY,
+    /** Servers shared by the user's teams (read-only here; managed under Teams). */
+    team: (data && data.team) || EMPTY,
     builtinTools: (data && data.builtin_tools) || EMPTY,
   };
 }

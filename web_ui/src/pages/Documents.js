@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Link as RouterLink, useNavigate } from 'react-router-dom';
+import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
 import FileTile from '../components/documents/FileTile';
 import {
   Alert,
@@ -37,7 +37,8 @@ import {
   TuneOutlined as TuneIcon,
   UploadFileOutlined as UploadIcon,
 } from '@mui/icons-material';
-import { OriginLabel } from '../components/documents/OriginBadges';
+import { OriginLabel, TeamBadge } from '../components/documents/OriginBadges';
+import { useMyTeams } from '../query/hooks/useTeams';
 import { ConfirmDialog } from '../components/common';
 import { announce } from '../components/chat/announce';
 import { CollectionsPanel, CollectionDialog, ALL, UNSORTED } from '../components/documents/CollectionsPanel';
@@ -192,8 +193,28 @@ function Documents() {
   const [rowMenu, setRowMenu] = useState({ anchor: null, doc: null });
   const [moveDocTarget, setMoveDocTarget] = useState(null);
   const [moveTo, setMoveTo] = useState('');
-
-  const collectionName = (id) => (id ? (collections.find((c) => c.id === id) || {}).name || '' : 'Unsorted');
+  const [params, setParams] = useSearchParams();
+  const { teams } = useMyTeams();
+  // Teams where the viewer may add and change documents; a team's collection is read-only for everyone else.
+  const writableTeams = teams.filter((t) => (t.my_permissions || []).includes('team.documents.write'));
+  const writableTeamIds = new Set(writableTeams.map((t) => t.id));
+  const canWrite = (item) => !item || !item.team_id || writableTeamIds.has(item.team_id);
+  const teamFilter = params.get('team') || '';
+  const teamFilterName = teamFilter ? (teams.find((t) => t.id === teamFilter) || {}).name || 'this team' : '';
+  const inTeamFilter = (item) => !teamFilter || item.team_id === teamFilter;
+  const clearTeamFilter = () => {
+    const next = new URLSearchParams(params);
+    next.delete('team');
+    setParams(next, { replace: true });
+  };
+  const shownCollections = collections.filter(inTeamFilter);
+  const collectionById = (id) => collections.find((c) => c.id === id);
+  const collectionName = (id) => {
+    if (!id) return 'Unsorted';
+    const c = collectionById(id);
+    if (!c) return '';
+    return c.team_name ? `${c.team_name} / ${c.name}` : c.name;
+  };
   const scopeId = selected === ALL ? undefined : selected;
   const scopeLabel = selected === ALL ? 'all documents' : selected === UNSORTED ? 'Unsorted' : collectionName(selected) || 'this collection';
   const uploadTarget = selected === ALL || selected === UNSORTED ? '' : selected;
@@ -203,7 +224,7 @@ function Documents() {
     origin === 'all' ||
     (origin === 'plan' ? d.kind === 'plan' : origin === 'generated' ? d.source === 'generated' : origin === 'chat_upload' ? d.source === 'chat_upload' : d.source !== 'generated' && d.source !== 'chat_upload');
   const inScope = (d) =>
-    inOrigin(d) && (selected === ALL || (selected === UNSORTED ? !d.collection_id : d.collection_id === selected));
+    inOrigin(d) && inTeamFilter(d) && (selected === ALL || (selected === UNSORTED ? !d.collection_id : d.collection_id === selected));
   const scopedDocuments = documents.filter(inScope);
   const selectCollection = (id) => {
     setSelected(id);
@@ -293,10 +314,12 @@ function Documents() {
     }
     setDeleteTarget(null);
   };
-  const submitCollection = (name) =>
+  const submitCollection = (name, teamId) =>
     collectionDialog.collection
       ? renameCollection.mutateAsync({ id: collectionDialog.collection.id, name })
-      : createCollection.mutateAsync(name);
+      : teamId
+        ? createCollection.mutateAsync({ name, teamId })
+        : createCollection.mutateAsync(name);
   const download = async (doc) => {
     setActionError('');
     try {
@@ -389,11 +412,13 @@ function Documents() {
 
         <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: { xs: 1.5, md: 3 }, alignItems: { md: 'flex-start' } }}>
           <CollectionsPanel
-            collections={collections}
+            collections={shownCollections}
             selected={selected}
             onSelect={selectCollection}
-            allCount={documents.length}
-            unsortedCount={documents.filter((d) => !d.collection_id).length}
+            allCount={documents.filter(inTeamFilter).length}
+            unsortedCount={teamFilter ? 0 : documents.filter((d) => !d.collection_id).length}
+            hideUnsorted={Boolean(teamFilter)}
+            canManage={canWrite}
             onCreate={() => setCollectionDialog({ open: true, collection: null })}
             onRename={(c) => setCollectionDialog({ open: true, collection: c })}
             onDelete={setDeleteTarget}
@@ -586,9 +611,11 @@ function Documents() {
                           </Typography>
                           <Typography noWrap sx={{ fontSize: 12, color: 'text.muted' }}>
                             {`${doc.chunks} ${doc.chunks === 1 ? 'passage' : 'passages'} · ${typeof doc.bytes === 'number' ? formatBytes(doc.bytes) : `${formatChars(doc.chars)} characters`} · ${formatUploaded(doc.uploaded_at)}`}
+                            {doc.team_id ? ` · uploaded by ${doc.uploader || 'deleted user'}` : ''}
                           </Typography>
                         </Box>
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexShrink: 0, minWidth: 0 }}>
+                          <TeamBadge item={doc} />
                           <OriginLabel item={doc} />
                           {selected === ALL && (
                             <Typography noWrap sx={{ fontSize: 12.5, color: 'text.muted', maxWidth: 110, display: { xs: 'none', sm: 'block' } }}>
@@ -648,7 +675,7 @@ function Documents() {
             </MenuItem>
           </span>
         </Tooltip>
-        {rowMenu.doc && rowMenu.doc.source === 'generated' && rowMenu.doc.kind !== 'plan' && (
+        {rowMenu.doc && canWrite(rowMenu.doc) && rowMenu.doc.source === 'generated' && rowMenu.doc.kind !== 'plan' && (
           <MenuItem
             onClick={() => {
               const d = rowMenu.doc;
@@ -681,55 +708,92 @@ function Documents() {
             Open chat
           </MenuItem>
         )}
-        <MenuItem
-          onClick={() => {
-            const d = rowMenu.doc;
-            setRowMenu({ anchor: null, doc: null });
-            setMoveTo(d.collection_id || '');
-            setMoveDocTarget(d);
-          }}
-        >
-          Move to…
-        </MenuItem>
-        <Divider />
-        <MenuItem
-          sx={{ color: 'error.main' }}
-          onClick={() => {
-            const d = rowMenu.doc;
-            setRowMenu({ anchor: null, doc: null });
-            setDeleteDoc(d);
-          }}
-        >
-          Delete
-        </MenuItem>
+        {rowMenu.doc && canWrite(rowMenu.doc) && (
+          <MenuItem
+            onClick={() => {
+              const d = rowMenu.doc;
+              setRowMenu({ anchor: null, doc: null });
+              setMoveTo(d.collection_id || '');
+              setMoveDocTarget(d);
+            }}
+          >
+            Move to…
+          </MenuItem>
+        )}
+        {rowMenu.doc && canWrite(rowMenu.doc) && <Divider />}
+        {rowMenu.doc && canWrite(rowMenu.doc) && (
+          <MenuItem
+            sx={{ color: 'error.main' }}
+            onClick={() => {
+              const d = rowMenu.doc;
+              setRowMenu({ anchor: null, doc: null });
+              setDeleteDoc(d);
+            }}
+          >
+            Delete
+          </MenuItem>
+        )}
       </Menu>
 
       <Dialog open={Boolean(moveDocTarget)} onClose={() => setMoveDocTarget(null)} maxWidth="xs" fullWidth>
         <DialogTitle>{moveDocTarget ? `Move "${moveDocTarget.filename}"` : 'Move document'}</DialogTitle>
         <DialogContent>
           <TextField select fullWidth margin="dense" label="Collection" value={moveTo} onChange={(e) => setMoveTo(e.target.value)} SelectProps={{ native: true }}>
+            {/* a team's document can only go back to Unsorted / personal collections by the person who uploaded it (the server enforces it) */}
             <option value="">Unsorted</option>
-            {collections.map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
+            <optgroup label="Personal">
+              {collections.filter((c) => !c.team_id).map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </optgroup>
+            {writableTeams.map((t) => {
+              const own = collections.filter((c) => c.team_id === t.id);
+              return own.length ? (
+                <optgroup key={t.id} label={t.name}>
+                  {own.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </optgroup>
+              ) : null;
+            })}
           </TextField>
+          {(() => {
+            const target = collectionById(moveTo);
+            const sharing = target && target.team_id && !(moveDocTarget && moveDocTarget.team_id === target.team_id);
+            return sharing ? (
+              <Alert severity="warning" sx={{ mt: 1 }}>
+                {`This shares "${moveDocTarget ? moveDocTarget.filename : 'the document'}" with every member of ${target.team_name}. They can read, search and cite it, and anyone with the team's document permission can change or delete it.`}
+              </Alert>
+            ) : null;
+          })()}
         </DialogContent>
         <DialogActions>
           <Button variant="outlined" onClick={() => setMoveDocTarget(null)}>Cancel</Button>
-          <Button variant="contained" onClick={confirmMove} disabled={moveDoc.isPending}>Move</Button>
+          <Button variant="contained" onClick={confirmMove} disabled={moveDoc.isPending}>
+            {(() => {
+              const target = collectionById(moveTo);
+              return target && target.team_id && !(moveDocTarget && moveDocTarget.team_id === target.team_id) ? 'Share and move' : 'Move';
+            })()}
+          </Button>
         </DialogActions>
       </Dialog>
 
       <CollectionDialog
         open={collectionDialog.open}
         collection={collectionDialog.collection}
+        teams={writableTeams}
+        defaultTeamId={teamFilter && writableTeamIds.has(teamFilter) ? teamFilter : ''}
         onSubmit={submitCollection}
         onClose={() => setCollectionDialog((d) => ({ ...d, open: false }))}
       />
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={deleteTarget ? `Delete "${deleteTarget.name}"?` : 'Delete collection?'}
-        message="The documents in it are not deleted: they move to Unsorted."
+        message={
+          deleteTarget && deleteTarget.team_id
+            ? `This deletes the collection and its ${deleteTarget.documents} ${deleteTarget.documents === 1 ? 'document' : 'documents'} (with the original files) for everyone in ${deleteTarget.team_name}. This can't be undone.`
+            : 'The documents in it are not deleted: they move to Unsorted.'
+        }
         confirmLabel="Delete"
         destructive
         busy={deleteCollection.isPending}

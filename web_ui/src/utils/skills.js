@@ -1,6 +1,6 @@
 /** Helpers for the skills screens. */
 
-export const SOURCE_LABELS = { 'built-in': 'Built-in', server: 'Server', user: 'Yours' };
+export const SOURCE_LABELS = { 'built-in': 'Built-in', server: 'Server', team: 'Team', user: 'Yours' };
 
 /**
  * Splits a SKILL.md into its YAML frontmatter and its markdown body, so the body can be rendered as
@@ -37,6 +37,7 @@ export function splitSourceRef(ref) {
  */
 export function originLabel(skill, chatNames = {}) {
   if (!skill) return '';
+  if (skill.source === 'team') return skill.team_name ? `Team: ${skill.team_name}` : 'Team';
   if (skill.source !== 'user') return SOURCE_LABELS[skill.source] || skill.source;
   if (skill.origin === 'upload') return skill.source_ref ? `Uploaded from ${skill.source_ref}` : 'Uploaded';
   if (skill.origin === 'editor') return 'Written here';
@@ -52,7 +53,7 @@ export function originLabel(skill, chatNames = {}) {
   return 'Yours';
 }
 
-const OVERRIDER = { user: 'your own', server: 'the server', 'built-in': 'the built-in' };
+const OVERRIDER = { user: 'your own', team: 'a team', server: 'the server', 'built-in': 'the built-in' };
 
 /**
  * One line saying why a skill is not in Sparky's list although it is switched on, or (for your own
@@ -61,6 +62,9 @@ const OVERRIDER = { user: 'your own', server: 'the server', 'built-in': 'the bui
 export function skillNote(skill, all = []) {
   if (!skill) return '';
   if (skill.refused) return 'Not used: an admin does not allow replacing a built-in or server skill';
+  if (skill.enabled && skill.conflict_with) {
+    return `Not used: the ${skill.conflict_with} team has a skill of the same name, and teams are ordered alphabetically`;
+  }
   if (skill.enabled && skill.overridden_by) {
     return `Replaced by ${OVERRIDER[skill.overridden_by] || skill.overridden_by} skill of the same name`;
   }

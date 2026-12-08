@@ -23,6 +23,7 @@ from middleware.auth_middleware import (
     require_team_permission,
 )
 from services import permissions as perm
+from services import team_mcp, team_sync
 from services import teams as ts
 from services.live_permissions import refresh_cached_permissions
 from services.permissions import SCOPE_TEAM
@@ -316,9 +317,15 @@ async def delete_team(
 ):
     team = await _get_team(db, team_id)
     members = await ts.team_member_ids(db, team_id)
+    had_servers = await team_mcp.count(team_id) > 0
+    # its collections, their documents and originals go with it (the skills and MCP servers are
+    # removed by the foreign key cascade)
+    removed = await team_sync.delete_team_content(team_id)
     await db.delete(team)
     await db.commit()
+    await team_sync.membership_changed(team_id, members, reload=had_servers)
     await _announce("team", "deleted", team_id, members)
+    logger.info("Team %s deleted with %s", team_id, removed)
     return {"message": "Team deleted successfully", "team_id": team_id}
 
 
@@ -362,6 +369,7 @@ async def add_member(
     await ts.ensure_can_give_team_role(db, actor.id, team_id, role)
     if not await ts.add_member(db, team_id, target.id, role.id):
         raise _bad(f"{target.username} is already in this team", status.HTTP_409_CONFLICT)
+    await team_sync.membership_changed(team_id, [target.id])
     await _announce("team_member", "created", team_id, await ts.team_member_ids(db, team_id), id=target.id)
     await _announce("team", "updated", team_id, [target.id], admin=False)
     return {"user_id": target.id, "username": target.username, "role_id": role.id, "role_name": role.name}
@@ -417,6 +425,7 @@ async def remove_member(
     remaining = [u for u in await ts.team_member_ids(db, team_id)]
     await db.delete(member)
     await db.commit()
+    await team_sync.membership_changed(team_id, [user_id])
     await _announce("team_member", "deleted", team_id, remaining + [user_id], id=user_id)
     await _announce("team", "updated", team_id, [user_id], admin=False)
     return {"message": "Member removed", "team_id": team_id, "user_id": user_id}
@@ -645,6 +654,7 @@ async def accept_invite(
     if role_id is None or not await ts.add_member(db, team.id, user.id, role_id):
         await ts.release_invite_use(db, invite.id)
         return {"joined": False, "already_member": True, "team_id": team.id, "team_name": team.name}
+    await team_sync.membership_changed(team.id, [user.id])
     await _announce("team_member", "created", team.id, await ts.team_member_ids(db, team.id), id=user.id)
     await _announce("team", "created", team.id, [user.id], admin=False)
     await _announce("invite", "updated", team.id, await ts.team_member_ids(db, team.id, "team.invites.manage"), id=invite.id)

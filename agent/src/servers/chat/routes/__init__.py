@@ -11,6 +11,7 @@ from .models import router as models_router
 from .oauth_apps import router as oauth_apps_router
 from .prompts import router as prompts_router
 from .roles import router as roles_router
+from .team_sharing import team_sharing_router
 from .teams import admin_teams_router, invites_router, teams_router
 from .resources import router as resources_router
 from .scheduled_tasks import router as scheduled_tasks_router
@@ -30,6 +31,7 @@ __all__ = [
     "user_management_router",
     "roles_router",
     "teams_router",
+    "team_sharing_router",
     "admin_teams_router",
     "invites_router",
     "models_router",

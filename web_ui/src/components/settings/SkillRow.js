@@ -23,7 +23,8 @@ export default function SkillRow({
   onOpenChat,
 }) {
   const [open, setOpen] = useState(false);
-  const detail = useSkill(skill.source, skill.name, { enabled: open });
+  const detail = useSkill(skill.source, skill.name, { enabled: open, teamId: skill.team_id });
+  const fromTeam = skill.source === 'team';
   const note = skillNote(skill, all);
   const mine = skill.source === 'user';
   const detailId = React.useId();
@@ -77,9 +78,9 @@ export default function SkillRow({
         </ButtonBase>
         <Switch
           checked={Boolean(skill.enabled)}
-          disabled={busy}
+          disabled={busy || fromTeam}
           onChange={(e) => onToggle(skill, e.target.checked)}
-          slotProps={{ input: { role: 'switch', 'aria-label': `Use ${skill.name}` } }}
+          slotProps={{ input: { role: 'switch', 'aria-label': fromTeam ? `${skill.name} is switched ${skill.enabled ? 'on' : 'off'} by the team` : `Use ${skill.name}` } }}
         />
       </Box>
       <Collapse in={open} unmountOnExit>

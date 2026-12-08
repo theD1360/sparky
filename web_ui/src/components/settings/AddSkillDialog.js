@@ -24,6 +24,7 @@ import { useTheme } from '@mui/material/styles';
 import { Upload as UploadIcon } from '@mui/icons-material';
 import { usePreviewSkill, useSaveSkill } from '../../query/hooks/useSkills';
 import { usePreviewAdminSkill, useSaveAdminSkill } from '../../query/hooks/useAdminSkills';
+import { usePreviewTeamSkill, useSaveTeamSkill } from '../../query/hooks/useTeamSharing';
 import { formatBytes, SOURCE_LABELS } from '../../utils/skills';
 import { SkillText, SkillFiles } from './SkillText';
 
@@ -47,19 +48,31 @@ function saveInput(input, review) {
  * Add a skill: choose a file (.zip, .skill or SKILL.md), give a URL (a GitHub repository or folder, or a
  * direct .zip link) or write one, read the review screen, then save. Nothing is stored until Save. With
  * `scope="user"` (default) a saved skill starts off: it is switched on from the list once read. With
- * `scope="server"` (the admin page) it becomes a server skill that is on for everyone.
+ * `scope="server"` (the admin page) it becomes a server skill that is on for everyone. With `scope="team"` and
+ * a `teamId` it becomes that team's skill: members use it once a team manager switches it on.
  * Mount it only while it is open: it keeps its own state, so each opening starts empty.
  */
-export default function AddSkillDialog({ open, onClose, onSaved, scope = 'user' }) {
+export default function AddSkillDialog({ open, onClose, onSaved, scope = 'user', teamId = null }) {
   const theme = useTheme();
   const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
   const userPreview = usePreviewSkill();
   const userSave = useSaveSkill();
   const adminPreview = usePreviewAdminSkill();
   const adminSave = useSaveAdminSkill();
+  const teamPreview = usePreviewTeamSkill();
+  const teamSave = useSaveTeamSkill();
   const forServer = scope === 'server';
-  const preview = forServer ? adminPreview : userPreview;
-  const save = forServer ? adminSave : userSave;
+  const forTeam = scope === 'team' && Boolean(teamId);
+  const preview = forServer
+    ? adminPreview
+    : forTeam
+      ? { isPending: teamPreview.isPending, mutateAsync: (input) => teamPreview.mutateAsync({ teamId, input }) }
+      : userPreview;
+  const save = forServer
+    ? adminSave
+    : forTeam
+      ? { isPending: teamSave.isPending, mutateAsync: (input) => teamSave.mutateAsync({ teamId, input }) }
+      : userSave;
   const fileInput = useRef(null);
   const [tab, setTab] = useState(0); // 0 Upload, 1 From URL, 2 Write
   const [url, setUrl] = useState('');
@@ -276,7 +289,7 @@ export default function AddSkillDialog({ open, onClose, onSaved, scope = 'user' 
               Back
             </Button>
             <Button variant="contained" onClick={handleSave} disabled={busy || blocked}>
-              {save.isPending ? 'Saving…' : forServer ? 'Save for everyone' : 'Save, switched off'}
+              {save.isPending ? 'Saving…' : forServer ? 'Save for everyone' : forTeam ? 'Save for the team, switched off' : 'Save, switched off'}
             </Button>
           </>
         ) : (

@@ -120,6 +120,51 @@ def _json_object(value: Any) -> Optional[Dict[str, Any]]:
     return value if isinstance(value, dict) else None
 
 
+
+# -- team sharing of documents (migration 030) --------------------------------------------
+# A document is a kg_nodes row of its uploader (``user_id``); it is SHARED when its
+# ``provenance.collection_id`` names a collection with a ``team_id``. Visibility is computed
+# at query time from the CURRENT ``team_members`` rows, so a removed member loses access with
+# their next query. Plans and chat attachments are never shared (they cannot be moved into a
+# team collection). All fragments use the ``:user_id`` parameter.
+_TEAM_COLLS = (
+    "SELECT CAST(tc.id AS text) FROM document_collections tc "
+    "JOIN team_members tm ON tm.team_id = tc.team_id WHERE tm.user_id = :user_id"
+)
+_ANY_TEAM_COLL = (
+    "SELECT CAST(ac.id AS text) FROM document_collections ac WHERE ac.team_id IS NOT NULL"
+)
+
+
+def _doc_visible(p: str = "") -> str:
+    """SQL condition: the document row (columns prefixed ``p``) is one ``:user_id`` may read:
+    one in a collection of a team they belong to, or their own that is not in any team
+    collection (an uploader who left a team no longer reaches what they shared with it)."""
+    return (
+        f"({p}provenance->>'collection_id' IN ({_TEAM_COLLS}) "
+        f"OR ({p}user_id = :user_id "
+        f"AND COALESCE({p}provenance->>'collection_id', '') NOT IN ({_ANY_TEAM_COLL})))"
+    )
+
+
+# coarse chunk filter (the exact check is the document EXISTS of ``_DOC_IN_COLLECTION``): the
+# chunk is the caller's, or belongs to a document in one of their teams' collections
+_CHUNK_OWNER = (
+    "(user_id = :user_id OR provenance->>'doc_id' IN ("
+    "SELECT CAST(td.id AS text) FROM kg_nodes td WHERE td.node_type = 'document' "
+    f"AND td.provenance->>'collection_id' IN ({_TEAM_COLLS})))"
+)
+
+# team and uploader of a document row of the unaliased ``kg_nodes``
+_TEAM_COLS = """
+                   (SELECT tc.team_id FROM document_collections tc
+                    WHERE CAST(tc.id AS text) = kg_nodes.provenance->>'collection_id') AS team_id,
+                   (SELECT t.name FROM document_collections tc JOIN teams t ON t.id = tc.team_id
+                    WHERE CAST(tc.id AS text) = kg_nodes.provenance->>'collection_id') AS team_name,
+                   (SELECT u.username FROM users u WHERE u.id = kg_nodes.user_id) AS uploader,
+                   kg_nodes.user_id AS owner_id
+"""
+
 _DOC_FULL_SELECT = """
             SELECT id, label AS filename,
                    COALESCE((provenance->>'chunks')::int, 0) AS chunks,
@@ -155,8 +200,8 @@ _DOC_FULL_SELECT = """
                    provenance->>'risks' AS risks,
                    provenance->>'success_criteria' AS success_criteria,
                    provenance->>'step_seq' AS step_seq,
-                   created_at AS created_at_ts
-"""
+                   created_at AS created_at_ts,
+""" + _TEAM_COLS
 
 # a plan version that is the plan itself: not replaced by a newer version, not a proposed edit
 _LATEST_ONLY = (
@@ -196,9 +241,10 @@ def _bumps_document_catalog_of_chat(method):
 _DOC_IN_COLLECTION = """
                   AND EXISTS (
                       SELECT 1 FROM kg_nodes d
-                      WHERE d.user_id = :user_id AND d.node_type = 'document'
+                      WHERE d.node_type = 'document'
                         AND d.id = CAST(kg_nodes.provenance->>'doc_id' AS uuid)
-                        AND {cond})"""
+                        AND __VISIBLE__
+                        AND {cond})""".replace("__VISIBLE__", _doc_visible("d."))
 
 
 def _doc_fts_floor_factor() -> float:
@@ -2281,19 +2327,42 @@ class KGStore:
     async def delete_documents_for_user(
         self, user_id: str, *, session: Any = None
     ) -> int:
-        """Delete every uploaded document and passage of ``user_id`` (user deletion);
-        edges cascade. Returns the number of nodes removed."""
+        """Delete the uploaded documents and passages of ``user_id`` (user deletion); edges
+        cascade. Documents in a TEAM collection (and their passages) are kept: the team owns what
+        was shared with it, and the uploader stays recorded (shown as a deleted user once the
+        account is gone). Returns the number of nodes removed."""
         if not user_id:
             raise ValueError("delete_documents_for_user requires a user_id")
         sql = text(
-            """
-            DELETE FROM kg_nodes
-            WHERE namespace = CAST('domain' AS kg_namespace)
-              AND user_id = :user_id AND node_type IN ('document', 'doc_chunk')
+            f"""
+            DELETE FROM kg_nodes n
+            WHERE n.namespace = CAST('domain' AS kg_namespace)
+              AND n.user_id = :user_id AND n.node_type IN ('document', 'doc_chunk')
+              AND COALESCE(n.provenance->>'collection_id', '') NOT IN ({_ANY_TEAM_COLL})
+              AND COALESCE(n.provenance->>'doc_id', '') NOT IN (
+                  SELECT CAST(td.id AS text) FROM kg_nodes td
+                  WHERE td.user_id = :user_id AND td.node_type = 'document'
+                    AND td.provenance->>'collection_id' IN ({_ANY_TEAM_COLL}))
             """
         )
         async with self.session(session) as s:
             return int((await s.execute(sql, {"user_id": user_id})).rowcount or 0)
+
+    async def team_doc_hashes_for_user(self, user_id: str, *, session: Any = None) -> List[str]:
+        """Content hashes of ``user_id``'s documents that sit in team collections (their originals
+        are kept when the user's files are purged)."""
+        if not user_id:
+            return []
+        sql = text(
+            f"""
+            SELECT DISTINCT provenance->>'doc_hash' AS h FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace) AND user_id = :user_id
+              AND node_type = 'document' AND provenance->>'doc_hash' IS NOT NULL
+              AND provenance->>'collection_id' IN ({_ANY_TEAM_COLL})
+            """
+        )
+        async with self.session(session) as s:
+            return [r[0] for r in (await s.execute(sql, {"user_id": user_id})).all() if r[0]]
 
     async def delete_conversation_for_threads(
         self, thread_ids: Sequence[str], *, session: Any = None
@@ -2761,8 +2830,8 @@ class KGStore:
         self, user_id: str, *, collection: Optional[str] = None,
         source: Optional[str] = None, kind: Optional[str] = None, session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """The caller's documents, newest first: id, filename, chunks, chars, uploaded_at,
-        collection_id, stored, bytes, ext, source, reviewed, chat_id. ``collection``: None =
+        """The caller's documents (their own, and those in collections of teams they belong to), newest first: id, filename, chunks, chars, uploaded_at,
+        collection_id, team_id, team_name, uploader, owner_id, stored, bytes, ext, source, reviewed, chat_id. ``collection``: None =
         all, ``"unsorted"``, or a collection id. ``source``: None, ``"uploaded"``,
         ``"generated"`` or ``"chat_upload"``. ``kind``: None or ``"plan"`` (plans only; every
         row has ``kind``, ``plan_status``, ``steps`` and ``active_chat_id``, None for non-plans)."""
@@ -2807,10 +2876,11 @@ class KGStore:
                    NULLIF(provenance->>'collection_id', '') AS collection_id,
                    COALESCE((provenance->>'stored')::boolean, false) AS stored,
                    (provenance->>'bytes')::bigint AS bytes,
-                   provenance->>'ext' AS ext
+                   provenance->>'ext' AS ext,
+                   {_TEAM_COLS}
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
-              AND user_id = :user_id AND node_type = 'document' {cond}
+              AND {_doc_visible()} AND node_type = 'document' {cond}
             ORDER BY created_at DESC, id
             """
         )
@@ -2819,9 +2889,10 @@ class KGStore:
         return [dict(r) for r in rows]
 
     async def get_document(
-        self, user_id: str, doc_id: uuid.UUID, *, session: Any = None
+        self, user_id: str, doc_id: uuid.UUID, *, owner_only: bool = False, session: Any = None
     ) -> Optional[Dict[str, Any]]:
-        """One of the caller's documents (list item fields plus ``doc_hash``), or None."""
+        """One document the caller may read (list item fields plus ``doc_hash``), or None: their own,
+        or one in a collection of a team they belong to. ``owner_only``: only their own rows (write paths)."""
         if not user_id:
             raise ValueError("get_document requires a user_id")
         sql = text(
@@ -2829,7 +2900,9 @@ class KGStore:
             + """
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
-              AND user_id = :user_id AND node_type = 'document' AND id = :id
+              AND """
+            + ("user_id = :user_id" if owner_only else _doc_visible())
+            + """ AND node_type = 'document' AND id = :id
             """
         )
         async with self.session(session) as s:
@@ -2861,21 +2934,29 @@ class KGStore:
         return [dict(r) for r in rows]
 
     async def list_doc_chunks(
-        self, user_id: str, doc_id: uuid.UUID, *, session: Any = None
+        self, user_id: str, doc_id: uuid.UUID, *, owner_only: bool = False, session: Any = None
     ) -> List[Dict[str, Any]]:
         """The passages of one of the caller's documents, by ``chunk_index`` ascending.
         Rows: ``chunk_index``, ``heading`` (None when absent), ``text``. Only chunks of
         the caller's own (``user_id``) are ever returned."""
         if not user_id:
             raise ValueError("list_doc_chunks requires a user_id")
+        if owner_only:
+            who = "user_id = :user_id"
+        else:  # the chunk's document must be one the caller may read
+            who = (
+                "EXISTS (SELECT 1 FROM kg_nodes d WHERE d.node_type = 'document' "
+                "AND d.id = CAST(kg_nodes.provenance->>'doc_id' AS uuid) AND "
+                + _doc_visible("d.") + ")"
+            )
         sql = text(
-            """
+            f"""
             SELECT COALESCE((provenance->>'chunk_index')::int, 0) AS chunk_index,
                    NULLIF(provenance->>'heading', '') AS heading,
                    summary AS text
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
-              AND user_id = :user_id AND node_type = 'doc_chunk'
+              AND {who} AND node_type = 'doc_chunk'
               AND provenance->>'doc_id' = :sid
             ORDER BY COALESCE((provenance->>'chunk_index')::int, 0), id
             """
@@ -2964,6 +3045,8 @@ class KGStore:
             if not patch:
                 return prov
             for key, value in patch.items():
+                if key == "collection_id":  # filing is set only by set_document_collection / ingest
+                    continue
                 if value is None:
                     prov.pop(key, None)
                 else:
@@ -3211,19 +3294,23 @@ class KGStore:
     async def list_collections(
         self, user_id: str, *, session: Any = None
     ) -> List[Dict[str, Any]]:
-        """The caller's collections by name: id, name, documents (count), created_at."""
+        """The caller's collections, then those of the teams they belong to (by team name,
+        then name): id, name, documents (count), created_at, team_id, team_name (None for a
+        personal collection)."""
         if not user_id:
             raise ValueError("list_collections requires a user_id")
         sql = text(
             """
-            SELECT c.id, c.name, c.created_at,
+            SELECT c.id, c.name, c.created_at, c.team_id, t.name AS team_name,
                    (SELECT count(*) FROM kg_nodes n
                     WHERE n.namespace = CAST('domain' AS kg_namespace)
-                      AND n.user_id = c.user_id AND n.node_type = 'document'
+                      AND n.node_type = 'document'
                       AND n.provenance->>'collection_id' = CAST(c.id AS text)) AS documents
             FROM document_collections c
-            WHERE c.user_id = :user_id
-            ORDER BY lower(c.name), c.id
+            LEFT JOIN teams t ON t.id = c.team_id
+            WHERE (c.team_id IS NULL AND c.user_id = :user_id)
+               OR c.team_id IN (SELECT tm.team_id FROM team_members tm WHERE tm.user_id = :user_id)
+            ORDER BY (c.team_id IS NOT NULL), lower(t.name), lower(c.name), c.id
             """
         )
         async with self.session(session) as s:
@@ -3233,6 +3320,7 @@ class KGStore:
     async def get_collection(
         self, user_id: str, collection_id: uuid.UUID, *, session: Any = None
     ) -> Optional[Dict[str, Any]]:
+        """A collection the caller can read (their own, or a team's they belong to)."""
         if not user_id:
             raise ValueError("get_collection requires a user_id")
         for c in await self.list_collections(user_id, session=session):
@@ -3240,37 +3328,83 @@ class KGStore:
                 return c
         return None
 
+    async def list_team_collections(
+        self, team_id: str, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """A team's collections with document counts (no visibility check: the caller is a
+        member of the team or holds ``teams.manage``)."""
+        sql = text(
+            """
+            SELECT c.id, c.name, c.created_at, c.team_id, t.name AS team_name,
+                   (SELECT count(*) FROM kg_nodes n
+                    WHERE n.namespace = CAST('domain' AS kg_namespace)
+                      AND n.node_type = 'document'
+                      AND n.provenance->>'collection_id' = CAST(c.id AS text)) AS documents
+            FROM document_collections c JOIN teams t ON t.id = c.team_id
+            WHERE c.team_id = :t ORDER BY lower(c.name), c.id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, {"t": team_id})).mappings().all()
+        return [self._collection_row(r) for r in rows]
+
+    async def get_collection_any(
+        self, collection_id: uuid.UUID, *, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        """One collection with no visibility check (id, name, user_id, team_id): callers
+        authorise from ``team_id`` themselves."""
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT c.id, c.name, c.user_id, c.team_id, t.name AS team_name "
+                        "FROM document_collections c LEFT JOIN teams t ON t.id = c.team_id "
+                        "WHERE c.id = :id"
+                    ),
+                    {"id": collection_id},
+                )
+            ).mappings().first()
+        return dict(row) if row else None
+
     async def create_collection(
-        self, user_id: str, name: str, *, session: Any = None
+        self, user_id: str, name: str, *, team_id: Optional[str] = None, session: Any = None
     ) -> Dict[str, Any]:
-        """Create a collection; ``CollectionNameTaken`` when the user has one with this
-        name (case-insensitive)."""
+        """Create a collection (a team's with ``team_id``; the caller must already hold
+        ``team.documents.write`` there); ``CollectionNameTaken`` when the user (or the team) has
+        one with this name (case-insensitive)."""
         if not user_id:
             raise ValueError("create_collection requires a user_id")
         async with self.session(session) as s:
-            await self.lock_scope("domain", user_id, private=True, session=s)
-            if await self._collection_named(s, user_id, name):
+            await self.lock_scope("domain", team_id or user_id, private=True, session=s)
+            if await self._collection_named(s, user_id, name, team_id=team_id):
                 raise CollectionNameTaken(name)
             row = (
                 await s.execute(
                     text(
-                        "INSERT INTO document_collections (user_id, name) VALUES (:u, :n) "
-                        "RETURNING id, name, created_at"
+                        "INSERT INTO document_collections (user_id, name, team_id) VALUES (:u, :n, :t) "
+                        "RETURNING id, name, created_at, team_id"
                     ),
-                    {"u": user_id, "n": name},
+                    {"u": user_id, "n": name, "t": team_id},
                 )
             ).mappings().one()
-        return {**dict(row), "documents": 0}
+        out = {**dict(row), "documents": 0, "team_name": None}
+        if team_id:
+            teams = await self.collection_teams([row["id"]])
+            out["team_name"] = (teams.get(str(row["id"])) or {}).get("team_name")
+        return out
 
     @staticmethod
-    async def _collection_named(s: Any, user_id: str, name: str, exclude: Any = None) -> bool:
+    async def _collection_named(
+        s: Any, user_id: str, name: str, exclude: Any = None, team_id: Optional[str] = None
+    ) -> bool:
+        scope = "team_id = :t" if team_id else "team_id IS NULL AND user_id = :u"
         row = (
             await s.execute(
                 text(
-                    "SELECT id FROM document_collections WHERE user_id = :u "
+                    f"SELECT id FROM document_collections WHERE {scope} "
                     "AND lower(name) = lower(:n) AND (CAST(:x AS uuid) IS NULL OR id <> CAST(:x AS uuid))"
                 ),
-                {"u": user_id, "n": name, "x": str(exclude) if exclude else None},
+                {"u": user_id, "n": name, "t": team_id, "x": str(exclude) if exclude else None},
             )
         ).first()
         return row is not None
@@ -3279,7 +3413,7 @@ class KGStore:
     async def rename_collection(
         self, user_id: str, collection_id: uuid.UUID, name: str, *, session: Any = None
     ) -> Optional[Dict[str, Any]]:
-        """Rename one of the caller's collections; None when it is not theirs,
+        """Rename one of the caller's PERSONAL collections; None when it is not theirs,
         ``CollectionNameTaken`` on a duplicate name."""
         if not user_id:
             raise ValueError("rename_collection requires a user_id")
@@ -3291,18 +3425,36 @@ class KGStore:
                 await s.execute(
                     text(
                         "UPDATE document_collections SET name = :n "
-                        "WHERE id = :id AND user_id = :u"
+                        "WHERE id = :id AND user_id = :u AND team_id IS NULL"
                     ),
                     {"n": name, "id": collection_id, "u": user_id},
                 )
             ).rowcount
         return await self.get_collection(user_id, collection_id) if done else None
 
+    async def rename_team_collection(
+        self, team_id: str, collection_id: uuid.UUID, name: str, *, session: Any = None
+    ) -> bool:
+        """Rename a team's collection (the caller checked ``team.documents.write``); False when
+        the team has no such collection, ``CollectionNameTaken`` on a duplicate name."""
+        async with self.session(session) as s:
+            await self.lock_scope("domain", team_id, private=True, session=s)
+            if await self._collection_named(s, "", name, exclude=collection_id, team_id=team_id):
+                raise CollectionNameTaken(name)
+            done = (
+                await s.execute(
+                    text("UPDATE document_collections SET name = :n WHERE id = :id AND team_id = :t"),
+                    {"n": name, "id": collection_id, "t": team_id},
+                )
+            ).rowcount
+        await self.bump_team_catalogs(team_id)
+        return bool(done)
+
     @_bumps_document_catalog
     async def delete_collection(
         self, user_id: str, collection_id: uuid.UUID, *, session: Any = None
     ) -> Optional[int]:
-        """Delete one of the caller's collections; its documents become Unsorted.
+        """Delete one of the caller's PERSONAL collections; its documents become Unsorted.
         Returns how many documents moved, or None when it is not the caller's."""
         if not user_id:
             raise ValueError("delete_collection requires a user_id")
@@ -3310,7 +3462,10 @@ class KGStore:
             await self.lock_scope("domain", user_id, private=True, session=s)
             gone = (
                 await s.execute(
-                    text("DELETE FROM document_collections WHERE id = :id AND user_id = :u"),
+                    text(
+                        "DELETE FROM document_collections "
+                        "WHERE id = :id AND user_id = :u AND team_id IS NULL"
+                    ),
                     {"id": collection_id, "u": user_id},
                 )
             ).rowcount
@@ -3329,17 +3484,115 @@ class KGStore:
             ).rowcount
             return int(moved or 0)
 
+    # -- team collections: removal, counts and catalog refresh -----------------------
+
+    async def team_document_stats(self, team_id: str, *, session: Any = None) -> Dict[str, int]:
+        """``{collections, documents}`` a team holds (what deleting the team would remove)."""
+        async with self.session(session) as s:
+            collections = (
+                await s.execute(
+                    text("SELECT count(*) FROM document_collections WHERE team_id = :t"),
+                    {"t": team_id},
+                )
+            ).scalar() or 0
+            documents = (
+                await s.execute(
+                    text(
+                        "SELECT count(*) FROM kg_nodes n WHERE n.namespace = CAST('domain' AS kg_namespace) "
+                        "AND n.node_type = 'document' AND n.provenance->>'collection_id' IN "
+                        "(SELECT CAST(c.id AS text) FROM document_collections c WHERE c.team_id = :t)"
+                    ),
+                    {"t": team_id},
+                )
+            ).scalar() or 0
+        return {"collections": int(collections), "documents": int(documents)}
+
+    async def delete_team_collections(
+        self, team_id: str, collection_id: Optional[uuid.UUID] = None, *, session: Any = None
+    ) -> Optional[Dict[str, Any]]:
+        """Delete a team's collection (or every one of the team) AND the documents and passages
+        in it, whoever uploaded them. Returns ``{collections, documents, files: [{user_id,
+        doc_hash}]}`` (the originals the caller removes from disk), or None when ``collection_id``
+        is given and is not the team's. Catalogs of the team's members are retired."""
+        members = await self._team_member_ids(team_id, session=session)
+        async with self.session(session) as s:
+            await self.lock_scope("domain", team_id, private=True, session=s)
+            params: Dict[str, Any] = {"t": team_id}
+            only = ""
+            if collection_id is not None:
+                only = " AND c.id = :cid"
+                params["cid"] = collection_id
+            ids = [
+                str(r[0])
+                for r in (
+                    await s.execute(
+                        text(f"SELECT c.id FROM document_collections c WHERE c.team_id = :t{only}"),
+                        params,
+                    )
+                ).all()
+            ]
+            if collection_id is not None and not ids:
+                return None
+            docs = (
+                await s.execute(
+                    text(
+                        "SELECT id, user_id, provenance->>'doc_hash' AS doc_hash FROM kg_nodes "
+                        "WHERE namespace = CAST('domain' AS kg_namespace) AND node_type = 'document' "
+                        "AND provenance->>'collection_id' = ANY(:ids)"
+                    ),
+                    {"ids": ids},
+                )
+            ).mappings().all()
+            doc_ids = [str(d["id"]) for d in docs]
+            if doc_ids:
+                await s.execute(
+                    text(
+                        "DELETE FROM kg_nodes WHERE namespace = CAST('domain' AS kg_namespace) "
+                        "AND node_type IN ('document', 'doc_chunk') "
+                        "AND (CAST(id AS text) = ANY(:d) OR provenance->>'doc_id' = ANY(:d))"
+                    ),
+                    {"d": doc_ids},
+                )
+            if ids:
+                await s.execute(
+                    text("DELETE FROM document_collections WHERE CAST(id AS text) = ANY(:ids)"),
+                    {"ids": ids},
+                )
+        for uid in members:
+            await asyncio.to_thread(_document_catalog.invalidate_catalog, uid)
+        return {
+            "collections": len(ids),
+            "documents": len(doc_ids),
+            "files": [
+                {"user_id": d["user_id"], "doc_hash": d["doc_hash"]} for d in docs if d["doc_hash"]
+            ],
+        }
+
+    async def _team_member_ids(self, team_id: str, *, session: Any = None) -> List[str]:
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text("SELECT user_id FROM team_members WHERE team_id = :t"), {"t": team_id}
+                )
+            ).all()
+        return [str(r[0]) for r in rows]
+
+    async def bump_team_catalogs(self, team_id: str) -> None:
+        """Retire the cached per-turn document catalog of every member of the team."""
+        for uid in await self._team_member_ids(team_id):
+            await asyncio.to_thread(_document_catalog.invalidate_catalog, uid)
+
     async def get_or_create_collection(
         self, user_id: str, name: str, *, session: Any = None
     ) -> Dict[str, Any]:
         for c in await self.list_collections(user_id, session=session):
-            if c["name"].lower() == name.lower():
+            if not c.get("team_id") and c["name"].lower() == name.lower():
                 return c
         try:
             return await self.create_collection(user_id, name, session=session)
         except CollectionNameTaken:  # created meanwhile
             for c in await self.list_collections(user_id, session=session):
-                if c["name"].lower() == name.lower():
+                if not c.get("team_id") and c["name"].lower() == name.lower():
                     return c
             raise
 
@@ -3351,7 +3604,7 @@ class KGStore:
             return int(
                 (
                     await s.execute(
-                        text("DELETE FROM document_collections WHERE user_id = :u"),
+                        text("DELETE FROM document_collections WHERE user_id = :u AND team_id IS NULL"),
                         {"u": user_id},
                     )
                 ).rowcount
@@ -3460,12 +3713,12 @@ class KGStore:
                 SELECT id, 1 - (embedding <=> CAST(:embedding AS vector)) AS sim
                 FROM kg_nodes
                 WHERE namespace = CAST('domain' AS kg_namespace)
-                  AND user_id = :user_id AND node_type = 'doc_chunk'
+                  AND node_type = 'doc_chunk' AND __CHUNK_OWNER__
                   AND embedding IS NOT NULL __COLL__
                 ORDER BY embedding <=> CAST(:embedding AS vector)
                 LIMIT :n
             ) cand WHERE sim >= :min_similarity
-        """.replace("__COLL__", coll_sql)
+        """.replace("__COLL__", coll_sql).replace("__CHUNK_OWNER__", _CHUNK_OWNER)
         cols = (
             "n.id, n.label, n.summary, n.provenance, "
             "(SELECT d.provenance FROM kg_nodes d "
@@ -3500,7 +3753,7 @@ class KGStore:
                            ) AS rn
                     FROM kg_nodes
                     WHERE namespace = CAST('domain' AS kg_namespace)
-                      AND user_id = :user_id AND node_type = 'doc_chunk'
+                      AND node_type = 'doc_chunk' AND {_CHUNK_OWNER}
                       AND to_tsvector('english', coalesce(summary, ''))
                           @@ websearch_to_tsquery('english', :q)
                       AND (embedding IS NULL OR
@@ -3544,7 +3797,35 @@ class KGStore:
             d["kind"] = dp.get("kind")
             d["plan_status"] = dp.get("plan_status") if dp.get("kind") == "plan" else None
             out.append(d)
+        teams = await self.collection_teams(
+            {d["collection_id"] for d in out if d.get("collection_id")}, session=session
+        )
+        for d in out:
+            t = teams.get(str(d.get("collection_id")))
+            d["team_id"] = t["team_id"] if t else None
+            d["team_name"] = t["team_name"] if t else None
         return out
+
+    async def collection_teams(
+        self, collection_ids: Any, *, session: Any = None
+    ) -> Dict[str, Dict[str, Any]]:
+        """``{collection id: {team_id, team_name}}`` for those of the given collections that
+        belong to a team (no visibility check: callers pass ids they already filtered)."""
+        ids = [str(c) for c in collection_ids or [] if c]
+        if not ids:
+            return {}
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT CAST(c.id AS text) AS id, c.team_id, t.name AS team_name "
+                        "FROM document_collections c JOIN teams t ON t.id = c.team_id "
+                        "WHERE CAST(c.id AS text) = ANY(:ids)"
+                    ),
+                    {"ids": ids},
+                )
+            ).mappings().all()
+        return {r["id"]: {"team_id": r["team_id"], "team_name": r["team_name"]} for r in rows}
 
     async def threads_tainted(
         self, thread_ids: Sequence[str], *, session: Any = None

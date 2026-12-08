@@ -41,6 +41,9 @@ RESOURCES = frozenset(
         "team",
         "team_member",
         "invite",
+        "team_collection",
+        "team_skill",
+        "team_mcp_server",
     }
 )
 ACTIONS = frozenset(

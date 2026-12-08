@@ -64,6 +64,8 @@ export const qk = {
   team: (userId, id) => ['teams', userId, 'item', id],
   teamMembers: (userId, id) => ['teams', userId, 'members', id],
   teamInvites: (userId, id) => ['teams', userId, 'invites', id],
+  /** What one team shares (under the teams prefix, so a team event refreshes it): `kind` is sharing | collections | skills | mcp. */
+  teamShared: (userId, id, kind, name) => ['teams', userId, 'shared', id, kind, name || null],
   teamRoles: () => ['team-roles'],
   /** Public pre-login data: the invitation behind /invite/:token and the sign-up mode. */
   invitePreview: (token) => ['invite-preview', token],
