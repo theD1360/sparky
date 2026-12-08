@@ -92,7 +92,7 @@ def test_concurrent_renders_agree_and_restore_the_environment(sheet):
 
 
 def test_sheet_shape(sheet):
-    assert sheet.count("\n") < 200
+    assert sheet.count("\n") < 210
     for heading in (
         "## What I am", "## My tools", "## My memory", "## My self-model",
         "## Clean and local", "## Approvals and permissions", "## What I cannot do",

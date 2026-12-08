@@ -1,13 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
 import { Add as AddIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../common';
 import { announce } from '../chat/announce';
 import { useAuth } from '../auth/AuthProvider';
-import { useSkills, useSetSkillEnabled, useDeleteSkill } from '../../query/hooks/useSkills';
+import { useSkills, useSetSkillEnabled, useSetSkillUnattended, useDeleteSkill } from '../../query/hooks/useSkills';
+import { useChats } from '../../query/hooks/useChats';
 import SkillRow from './SkillRow';
 import AddSkillDialog from './AddSkillDialog';
 import EditSkillDialog from './EditSkillDialog';
+import UpdateSkillDialog from './UpdateSkillDialog';
 
 function GroupHeading({ children, action }) {
   return (
@@ -26,18 +28,31 @@ const AddButton = (props) => (
   </Button>
 );
 
-/** Settings → Skills: built-in, server and your own skills, each with an on/off switch. */
-export default function SkillsPane({ enabled = true }) {
+/**
+ * Settings → Skills: built-in, server and your own skills, each with an on/off switch. `onOpenChat(chatId)` opens
+ * the chat a Sparky draft came from (the settings dialog closes first, which the caller does).
+ */
+export default function SkillsPane({ enabled = true, onOpenChat }) {
   const { user } = useAuth();
   const skillsQuery = useSkills({ enabled });
+  const chats = useChats();
   const setEnabled = useSetSkillEnabled();
+  const setUnattended = useSetSkillUnattended();
   const remove = useDeleteSkill();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [checking, setChecking] = useState(null);
   const [toDelete, setToDelete] = useState(null);
   const [message, setMessage] = useState(null); // { ok, text }
 
   const { skills } = skillsQuery;
+  const chatNames = useMemo(() => {
+    const names = {};
+    [...chats.active, ...chats.archived].forEach((c) => {
+      if (c && c.id && c.name) names[c.id] = c.name;
+    });
+    return names;
+  }, [chats.active, chats.archived]);
   const builtIn = skills.filter((s) => s.source === 'built-in');
   const server = skills.filter((s) => s.source === 'server');
   const mine = skills.filter((s) => s.source === 'user');
@@ -47,6 +62,16 @@ export default function SkillsPane({ enabled = true }) {
     try {
       await setEnabled.mutateAsync({ source: skill.source, name: skill.name, enabled: on });
       announce(`${skill.name} ${on ? 'on' : 'off'}`);
+    } catch (e) {
+      setMessage({ ok: false, text: e.detail || e.message || 'Could not change the skill' });
+    }
+  };
+
+  const handleUnattended = async (skill, allow) => {
+    setMessage(null);
+    try {
+      await setUnattended.mutateAsync({ name: skill.name, allow });
+      announce(`${skill.name} ${allow ? 'allowed' : 'not allowed'} in scheduled tasks`);
     } catch (e) {
       setMessage({ ok: false, text: e.detail || e.message || 'Could not change the skill' });
     }
@@ -70,10 +95,14 @@ export default function SkillsPane({ enabled = true }) {
       key={`${skill.source}/${skill.name}`}
       skill={skill}
       all={skills}
-      busy={setEnabled.isPending || remove.isPending}
+      busy={setEnabled.isPending || setUnattended.isPending || remove.isPending}
+      chatNames={chatNames}
       onToggle={handleToggle}
+      onToggleUnattended={handleUnattended}
       onEdit={setEditing}
       onDelete={setToDelete}
+      onCheckUpdate={setChecking}
+      onOpenChat={onOpenChat}
     />
   );
 
@@ -81,7 +110,7 @@ export default function SkillsPane({ enabled = true }) {
     <Box>
       <Typography sx={{ fontSize: 13, color: 'text.muted', pt: 1 }}>
         Skills are instructions Sparky follows for a kind of task. It reads one when a task matches its description, or when you type its name after a slash, like /deep-dive.
-        Skills you add start switched off.
+        Skills you add, and skills Sparky drafts for you, start switched off.
       </Typography>
 
       <Box aria-live="polite">
@@ -132,6 +161,7 @@ export default function SkillsPane({ enabled = true }) {
 
       {adding ? <AddSkillDialog open onClose={() => setAdding(false)} /> : null}
       <EditSkillDialog skill={editing} onClose={() => setEditing(null)} />
+      {checking ? <UpdateSkillDialog skill={checking} onClose={() => setChecking(null)} /> : null}
 
       <ConfirmDialog
         open={Boolean(toDelete)}

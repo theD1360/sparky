@@ -8,9 +8,10 @@ this module. All SQL uses bound parameters. PostgreSQL only (see migration 025).
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -184,18 +185,23 @@ class SkillStore:
         *,
         description: str,
         files: Dict[str, bytes],
+        source_ref: Optional[str] = None,
+        disable: bool = False,
     ) -> bool:
-        """Replace a skill's description and files (version + 1). False when not the user's."""
+        """Replace a skill's description and files (version + 1). False when not the user's.
+        ``source_ref`` also changes where it is recorded to come from; ``disable`` switches it
+        off (an updated third-party skill is reviewed again)."""
         async with self.db_manager.get_session() as s:
             skill_id = await self._skill_id(s, user_id, name)
             if skill_id is None:
                 return False
             await s.execute(
                 text(
-                    "UPDATE user_skills SET description = :d, version = version + 1, updated_at = now() "
+                    "UPDATE user_skills SET description = :d, version = version + 1, updated_at = now(), "
+                    "source_ref = COALESCE(:ref, source_ref), enabled = enabled AND NOT :off "
                     "WHERE id = :id AND user_id = :u"
                 ),
-                {"d": description, "id": skill_id, "u": user_id},
+                {"d": description, "id": skill_id, "u": user_id, "ref": source_ref, "off": bool(disable)},
             )
             await self._put_files(s, skill_id, files)
         return True
@@ -234,6 +240,50 @@ class SkillStore:
                 {"u": user_id, "n": name},
             )
         return bool(result.rowcount)
+
+
+class ServerSettings:
+    """Settings an admin makes for the whole server (table ``server_settings``, migration 026)."""
+
+    DISABLED_KEY = "skills.disabled"
+
+    def __init__(self, db_manager: Any) -> None:
+        self.db_manager = db_manager
+
+    async def get(self, key: str, default: Any = None) -> Any:
+        async with self.db_manager.get_session() as s:
+            row = (
+                await s.execute(text("SELECT value FROM server_settings WHERE key = :k"), {"k": key})
+            ).first()
+        if row is None or row[0] is None:
+            return default
+        value = row[0]
+        if isinstance(value, (str, bytes)):  # the driver may hand JSON over as text
+            try:
+                return json.loads(value)
+            except ValueError:
+                return default
+        return value
+
+    async def set(self, key: str, value: Any, updated_by: str = "") -> None:
+        async with self.db_manager.get_session() as s:
+            await s.execute(
+                text(
+                    "INSERT INTO server_settings (key, value, updated_by, updated_at) "
+                    "VALUES (:k, CAST(:v AS jsonb), :by, now()) "
+                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+                    "updated_by = EXCLUDED.updated_by, updated_at = now()"
+                ),
+                {"k": key, "v": json.dumps(value), "by": updated_by},
+            )
+
+    async def get_disabled_skills(self) -> Set[str]:
+        """``{"built-in/<name>", "server/<name>"}`` an admin turned off for everyone."""
+        value = await self.get(self.DISABLED_KEY, [])
+        return {v for v in value if isinstance(v, str)} if isinstance(value, list) else set()
+
+    async def set_disabled_skills(self, keys: Set[str], updated_by: str = "") -> None:
+        await self.set(self.DISABLED_KEY, sorted(keys), updated_by)
 
 
 def iso(value: Any) -> Optional[str]:

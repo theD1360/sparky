@@ -183,3 +183,46 @@ async def test_the_http_api_on_postgres(pg_store, tmp_path, monkeypatch):
         assert client.delete("/api/skills/user/pg-skill").status_code == 200
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_update_from_a_url_records_the_source_and_switches_the_skill_off(pg_store):
+    await put(pg_store, ALICE, "mine")
+    await pg_store.set_flags(ALICE, "mine", enabled=True)
+    new = pkg("mine", "Changed. Use changed.")
+    assert await pg_store.replace_skill(ALICE, "mine", description=new.description, files=new.files)
+    row = await pg_store.get_skill(ALICE, "mine")
+    assert row["enabled"] is True and row["source_ref"] == ""  # a plain edit changes neither
+    assert await pg_store.replace_skill(
+        ALICE, "mine", description=new.description, files=new.files, source_ref="https://x/y@abc", disable=True
+    )
+    row = await pg_store.get_skill(ALICE, "mine")
+    assert row["enabled"] is False and row["source_ref"] == "https://x/y@abc" and row["version"] == 3
+
+
+async def test_scheduled_loading_only_returns_allowed_skills(pg_store):
+    await put(pg_store, ALICE, "a")
+    await put(pg_store, ALICE, "b")
+    await pg_store.set_flags(ALICE, "a", enabled=True, allow_unattended=True)
+    await pg_store.set_flags(ALICE, "b", enabled=True)
+    assert set(await pg_store.load_enabled(ALICE)) == {"a", "b"}
+    assert set(await pg_store.load_enabled(ALICE, unattended=True)) == {"a"}
+
+
+async def test_server_settings_round_trip_and_migration_026(db_manager):
+    from sqlalchemy import text
+
+    from sparky.skills.store import ServerSettings
+
+    settings = ServerSettings(db_manager)
+    async with db_manager.get_session() as s:
+        await s.execute(text("DELETE FROM server_settings"))
+    assert await settings.get_disabled_skills() == set()
+    await settings.set_disabled_skills({"built-in/deep-dive", "server/x"}, "admin-1")
+    assert await settings.get_disabled_skills() == {"built-in/deep-dive", "server/x"}
+    await settings.set_disabled_skills({"server/x"}, "admin-2")  # an update, not a second row
+    assert await settings.get_disabled_skills() == {"server/x"}
+    async with db_manager.get_session() as s:
+        rows = (await s.execute(text("SELECT key, updated_by FROM server_settings"))).all()
+    assert [tuple(r) for r in rows] == [("skills.disabled", "admin-2")]
+    await settings.set("other", {"a": 1})
+    assert await settings.get("other") == {"a": 1} and await settings.get("missing", 7) == 7

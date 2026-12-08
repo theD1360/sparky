@@ -118,6 +118,50 @@ def _json_object(value: Any) -> Optional[Dict[str, Any]]:
     return value if isinstance(value, dict) else None
 
 
+_DOC_FULL_SELECT = """
+            SELECT id, label AS filename,
+                   COALESCE((provenance->>'chunks')::int, 0) AS chunks,
+                   COALESCE((provenance->>'chars')::int, 0) AS chars,
+                   COALESCE(provenance->>'uploaded_at', created_at::text) AS uploaded_at,
+                   COALESCE(provenance->>'source', 'uploaded') AS source,
+                   CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
+                        THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
+                   provenance->>'chat_id' AS chat_id,
+                   provenance->>'kind' AS kind,
+                   provenance->>'title' AS title,
+                   provenance->>'goal' AS goal,
+                   provenance->>'plan_status' AS plan_status,
+                   provenance->'steps' AS steps,
+                   provenance->>'active_chat_id' AS active_chat_id,
+                   CASE WHEN provenance->>'source' = 'chat_upload'
+                        THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
+                   NULLIF(provenance->>'collection_id', '') AS collection_id,
+                   COALESCE((provenance->>'stored')::boolean, false) AS stored,
+                   (provenance->>'bytes')::bigint AS bytes,
+                   provenance->>'ext' AS ext, provenance->>'mime' AS mime,
+                   provenance->>'description' AS description,
+                   COALESCE(provenance->'chats', '[]'::jsonb) AS chats,
+                   provenance->>'doc_hash' AS doc_hash,
+                   provenance->>'plan_id' AS plan_id,
+                   provenance->>'previous_version_id' AS previous_version_id,
+                   provenance->>'superseded_by' AS superseded_by,
+                   provenance->>'proposed_for' AS proposed_for,
+                   provenance->>'plan_author' AS plan_author,
+                   provenance->>'version_note' AS version_note,
+                   provenance->>'approach' AS approach,
+                   provenance->>'risks' AS risks,
+                   provenance->>'success_criteria' AS success_criteria,
+                   provenance->>'step_seq' AS step_seq,
+                   created_at AS created_at_ts
+"""
+
+# a plan version that is the plan itself: not replaced by a newer version, not a proposed edit
+_LATEST_ONLY = (
+    " AND COALESCE(provenance->>'superseded_by', '') = ''"
+    " AND COALESCE(provenance->>'proposed_for', '') = ''"
+)
+_LATEST_ONLY_D = _LATEST_ONLY.replace("provenance", "d.provenance")
+
 # chunk (unaliased outer ``kg_nodes``) belongs to one of the caller's documents that matches
 _DOC_IN_COLLECTION = """
                   AND EXISTS (
@@ -2704,6 +2748,9 @@ class KGStore:
             params["source"] = source
         if kind == "plan":
             cond += " AND provenance->>'kind' = 'plan'"
+        # only the latest version of a plan is a document of its own; older versions and
+        # unapproved proposals (see plans.py) are reached through the plan
+        cond += _LATEST_ONLY
         sql = text(
             f"""
             SELECT id, label AS filename,
@@ -2720,6 +2767,8 @@ class KGStore:
                    provenance->>'plan_status' AS plan_status,
                    provenance->'steps' AS steps,
                    provenance->>'active_chat_id' AS active_chat_id,
+                   provenance->>'plan_id' AS plan_id,
+                   provenance->>'plan_author' AS plan_author,
                    CASE WHEN provenance->>'source' = 'chat_upload'
                         THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
                    NULLIF(provenance->>'collection_id', '') AS collection_id,
@@ -2743,30 +2792,8 @@ class KGStore:
         if not user_id:
             raise ValueError("get_document requires a user_id")
         sql = text(
-            """
-            SELECT id, label AS filename,
-                   COALESCE((provenance->>'chunks')::int, 0) AS chunks,
-                   COALESCE((provenance->>'chars')::int, 0) AS chars,
-                   COALESCE(provenance->>'uploaded_at', created_at::text) AS uploaded_at,
-                   COALESCE(provenance->>'source', 'uploaded') AS source,
-                   CASE WHEN COALESCE(provenance->>'source', 'uploaded') = 'generated'
-                        THEN COALESCE((provenance->>'reviewed')::boolean, false) END AS reviewed,
-                   provenance->>'chat_id' AS chat_id,
-                   provenance->>'kind' AS kind,
-                   provenance->>'title' AS title,
-                   provenance->>'goal' AS goal,
-                   provenance->>'plan_status' AS plan_status,
-                   provenance->'steps' AS steps,
-                   provenance->>'active_chat_id' AS active_chat_id,
-                   CASE WHEN provenance->>'source' = 'chat_upload'
-                        THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
-                   NULLIF(provenance->>'collection_id', '') AS collection_id,
-                   COALESCE((provenance->>'stored')::boolean, false) AS stored,
-                   (provenance->>'bytes')::bigint AS bytes,
-                   provenance->>'ext' AS ext, provenance->>'mime' AS mime,
-                   provenance->>'description' AS description,
-                   COALESCE(provenance->'chats', '[]'::jsonb) AS chats,
-                   provenance->>'doc_hash' AS doc_hash
+            _DOC_FULL_SELECT
+            + """
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
               AND user_id = :user_id AND node_type = 'document' AND id = :id
@@ -2775,6 +2802,30 @@ class KGStore:
         async with self.session(session) as s:
             row = (await s.execute(sql, {"user_id": user_id, "id": doc_id})).mappings().first()
         return dict(row) if row else None
+
+    async def list_plan_versions(
+        self, user_id: str, root_id: uuid.UUID, *, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Every stored version of one plan (the first version's id is ``root_id``), oldest
+        first, as ``get_document`` rows, proposals included."""
+        if not user_id:
+            raise ValueError("list_plan_versions requires a user_id")
+        sql = text(
+            _DOC_FULL_SELECT
+            + """
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace)
+              AND user_id = :user_id AND node_type = 'document'
+              AND provenance->>'kind' = 'plan'
+              AND (id = :root OR provenance->>'plan_id' = :sroot)
+            ORDER BY created_at, id
+            """
+        )
+        async with self.session(session) as s:
+            rows = (
+                await s.execute(sql, {"user_id": user_id, "root": root_id, "sroot": str(root_id)})
+            ).mappings().all()
+        return [dict(r) for r in rows]
 
     async def list_doc_chunks(
         self, user_id: str, doc_id: uuid.UUID, *, session: Any = None
@@ -2902,6 +2953,7 @@ class KGStore:
                         "SELECT id FROM kg_nodes WHERE namespace = CAST('domain' AS kg_namespace) "
                         "AND user_id = :user_id AND node_type = 'document' "
                         "AND provenance->>'kind' = 'plan' AND provenance->>'active_chat_id' = :chat "
+                        "AND COALESCE(provenance->>'superseded_by', '') = '' "
                         "ORDER BY created_at DESC LIMIT 1"
                     ),
                     {"user_id": user_id, "chat": str(chat_id).split(":task:", 1)[0]},
@@ -3355,6 +3407,7 @@ class KGStore:
             "OR (CAST(:chat AS text) IS NOT NULL AND COALESCE(d.provenance->'chat_ids', '[]'::jsonb) "
             "@> jsonb_build_array(CAST(:chat AS text))))))"
         )
+        conds.append(_LATEST_ONLY_D.replace(" AND ", "", 1))
         params["include_generated"] = bool(include_generated)
         params["chat"] = chat_id
         coll_sql = _DOC_IN_COLLECTION.format(cond=" AND ".join(conds)) if conds else ""

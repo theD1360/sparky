@@ -87,7 +87,7 @@ Opening a document shows its name, the number of passages, its size and upload d
 
 | Tab | Shows |
 |-----|-------|
-| **Plan** | Only for a [plan](plans.md): its status, goal, every step with its status, the chats that worked on it, and the **Approve**, **Run in a new chat** and **Abandon** buttons. A plan opens on this tab. |
+| **Plan** | Only for a [plan](plans.md): its status, goal, every step with its status, the chats that worked on it, its versions, and the **Approve**, **Run in a new chat**, **Schedule...**, **Edit** and **Abandon** buttons. A plan opens on this tab. |
 | **Original** | The file as you uploaded it. It is there only when the original is kept and can be previewed: PDF, images, markdown (rendered) and plain text and code. A `docx` has no preview, so it opens on **Passages**. |
 | **Passages** | The passages in order, each marked `§1`, `§2` and so on, with its heading. These are the exact pieces Sparky searches and cites. |
 
@@ -104,9 +104,9 @@ These documents are labelled **Sparky · Unreviewed** in the list, **Written by 
 
 ## Plans
 
-A plan Sparky makes with `/make_plan`, or when you ask for one, is a document too. It goes into your **Plans** collection, which is created on first use, and its row reads **Plan · Draft**, **Plan · Approved**, **Plan · In progress**, **Plan · Done** or **Plan · Abandoned**. Choose **Plans** in the origin filter at the top of the list to see only plans.
+A plan Sparky makes with `/make-plan`, or when you ask for one, is a document too. It goes into your **Plans** collection, which is created on first use, and its row reads **Plan · Draft**, **Plan · Approved**, **Plan · In progress**, **Plan · Done** or **Plan · Abandoned**. Choose **Plans** in the origin filter at the top of the list to see only plans.
 
-A plan is a draft, and so unreviewed, until you approve it. Sparky does not search or cite a draft, and a draft is deleted with the chat it came from. **Approve** (on the plan card in the chat, or in the viewer) makes it a source like any reviewed document. A plan is approved with **Approve**, not with **Mark as reviewed**, which a plan's row menu does not offer. How plans are made and run is on [Plans](plans.md).
+A plan is a draft, and so unreviewed, until you approve it. Sparky does not search or cite a draft, and a draft is deleted with the chat it came from. **Approve** (on the plan card in the chat, or in the viewer) makes it a source like any reviewed document. A plan is approved with **Approve**, not with **Mark as reviewed**, which a plan's row menu does not offer. Only the latest version of a plan is listed here. How plans are made, edited, run and scheduled is on [Plans](plans.md).
 
 ## Chat attachments
 

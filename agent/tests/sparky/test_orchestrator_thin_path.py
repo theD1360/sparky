@@ -606,3 +606,26 @@ async def test_memory_tool_context_is_the_users_typed_text_for_the_turn(
     }
     # nothing leaks past the turn
     assert CURRENT_USER_ID.get() is None and CURRENT_USER_TEXT.get() is None
+
+
+@pytest.mark.asyncio
+async def test_an_autonomous_run_knows_its_owner_for_plans_only(monkeypatch, enqueue):
+    """A scheduled run has no memory user (nothing is read or learned for it) but its plan progress
+    must reach its owner's plan: ``CURRENT_PLAN_USER`` carries the owner for the turn, and only that."""
+    from knowledge_graph.plans import CURRENT_PLAN_USER
+    from knowledge_graph.recall import CURRENT_USER_ID
+
+    seen = {}
+    provider = make_provider()
+
+    async def send(message, **kwargs):
+        seen["memory_user"], seen["plan_user"] = CURRENT_USER_ID.get(), CURRENT_PLAN_USER.get()
+        return TurnResponse("answer")
+
+    provider.send_message = AsyncMock(side_effect=send)
+    bot, provider, _, _ = await build(monkeypatch, provider=provider)
+    bot._autonomous = True
+    await bot.send_message("/execute_plan x")
+    await settle(bot)
+    assert seen == {"memory_user": None, "plan_user": "alice"}
+    assert CURRENT_PLAN_USER.get() is None  # nothing leaks past the turn

@@ -59,9 +59,9 @@ A URL that points to a private or internal address (localhost, a private network
 
 ## Skills
 
-Skills are instructions Sparky follows for one kind of task. This section lists them in three groups: **Built-in**, **Server** (only when the administrator added some) and **Yours**. Each row has the name, the description, where the skill came from and a switch that turns it on or off for you. Choose a row to read its `SKILL.md` and its files; your own skills also have **Edit** and **Delete** there.
+Skills are instructions Sparky follows for one kind of task. This section lists them in three groups: **Built-in**, **Server** (only when the administrator added some) and **Yours**. Each row has the name, the description, where the skill came from and a switch that turns it on or off for you. Choose a row to read its `SKILL.md` and its files; your own skills also have **Allow in scheduled tasks**, **Edit** and **Delete** there. A skill an administrator turned off for everyone is not listed.
 
-**Add skill** takes a `.zip`, `.skill` or `SKILL.md` file, or lets you write one. A review screen shows what Sparky found before anything is saved, and a new skill is saved switched off. A note under a row says when a skill is on but not in the list Sparky reads. Changes apply from your next message. The full story, with the limits, is on [Skills](skills.md).
+**Add skill** takes a `.zip`, `.skill` or `SKILL.md` file, a **URL** (a GitHub repository or folder, or a direct `.zip` link) or lets you write one. A review screen shows what Sparky found before anything is saved, and a new skill is saved switched off. A skill Sparky drafted in a chat appears here too, switched off, marked **Drafted by Sparky in <chat>** with a link to that chat; a skill imported from a URL shows where it came from and has **Check for update**. **Allow in scheduled tasks** lets your [scheduled tasks](scheduled-tasks.md) use that skill; without it they do not. A note under a row says when a skill is on but not in the list Sparky reads. Changes apply from your next message. The full story, with the limits, is on [Skills](skills.md).
 
 ## Connected apps
 

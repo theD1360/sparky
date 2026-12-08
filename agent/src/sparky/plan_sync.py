@@ -1,6 +1,6 @@
 """Write ``write_todos`` progress back to the plan a chat is running.
 
-``/execute_plan`` makes a chat the active chat of a plan and has the model call ``write_todos``
+``/execute-plan`` makes a chat the active chat of a plan and has the model call ``write_todos``
 with the plan's steps. The model keeps using ``write_todos`` as it always does; this agent
 middleware watches those calls (after the tool ran) and stores step status changes in the
 plan's state (``knowledge_graph/plans.py``). A todo is matched to a step by its exact text (or a
@@ -42,7 +42,8 @@ class PlanSyncMiddleware(AgentMiddleware):
         from knowledge_graph import plans
         from knowledge_graph.recall import CURRENT_THREAD_ID, CURRENT_USER_ID, _default_store
 
-        user_id, thread_id = CURRENT_USER_ID.get(), CURRENT_THREAD_ID.get()
+        # an unattended run has no CURRENT_USER_ID (nothing is read or learned for it) but its plan is its owner's
+        user_id, thread_id = CURRENT_USER_ID.get() or plans.CURRENT_PLAN_USER.get(), CURRENT_THREAD_ID.get()
         todos = args.get("todos") if isinstance(args, dict) else None
         if not user_id or not thread_id or not todos:
             return

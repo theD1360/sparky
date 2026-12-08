@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Alert, Box, Button, ButtonBase, CircularProgress, Collapse, Switch, Typography } from '@mui/material';
+import { Alert, Box, Button, ButtonBase, CircularProgress, Collapse, FormControlLabel, Switch, Typography } from '@mui/material';
 import { ExpandMore as ExpandMoreIcon } from '@mui/icons-material';
 import { useSkill } from '../../query/hooks/useSkills';
 import { originLabel, skillNote } from '../../utils/skills';
@@ -7,9 +7,21 @@ import { SkillText, SkillFiles } from './SkillText';
 
 /**
  * One skill: name, description, where it came from and an on/off switch. Click the row to read its
- * SKILL.md and files. Your own skills also get Edit and Delete.
+ * SKILL.md and files. Your own skills also get "Allow in scheduled tasks", Edit and Delete; one imported
+ * from a URL gets "Check for update", and one Sparky drafted links to the chat it came from.
  */
-export default function SkillRow({ skill, all, busy = false, onToggle, onEdit, onDelete }) {
+export default function SkillRow({
+  skill,
+  all,
+  busy = false,
+  chatNames,
+  onToggle,
+  onToggleUnattended,
+  onEdit,
+  onDelete,
+  onCheckUpdate,
+  onOpenChat,
+}) {
   const [open, setOpen] = useState(false);
   const detail = useSkill(skill.source, skill.name, { enabled: open });
   const note = skillNote(skill, all);
@@ -55,7 +67,7 @@ export default function SkillRow({ skill, all, busy = false, onToggle, onEdit, o
             >
               {skill.description}
             </Typography>
-            <Typography sx={{ fontSize: 12, color: 'text.muted', mt: 0.25 }}>{originLabel(skill)}</Typography>
+            <Typography sx={{ fontSize: 12, color: 'text.muted', mt: 0.25 }}>{originLabel(skill, chatNames)}</Typography>
             {note ? <Typography sx={{ fontSize: 12, color: 'warning.main', mt: 0.25 }}>{note}</Typography> : null}
           </Box>
           <ExpandMoreIcon
@@ -86,14 +98,43 @@ export default function SkillRow({ skill, all, busy = false, onToggle, onEdit, o
                 <SkillFiles files={detail.data.file_list} />
               </Box>
               {mine ? (
-                <Box sx={{ display: 'flex', gap: 1 }}>
-                  <Button size="small" variant="outlined" onClick={() => onEdit(skill)} disabled={busy}>
-                    Edit
-                  </Button>
-                  <Button size="small" color="error" onClick={() => onDelete(skill)} disabled={busy}>
-                    Delete
-                  </Button>
-                </Box>
+                <>
+                  <Box>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          size="small"
+                          checked={Boolean(skill.allow_unattended)}
+                          disabled={busy}
+                          onChange={(e) => onToggleUnattended(skill, e.target.checked)}
+                        />
+                      }
+                      label="Allow in scheduled tasks"
+                      slotProps={{ typography: { sx: { fontSize: 13 } } }}
+                    />
+                    <Typography sx={{ fontSize: 12, color: 'text.muted' }}>
+                      Scheduled tasks run without you. They only use your skills that you allow here, and only while the skill is switched on.
+                    </Typography>
+                  </Box>
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    <Button size="small" variant="outlined" onClick={() => onEdit(skill)} disabled={busy}>
+                      Edit
+                    </Button>
+                    {skill.origin === 'url' && onCheckUpdate ? (
+                      <Button size="small" variant="outlined" onClick={() => onCheckUpdate(skill)} disabled={busy}>
+                        Check for update
+                      </Button>
+                    ) : null}
+                    {skill.origin === 'sparky' && skill.source_ref && onOpenChat ? (
+                      <Button size="small" variant="outlined" onClick={() => onOpenChat(skill.source_ref)}>
+                        Open the chat
+                      </Button>
+                    ) : null}
+                    <Button size="small" color="error" onClick={() => onDelete(skill)} disabled={busy}>
+                      Delete
+                    </Button>
+                  </Box>
+                </>
               ) : null}
             </>
           ) : null}

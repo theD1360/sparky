@@ -28,6 +28,16 @@ A task starts enabled. Use the switch on its row to pause or enable it, and the 
 
 You can also ask Sparky, for example "Every weekday at 9 summarize the unread headlines". Sparky uses its scheduling tools to create the task. It only creates a *live* schedule when your own words in that message express scheduling intent (words such as remind, schedule, every, daily, weekly, at 9am). Otherwise it creates the task **paused** and tells you to enable it on the Tasks page. It will not edit the prompt or timing of an existing task, or run one, unless you asked for it in your message. Deleting, pausing and renaming are always allowed.
 
+## Run a plan on a schedule
+
+A task can run one of your [plans](plans.md#schedule-a-plan). On the **Plan** tab of an approved plan choose **Schedule...**: the new-task dialog opens with the prompt `/execute-plan <plan id>`, and a note under the prompt says it runs an approved plan with nobody to approve anything. You can write the same prompt in any task. Each run:
+
+- takes only an **approved** plan (a draft or abandoned plan is not run, and the run's chat says why), using its latest approved version;
+- starts a finished plan over, so a recurring task runs all its steps each time, and does not take over a plan you are running in a chat;
+- saves progress to the plan like a chat does, and is listed on the plan as **Scheduled run started ...**.
+
+All the unattended rules below apply: no shell, approvals rejected, no persona, no new schedules.
+
 ## Runs and results
 
 Every run is a normal chat in your list. A new-chat-per-run task names each chat "task name, date". You can open the chat from the run, then continue it like any chat.
@@ -61,7 +71,7 @@ Only one catch-up run happens, however many times were missed. If the missed tim
 
 ## Safety
 
-Unattended runs are more restricted than a chat. They run as you, never as a service user. They get the file tools but no shell, and any approval request is rejected automatically, so they cannot run commands, commit, or change sensitive files. They do not read or learn your persona. They cannot create other schedules. A run stops after 60 model calls (`SPARKY_SCHED_MAX_MODEL_CALLS`). See [Approvals](approvals.md#when-nobody-can-approve) and [Scheduled tasks API](../reference/scheduled-tasks-api.md#safety).
+Unattended runs are more restricted than a chat. They run as you, never as a service user. They get the file tools but no shell, and any approval request is rejected automatically, so they cannot run commands, commit, or change sensitive files. They do not read or learn your persona. They cannot create other schedules. A run stops after 60 model calls (`SPARKY_SCHED_MAX_MODEL_CALLS`). A run uses [skills](skills.md#scheduled-tasks) too, but only the built-in and server skills that are on and your own skills you marked **Allow in scheduled tasks**. See [Approvals](approvals.md#when-nobody-can-approve) and [Scheduled tasks API](../reference/scheduled-tasks-api.md#safety).
 
 A worker must be running. Without the `worker` service, tasks stay queued.
 

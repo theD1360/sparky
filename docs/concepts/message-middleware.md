@@ -42,25 +42,26 @@ A read error is appended as `[Error fetching resource ...]`. An `@word` that mat
 
 A message of the form `/<command> <input>` is looked up first among your enabled [skills](../user-guide/skills.md) and then among the prompts of your MCP servers.
 
-**Skills first.** If the command is the name of a skill that is on for you (lowercase letters, digits and hyphens), the skill is *pinned* for the turn: Sparky adds its `SKILL.md` to the conversation before the model call and your text after the command is sent as the message (with no text, the message is "Use the 'name' skill."). The turn's tool list shows **Used skill: name**. A skill wins over a prompt of the same name, and `/deep_dive` finds the skill `deep-dive`, so the built-in skills take over `deep_dive` and `solve_problem` and take plain text instead of `concept_name=...`. The prompts of the `knowledge` server are still there and still work for any name no skill claims. If a skill lookup fails, the message goes on as an ordinary command.
+**Skills first.** If the command is the name of a skill that is on for you (lowercase letters, digits and hyphens), the skill is *pinned* for the turn: Sparky adds its `SKILL.md` to the conversation before the model call and your text after the command is sent as the message (with no text, the message is "Use the 'name' skill."). The turn's tool list shows **Used skill: name**. A skill wins over a prompt of the same name, and `/deep_dive` finds the skill `deep-dive`: the built-in skills `deep-dive` and `solve-problem` take plain text and are no longer prompts of the `knowledge` server. If a skill lookup fails, the message goes on as an ordinary command.
 
-If no skill matches, the command is looked up among the prompts of your MCP servers. The command name is letters, digits and `_`. If a prompt with that name exists, Sparky renders the prompt and sends the result to the model in place of your message.
+If no skill matches, the command is looked up among the prompts of your MCP servers. The command name is letters, digits, `-` and `_`. Dashes are the spelling Sparky shows and lists (`/report-issue`); the underscore spelling (`/report_issue`, the server's real prompt name) still works as a hidden alias, and Sparky calls the server with the real name. If a prompt with that name exists, Sparky renders the prompt and sends the result to the model in place of your message.
 
 - **Arguments.** If the input contains `=`, each `key=value` token becomes a named argument. Otherwise the whole input is passed as a single argument named `input`.
 - **Unknown command.** The model receives a note that the command does not exist, with similar names or the list of available commands, followed by your text.
 - **Error.** If rendering fails, the model receives a note with the error and your text.
 
 !!! note "Use `key=value` for the bundled prompts"
-    The bundled prompts name their arguments (`concept_name`, `question`, ...), not `input`. Type `/deep_dive concept_name=Python`. A plain word after the command is sent as `input`, which these prompts do not accept, so the command falls back to the error note. This is how the code behaves; it has not been run against a live server for this page.
+    The bundled prompts name their arguments (`concept_name`, `question`, ...), not `input`. Type `/report-issue prompt=The export button does nothing`. A plain word after the command is sent as `input`, which these prompts do not accept, so the command falls back to the error note. This is how the code behaves; it has not been run against a live server for this page.
 
 ### Built-in commands
 
-Some commands are not MCP prompts. `CommandPromptMiddleware` handles them itself (`agent/src/sparky/plan_commands.py`) before it looks at the prompts, and they take plain text:
+Some commands are not MCP prompts. `CommandPromptMiddleware` handles them itself (`agent/src/sparky/plan_commands.py`) after skills and before it looks at the prompts, and they take plain text. `/make_plan` and `/execute_plan` (underscores) still work as hidden aliases, so saved scheduled tasks keep running, and no skill can take over either spelling. The order is: a skill of that name (`_` read as `-`), then a built-in plan command, then an MCP prompt (either spelling).
+
 
 | Command | Input | What happens |
 |---------|-------|--------------|
-| `/make_plan` | the problem | The message the model sees tells it to research, then call `save_plan` once. The plan is saved as a draft. |
-| `/execute_plan` | a plan name | Finds your approved plan by name, makes this chat its active chat, and tells the model to start with `write_todos` carrying the plan's steps. A draft, an unknown name or a delegate chat gets a one-sentence reply instead. |
+| `/make-plan` | the problem | The message the model sees tells it to research, then call `save_plan` once. The plan is saved as a draft. |
+| `/execute-plan` | a plan name or id | Finds your approved plan by name or id (the id of any version names the plan, and its latest version runs), makes this chat its active chat, and tells the model to start with `write_todos` carrying the plan's steps. A draft, an unknown name or a delegate chat gets a one-sentence reply instead. In a scheduled (unattended) run the message also says nobody can answer, a finished plan starts over, and a plan another chat is running is not taken over. |
 
 Your own message stays in the chat history; only what the model receives is rewritten. `/research` is also built in, but it is decided earlier, by the orchestrator. See [Plans](../user-guide/plans.md).
 
@@ -71,11 +72,9 @@ These come from the `knowledge` MCP server (`agent/src/tools/knowledge/server.py
 | Command | Arguments | What it asks the agent to do |
 |---------|-----------|------------------------------|
 | `ask` | `question` | Answer a question after searching the knowledge graph, and cite what it used. |
-| `deep_dive` | `concept_name` | Explore what the knowledge graph holds on a topic and where the gaps are. Also a built-in skill (`deep-dive`), which a slash command prefers. |
-| `solve_problem` | `problem_description` | Break a problem into parts, look for prior knowledge, solve step by step. Also a built-in skill (`solve-problem`). |
-| `execute_workflow` | `workflow_name`, `context` (optional) | Run a stored workflow. |
-| `report_issue` | `prompt` | Write up an issue clearly and hand it to you. |
-| `request_feature` | `prompt` | Write up a feature request and hand it to you. |
+| `execute-workflow` | `workflow_name`, `context` (optional) | Run a stored workflow. |
+| `report-issue` | `prompt` | Write up an issue clearly and hand it to you. |
+| `request-feature` | `prompt` | Write up a feature request and hand it to you. |
 
 Any MCP server you add can offer more prompts. They appear in the `/` list after the tools reload.
 

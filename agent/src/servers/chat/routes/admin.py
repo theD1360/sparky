@@ -6,7 +6,7 @@ from datetime import datetime
 from logging import getLogger
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from database.auth_models import User
@@ -591,3 +591,232 @@ async def get_system_info(
         raise HTTPException(
             status_code=500, detail=f"Error fetching system info: {str(e)}"
         )
+
+
+# -- Skills: server skills and what is off for everyone ------------------------------------------
+#
+# ``GET /api/admin/skills``: every built-in and server skill with ``enabled`` = the setting for
+# everyone (a skill that is off disappears from every user's list). ``GET /api/admin/skills/
+# {source}/{name}`` (+ ``/files/{path}``): its SKILL.md and files, on or off.
+# ``POST /api/admin/skills/import``: a preview of a server skill from an upload, a URL
+# ({url, path?}) or the editor's fields; nothing is saved. ``POST /api/admin/skills``: save it to
+# ``SPARKY_SKILLS_DIR`` (201; 409 when a server skill has the name). ``PUT /api/admin/skills/
+# server/{name}``: replace one (``skill_md`` or ``description``/``body``, ``files``; or ``url``).
+# ``PATCH /api/admin/skills/{source}/{name}`` ``{enabled}``: turn a built-in or server skill on or
+# off for everyone. ``DELETE /api/admin/skills/server/{name}``: remove a server skill.
+# Built-in skills cannot be edited or deleted. Admin only (403 otherwise).
+
+
+class SkillEnabledBody(BaseModel):
+    enabled: bool
+
+
+async def _skills_service():
+    from servers.chat.routes import skills as skills_routes
+
+    return await skills_routes._service()
+
+
+def _admin_skill_name(name: str) -> str:
+    from sparky.skills import spec
+
+    try:
+        return spec.validate_name(name)
+    except spec.SkillError:
+        raise HTTPException(status_code=404, detail="Skill not found") from None
+
+
+def _admin_skill_source(source: str) -> str:
+    if source not in ("built-in", "server"):
+        raise HTTPException(status_code=404, detail="Skill not found")
+    return source
+
+
+def _skill_write_error(exc: OSError) -> HTTPException:
+    logger.error("Could not write the server skills folder: %s", exc)
+    return HTTPException(status_code=500, detail="The server skills folder cannot be written to")
+
+
+@router.get("/skills")
+@require_admin
+async def list_skills_admin(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> list:
+    svc = await _skills_service()
+    return await svc.admin_list()
+
+
+@router.get("/skills/{source}/{name}")
+@require_admin
+async def get_skill_admin(
+    source: str,
+    name: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    _admin_skill_source(source), _admin_skill_name(name)
+    svc = await _skills_service()
+    found = await svc.admin_get(source, name)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    return found
+
+
+@router.get("/skills/{source}/{name}/files/{path:path}")
+@require_admin
+async def get_skill_file_admin(
+    source: str,
+    name: str,
+    path: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+):
+    import posixpath
+
+    from fastapi.responses import Response
+
+    _admin_skill_source(source), _admin_skill_name(name)
+    svc = await _skills_service()
+    content = await svc.admin_read_file(source, name, path)
+    if content is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    images = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+    media = images.get(posixpath.splitext(path)[1].lower(), "text/plain; charset=utf-8")
+    return Response(
+        content=content,
+        media_type=media,
+        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"},
+    )
+
+
+@router.post("/skills/import")
+@require_admin
+async def import_skill_admin(
+    request: Request,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from servers.chat.routes import skills as skills_routes
+
+    try:
+        pkg = await skills_routes.package_from_request(request)
+    except skills_routes.SkillChoice as exc:
+        return skills_routes.choice_response(exc)
+    svc = await _skills_service()
+    return {
+        "name": pkg.name,
+        "description": pkg.description,
+        "skill_md": pkg.skill_md,
+        "files": pkg.file_list(),
+        "warnings": pkg.warnings,
+        "source": pkg.source,
+        "source_ref": pkg.source_ref,
+        "total_bytes": pkg.total_bytes,
+        "replaces": "built-in" if pkg.name in svc.disk_skills("built-in") else None,
+        "exists": pkg.name in svc.disk_skills("server"),
+        "pinned_url": pkg.pinned_url,
+    }
+
+
+@router.post("/skills", status_code=201)
+@require_admin
+async def create_skill_admin(
+    request: Request,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from servers.chat.routes import skills as skills_routes
+    from sparky.skills.service import SkillNameTaken
+
+    try:
+        pkg = await skills_routes.package_from_request(request)
+    except skills_routes.SkillChoice as exc:
+        return skills_routes.choice_response(exc)
+    svc = await _skills_service()
+    try:
+        await svc.server_save(pkg, replace=False)
+    except SkillNameTaken:
+        raise HTTPException(status_code=409, detail=f"There is already a server skill named '{pkg.name}'") from None
+    except OSError as exc:
+        raise _skill_write_error(exc) from None
+    logger.info("Admin %s added the server skill %s", current_user.id, pkg.name)
+    return await svc.admin_get("server", pkg.name) or {"name": pkg.name}
+
+
+@router.put("/skills/server/{name}")
+@require_admin
+async def update_skill_admin(
+    name: str,
+    body: Dict[str, Any],
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from servers.chat.routes import skills as skills_routes
+    from sparky.skills import spec
+
+    _admin_skill_name(name)
+    svc = await _skills_service()
+    files = svc.server_files(name)
+    if files is None:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    try:
+        edit = skills_routes.EditBody.model_validate(body)
+        if edit.url.strip():
+            pkg = await skills_routes.package_from_url_body(edit, name)
+        else:
+            pkg = skills_routes.apply_edit(name, files, edit)
+    except skills_routes.SkillChoice as exc:
+        return skills_routes.choice_response(exc)
+    except (spec.SkillError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    try:
+        await svc.server_save(pkg, replace=True)
+    except OSError as exc:
+        raise _skill_write_error(exc) from None
+    logger.info("Admin %s changed the server skill %s", current_user.id, name)
+    return await svc.admin_get("server", name) or {"name": name}
+
+
+@router.patch("/skills/{source}/{name}")
+@require_admin
+async def set_skill_enabled_admin(
+    source: str,
+    name: str,
+    body: SkillEnabledBody,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    _admin_skill_source(source), _admin_skill_name(name)
+    svc = await _skills_service()
+    if not await svc.set_enabled_for_everyone(source, name, body.enabled, str(current_user.id)):
+        raise HTTPException(status_code=404, detail="Skill not found")
+    logger.info(
+        "Admin %s turned the %s skill %s %s for everyone",
+        current_user.id, source, name, "on" if body.enabled else "off",
+    )
+    return await svc.admin_get(source, name) or {"name": name}
+
+
+@router.delete("/skills/{source}/{name}")
+@require_admin
+async def delete_skill_admin(
+    source: str,
+    name: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    _admin_skill_source(source), _admin_skill_name(name)
+    if source != "server":
+        raise HTTPException(
+            status_code=422, detail="Built-in skills ship with Sparky and cannot be deleted; turn them off instead"
+        )
+    svc = await _skills_service()
+    try:
+        deleted = await svc.server_delete(name, str(current_user.id))
+    except OSError as exc:
+        raise _skill_write_error(exc) from None
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    logger.info("Admin %s deleted the server skill %s", current_user.id, name)
+    return {"deleted": True, "name": name}

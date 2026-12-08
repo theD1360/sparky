@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchPlan, fetchChatPlans, approvePlan, abandonPlan } from '../../services/api';
+import { fetchPlan, fetchChatPlans, fetchPlanVersions, approvePlan, abandonPlan, updatePlan } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
 
@@ -16,6 +16,16 @@ export function usePlan(id) {
     queryKey: qk.plan(userId, id),
     enabled: enabledBase && Boolean(id),
     queryFn: () => fetchPlan(id),
+  });
+}
+
+/** The versions of a plan, newest first (any version id of the plan will do). */
+export function usePlanVersions(id, enabled = true) {
+  const { userId, enabledBase } = useUserId();
+  return useQuery({
+    queryKey: qk.planVersions(userId, id),
+    enabled: enabledBase && Boolean(id) && enabled,
+    queryFn: () => fetchPlanVersions(id),
   });
 }
 
@@ -63,4 +73,10 @@ export function useApprovePlan() {
 export function useAbandonPlan() {
   const invalidate = useInvalidatePlans();
   return useMutation({ mutationFn: ({ id }) => abandonPlan(id), onSettled: invalidate });
+}
+
+/** mutateAsync({ id, body }) resolves with the new version of the plan (a new id; the old one is now history). */
+export function useUpdatePlan() {
+  const invalidate = useInvalidatePlans();
+  return useMutation({ mutationFn: ({ id, body }) => updatePlan(id, body), onSettled: invalidate });
 }

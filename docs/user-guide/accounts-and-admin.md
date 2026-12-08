@@ -64,7 +64,7 @@ sparky user assign-role <username-or-email> admin
 
 ## The admin page
 
-The admin page has five tabs. It is for administrators only.
+The admin page has six tabs. It is for administrators only.
 
 ### MCP servers
 
@@ -93,6 +93,15 @@ The state of the per-user tool loading: whether it is initialized and the total 
 
 Described above.
 
+### Skills
+
+The built-in skills and the **server skills** (folders in `SPARKY_SKILLS_DIR`), each with a switch **On for everyone**. See [Skills](skills.md#for-administrators) for how users see them.
+
+- **Add server skill** has the same three tabs as a user's Add skill dialog (**Upload**, **From URL**, **Write**) and the same review screen and checks. Saving writes the folder to `SPARKY_SKILLS_DIR` in one step (a half-written skill is never visible) and the skill is **on for every user at once**. A name that already exists is refused; a name that matches a built-in skill replaces it for everyone, and the review screen says so.
+- **Edit** and **Delete** are there for server skills only. Edit opens the whole `SKILL.md`; other files stay.
+- The **switch** turns a built-in or server skill off for everyone, or back on. An off skill is not in any user's list and Sparky does not read it, in chats or in scheduled tasks. The setting is kept in the database (table `server_settings`, key `skills.disabled`).
+
+If the skills folder cannot be written to (a read-only mount), saving fails with "The server skills folder cannot be written to"; the switches still work.
 ![The admin page with the MCP servers tab and the Add MCP server dialog](../assets/screenshots/admin-mcp.png)
 
 ## The same actions through the API

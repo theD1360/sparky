@@ -6,20 +6,25 @@ from typing import List
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from sparky.slash_names import mcp_prompt_commands
+
 router = APIRouter(prefix="/api", tags=["prompts"])
 
 
 class PromptInfo(BaseModel):
     """Prompt information response model."""
 
-    name: str
+    name: str  # the dashed command the user types: /report-issue
     description: str | None
+    # The server's own prompt name, only when it differs from ``name`` (``report_issue``).
+    prompt_name: str | None = None
 
 
-# Slash commands the chat handles itself (not MCP prompts): sparky/plan_commands.py
+# Slash commands the chat handles itself (not MCP prompts): sparky/plan_commands.py. Dashes are
+# canonical; the underscore spellings still work but are not listed (sparky/slash_names.py).
 _BUILTIN_COMMANDS = [
-    PromptInfo(name="make_plan", description="Research a problem and save a draft plan to approve"),
-    PromptInfo(name="execute_plan", description="Run an approved plan by name in this chat"),
+    PromptInfo(name="make-plan", description="Research a problem and save a draft plan to approve"),
+    PromptInfo(name="execute-plan", description="Run an approved plan by name in this chat"),
 ]
 
 # Soft ceiling so Help UI never hangs the event loop waiting on MCP stdio.
@@ -49,13 +54,18 @@ async def list_prompts():
             )
         except asyncio.TimeoutError:
             return []
-        # Prompts are (server_name, prompt_name) tuples
-        # We don't have descriptions easily available, so return names only
+        # Prompts are (server_name, prompt_name) tuples. We don't have descriptions easily
+        # available, so return names only, dashed (a prompt a built-in command answers to, or a
+        # repeat, is left out; foo_bar and foo-bar together keep their real names).
         return [
             *_BUILTIN_COMMANDS,
             *(
-                PromptInfo(name=prompt_name, description=None)
-                for _, prompt_name in prompts
+                PromptInfo(
+                    name=display,
+                    description=None,
+                    prompt_name=real if real != display else None,
+                )
+                for display, _, real in mcp_prompt_commands(prompts)
             ),
         ]
     else:

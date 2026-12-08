@@ -1693,11 +1693,11 @@ function App({ onAppearanceChange }) {
   });
   const onTranscript = useCallback((transcript) => speechHandlerRef.current(transcript), []);
 
-  // Plans: the Run button of a plan card sends /execute_plan to this chat. The document viewer's "Run in a new
+  // Plans: the Run button of a plan card sends /execute-plan to this chat. The document viewer's "Run in a new
   // chat" arrives as router state ({ runPlan: name }) and starts a fresh chat with the same message.
   const runPlanHandlerRef = useRef(null);
   runPlanHandlerRef.current = (name) => {
-    const text = `/execute_plan ${name}`;
+    const text = `/execute-plan ${name}`;
     dispatchUserMessage({ text }, { role: 'user', text });
   };
   const runPlanInChat = useCallback((name) => runPlanHandlerRef.current(name), []);

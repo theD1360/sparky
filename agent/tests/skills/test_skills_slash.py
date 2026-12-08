@@ -129,3 +129,34 @@ async def test_without_a_user_only_disk_skills_pin(service):
     assert ctx.pinned_skills == ["deep-dive"]
     await own(service, ALICE, "pdf-forms")
     assert (await run("/pdf-forms x", FakeBot(None))).pinned_skills == []
+
+
+async def test_a_dashed_command_resolves_the_underscore_named_mcp_prompt(service):
+    bot = FakeBot(ALICE, prompts=["report_issue", "ask"])
+    for typed in ("/report-issue the export is broken", "/report_issue the export is broken"):
+        bot.get_prompt.reset_mock()
+        ctx = await run(typed, bot)
+        assert ctx.pinned_skills == [] and ctx.modified_message == "RENDERED MCP PROMPT"
+        bot.get_prompt.assert_awaited_once_with("knowledge:report_issue", {"input": "the export is broken"})
+
+
+async def test_both_spellings_of_a_prompt_the_server_keeps_apart_stay_apart(service):
+    bot = FakeBot(ALICE, prompts=["foo_bar", "foo-bar"])
+    await run("/foo-bar x", bot)
+    bot.get_prompt.assert_awaited_once_with("knowledge:foo-bar", {"input": "x"})
+    bot.get_prompt.reset_mock()
+    await run("/foo_bar x", bot)
+    bot.get_prompt.assert_awaited_once_with("knowledge:foo_bar", {"input": "x"})
+
+
+async def test_an_unknown_command_lists_the_dashed_names(service):
+    ctx = await run("/nothing_here x", FakeBot(ALICE, prompts=["report_issue"]))
+    assert "report-issue" in ctx.modified_message and "report_issue" not in ctx.modified_message
+
+
+@pytest.mark.parametrize("typed", ["make-plan", "make_plan", "execute-plan", "execute_plan"])
+async def test_a_skill_cannot_take_over_the_plan_commands(service, typed):
+    await own(service, ALICE, "make-plan")
+    await own(service, ALICE, "execute-plan")
+    ctx = await run(f"/{typed} something", FakeBot(ALICE))
+    assert ctx.pinned_skills == []

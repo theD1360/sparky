@@ -75,7 +75,15 @@ export function useSetSkillEnabled() {
   });
 }
 
-/** mutateAsync(input): input is { file } or { name, description, body }; resolves with the preview. Saves nothing. */
+/** mutateAsync({ name, allow }): "allow in scheduled tasks" for one of your own skills. */
+export function useSetSkillUnattended() {
+  return useSkillMutation(({ name, allow }) => patchSkill('user', name, { allow_unattended: allow }), {
+    optimistic: (data, { name, allow }) =>
+      data.map((s) => (s.source === 'user' && s.name === name ? { ...s, allow_unattended: allow } : s)),
+  });
+}
+
+/** mutateAsync(input): input is { file }, { url, path? } or { name, description, body }; resolves with the preview. Saves nothing. */
 export function usePreviewSkill() {
   return useMutation({ mutationFn: (input) => previewSkill(input) });
 }

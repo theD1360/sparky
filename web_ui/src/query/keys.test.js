@@ -28,6 +28,8 @@ describe('query key factory', () => {
     expect(qk.admin.env()).toEqual(['admin', 'env']);
     expect(qk.admin.system()).toEqual(['admin', 'system']);
     expect(qk.admin.toolCache()).toEqual(['admin', 'tool-cache']);
+    expect(qk.admin.skills()).toEqual(['admin', 'skills']);
+    expect(qk.admin.skill('server', 'x')).toEqual(['admin', 'skills', 'item', 'server', 'x']);
   });
 
   test('user-scoped keys differ per user, so accounts never share cache entries', () => {

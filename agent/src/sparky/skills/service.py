@@ -7,6 +7,11 @@ one for that user):
 * ``server``: ``SPARKY_SKILLS_DIR`` (default ``agent/uploads/skills/server/``), managed by the admin;
 * ``user``: the user's own skills in Postgres (``sparky.skills.store``).
 
+An admin can also turn a built-in or server skill off for everyone (``server_settings``, key
+``skills.disabled``): it then disappears from every user's list and from the agent. Scheduled
+(unattended) runs see the built-in and server skills that are on, plus the user's own skills
+marked ``allow_unattended``.
+
 Per-user choices live in the user's preferences (``skills.disabled``: ``["built-in/name", ...]``
 for built-in and server skills; a user's own skill has its ``enabled`` column). Nothing here
 trusts a skill's content: names and descriptions are re-validated whenever they are read.
@@ -27,9 +32,12 @@ Environment variables (all optional):
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import shutil
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -142,7 +150,7 @@ def read_disk_skills(directory: Path) -> Dict[str, DiskSkill]:
     except OSError:
         return found
     for child in children:
-        if child.is_symlink() or not child.is_dir():
+        if child.is_symlink() or not child.is_dir() or child.name.startswith("."):
             continue
         md = _safe_child(child, SKILL_FILE)
         if md is None:
@@ -189,11 +197,19 @@ class SkillsService:
     """Listing, import and enable/disable of skills for a user. ``prefs`` and ``store`` are
     injected so tests need no database."""
 
-    def __init__(self, store: Any, prefs: Any, dirs: Optional[Dict[str, Path]] = None) -> None:
+    def __init__(
+        self,
+        store: Any,
+        prefs: Any,
+        dirs: Optional[Dict[str, Path]] = None,
+        server_settings: Any = None,
+    ) -> None:
         self.store = store
         self.prefs = prefs
         self._dirs = dirs
-        self._cache: Dict[str, tuple] = {}
+        self.server_settings = server_settings  # has get_disabled_skills / set_disabled_skills
+        self._cache: Dict[tuple, tuple] = {}
+        self._admin_cache: Optional[tuple] = None
 
     # -- sources ---------------------------------------------------------------------
 
@@ -208,17 +224,40 @@ class SkillsService:
         """Forget cached visibility (after any change). ``None`` forgets every user."""
         if user_id is None:
             self._cache.clear()
+            self._admin_cache = None
         else:
-            self._cache.pop(user_id, None)
+            for unattended in (False, True):
+                self._cache.pop((user_id, unattended), None)
+
+    async def admin_disabled(self) -> Set[str]:
+        """``{"built-in/<name>", "server/<name>"}`` an admin turned off for everyone (cached
+        for a few seconds; a failing lookup means nothing is switched off)."""
+        if self.server_settings is None:
+            return set()
+        now = time.monotonic()
+        if self._admin_cache and now - self._admin_cache[0] < CACHE_SECONDS:
+            return set(self._admin_cache[1])
+        try:
+            keys = set(await self.server_settings.get_disabled_skills())
+        except Exception:
+            logger.warning("Could not read the server's disabled skills", exc_info=True)
+            return set(self._admin_cache[1]) if self._admin_cache else set()
+        self._admin_cache = (now, keys)
+        return set(keys)
 
     # -- the listing -----------------------------------------------------------------
 
-    async def list_for_user(self, user_id: str) -> List[Dict[str, Any]]:
-        """Every skill the user can see in Settings, with its state for them."""
+    async def list_for_user(self, user_id: str, unattended: bool = False) -> List[Dict[str, Any]]:
+        """Every skill the user can see in Settings, with its state for them. Skills an admin
+        turned off for everyone are not listed. ``unattended`` is the view of a scheduled run:
+        only the user's skills marked ``allow_unattended`` are there."""
         disabled = await self.prefs.get_disabled(user_id)
+        off_for_all = await self.admin_disabled()
         entries: List[Dict[str, Any]] = []
         for source in (BUILT_IN, SERVER):
             for name, skill in sorted(self.disk_skills(source).items()):
+                if f"{source}/{name}" in off_for_all:
+                    continue
                 entries.append(
                     {
                         "name": name,
@@ -234,6 +273,8 @@ class SkillsService:
                     }
                 )
         for row in await self.store.list_skills(user_id):
+            if unattended and not row["allow_unattended"]:
+                continue
             entries.append(
                 {
                     "name": row["name"],
@@ -294,40 +335,48 @@ class SkillsService:
             )
         return entries
 
-    async def visibility(self, user_id: str) -> Visibility:
+    async def visibility(self, user_id: str, unattended: bool = False) -> Visibility:
         """Names each backend must hide for this user (cached for a few seconds)."""
         now = time.monotonic()
-        cached = self._cache.get(user_id)
+        cached = self._cache.get((user_id, unattended))
         if cached and now - cached[0] < CACHE_SECONDS:
             return cached[1]
-        entries = await self.list_for_user(user_id)
+        entries = await self.list_for_user(user_id, unattended)
         hidden: Dict[str, Set[str]] = {s: set() for s in SOURCES}
+        for key in await self.admin_disabled():
+            source, _, name = key.partition("/")
+            if source in hidden:
+                hidden[source].add(name)
         for e in entries:
             if not e["in_prompt"] and e["overridden_by"] is None:
                 hidden[e["source"]].add(e["name"])
             if e["source"] == USER and e["refused"]:
                 hidden[USER].add(e["name"])
         vis = Visibility(entries=entries, hidden=hidden)
-        self._cache[user_id] = (now, vis)
+        self._cache[(user_id, unattended)] = (now, vis)
         return vis
 
-    async def effective_names(self, user_id: Optional[str]) -> Dict[str, str]:
+    async def effective_names(self, user_id: Optional[str], unattended: bool = False) -> Dict[str, str]:
         """``{name: source}`` of the skills the user's agent has (enabled, not replaced, in
-        the prompt budget). With no user (an unattended run) only built-in and server skills."""
+        the prompt budget). With no user (an unattended run that is not the user's) only the
+        built-in and server skills that are on for everyone."""
         if not user_id:
+            off_for_all = await self.admin_disabled()
             names: Dict[str, str] = {}
             for source in (BUILT_IN, SERVER):
-                names.update({n: source for n in self.disk_skills(source)})
+                names.update(
+                    {n: source for n in self.disk_skills(source) if f"{source}/{n}" not in off_for_all}
+                )
             return names
-        entries = (await self.visibility(user_id)).entries
+        entries = (await self.visibility(user_id, unattended)).entries
         return {e["name"]: e["source"] for e in entries if e["in_prompt"]}
 
-    async def hidden_names(self, source: str, user_id: Optional[str]) -> Set[str]:
+    async def hidden_names(self, source: str, user_id: Optional[str], unattended: bool = False) -> Set[str]:
         """Skill names of ``source`` the backend must not serve to ``user_id``."""
         if not user_id:
-            # No user (a scheduled run): built-in and server skills, none of the user's.
-            return set()
-        return set((await self.visibility(user_id)).hidden.get(source, set()))
+            # No user: built-in and server skills that are on for everyone, none of the user's.
+            return {k.partition("/")[2] for k in await self.admin_disabled() if k.partition("/")[0] == source}
+        return set((await self.visibility(user_id, unattended)).hidden.get(source, set()))
 
     # -- reading one skill ------------------------------------------------------------
 
@@ -366,6 +415,8 @@ class SkillsService:
             return await self.store.get_file(user_id, name, path)
         if source not in (BUILT_IN, SERVER) or self.disk_skills(source).get(name) is None:
             return None
+        if f"{source}/{name}" in await self.admin_disabled():
+            return None
         skill = self.disk_skills(source)[name]
         target = _safe_child(skill.path, path)
         if target is None or target.stat().st_size > MAX_FILE_BYTES:
@@ -376,8 +427,9 @@ class SkillsService:
 
     async def clash(self, name: str) -> Optional[str]:
         """The lower source holding a skill of this name (a user skill would replace it)."""
+        off_for_all = await self.admin_disabled()
         for source in (SERVER, BUILT_IN):
-            if name in self.disk_skills(source):
+            if name in self.disk_skills(source) and f"{source}/{name}" not in off_for_all:
                 return source
         return None
 
@@ -397,11 +449,16 @@ class SkillsService:
         )
         self.invalidate(user_id)
 
-    async def replace(self, user_id: str, name: str, pkg: SkillPackage) -> bool:
+    async def replace(
+        self, user_id: str, name: str, pkg: SkillPackage, *, update_source: bool = False
+    ) -> bool:
+        """Save a new version of the user's skill. ``update_source`` (an update from its URL)
+        also records the new ``source_ref`` and switches the skill OFF until it is reviewed again."""
         if pkg.name != name:
             raise SkillError("A skill cannot be renamed; save it under the new name instead")
+        extra = {"source_ref": pkg.source_ref, "disable": True} if update_source else {}
         ok = await self.store.replace_skill(
-            user_id, name, description=pkg.description, files=pkg.files
+            user_id, name, description=pkg.description, files=pkg.files, **extra
         )
         self.invalidate(user_id)
         return ok
@@ -418,7 +475,7 @@ class SkillsService:
                 raise SkillsLimitReached(max_enabled())
             ok = await self.store.set_flags(user_id, name, enabled=enabled)
         elif source in (BUILT_IN, SERVER):
-            if name not in self.disk_skills(source):
+            if name not in self.disk_skills(source) or f"{source}/{name}" in await self.admin_disabled():
                 return False
             disabled = await self.prefs.get_disabled(user_id)
             key = f"{source}/{name}"
@@ -440,6 +497,150 @@ class SkillsService:
         self.invalidate(user_id)
         return ok
 
+    # -- the admin's view: server skills on disk, and what is off for everyone ---------------
+
+    async def admin_list(self) -> List[Dict[str, Any]]:
+        """Built-in and server skills as an admin sees them: ``enabled`` is the setting for everyone."""
+        off_for_all = await self.admin_disabled()
+        out: List[Dict[str, Any]] = []
+        for source in (BUILT_IN, SERVER):
+            for name, skill in sorted(self.disk_skills(source).items()):
+                out.append(
+                    {
+                        "name": name,
+                        "description": skill.description,
+                        "source": source,
+                        "enabled": f"{source}/{name}" not in off_for_all,
+                        "files": len(skill.files),
+                        "bytes": sum(f["size"] for f in skill.files),
+                        "overrides": (
+                            BUILT_IN if source == SERVER and name in self.disk_skills(BUILT_IN) else None
+                        ),
+                    }
+                )
+        return out
+
+    async def admin_get(self, source: str, name: str) -> Optional[Dict[str, Any]]:
+        validate_name(name)
+        entry = next(
+            (e for e in await self.admin_list() if e["source"] == source and e["name"] == name), None
+        )
+        skill = self.disk_skills(source).get(name) if source in (BUILT_IN, SERVER) else None
+        if entry is None or skill is None:
+            return None
+        md_path = _safe_child(skill.path, SKILL_FILE)
+        return {
+            **entry,
+            "skill_md": (md_path.read_bytes() if md_path else b"").decode("utf-8", errors="replace"),
+            "file_list": skill.files,
+        }
+
+    async def admin_read_file(self, source: str, name: str, path: str) -> Optional[bytes]:
+        """One file of a built-in or server skill, whether or not it is on."""
+        try:
+            path = clean_path(path)
+        except SkillError:
+            return None
+        skill = self.disk_skills(source).get(name) if source in (BUILT_IN, SERVER) else None
+        if skill is None:
+            return None
+        target = _safe_child(skill.path, path)
+        if target is None or target.stat().st_size > MAX_FILE_BYTES:
+            return None
+        return target.read_bytes()
+
+    async def set_enabled_for_everyone(
+        self, source: str, name: str, enabled: bool, by: str = ""
+    ) -> bool:
+        """Turn a built-in or server skill on or off for every user. False when there is no such skill."""
+        validate_name(name)
+        if source not in (BUILT_IN, SERVER) or name not in self.disk_skills(source):
+            return False
+        if self.server_settings is None:
+            raise RuntimeError("Server settings are not available")
+        keys = set(await self.server_settings.get_disabled_skills())
+        key = f"{source}/{name}"
+        keys.discard(key) if enabled else keys.add(key)
+        await self.server_settings.set_disabled_skills(keys, by)
+        self.invalidate()
+        return True
+
+    def server_files(self, name: str) -> Optional[Dict[str, bytes]]:
+        """Every file of a server skill (path -> bytes), or None."""
+        skill = self.disk_skills(SERVER).get(name)
+        if skill is None:
+            return None
+        files: Dict[str, bytes] = {}
+        for f in skill.files:
+            target = _safe_child(skill.path, f["path"])
+            if target is not None and target.stat().st_size <= MAX_FILE_BYTES:
+                files[f["path"]] = target.read_bytes()
+        return files
+
+    async def server_save(self, pkg: SkillPackage, *, replace: bool) -> None:
+        """Write a server skill to ``SPARKY_SKILLS_DIR``, atomically: the folder is built next to
+        its final place and renamed into it, so the agent never reads a half-written skill.
+        ``SkillNameTaken`` when ``replace`` is false and the skill exists, ``KeyError`` when
+        ``replace`` is true and it does not; ``OSError`` when the folder cannot be written."""
+        base = self.dirs()[SERVER]
+        existing = pkg.name in self.disk_skills(SERVER)
+        if existing and not replace:
+            raise SkillNameTaken(pkg.name)
+        if not existing and replace:
+            raise KeyError(pkg.name)
+        await asyncio.to_thread(_write_skill_dir, base, pkg)
+        self.invalidate()
+
+    async def server_delete(self, name: str, by: str = "") -> bool:
+        validate_name(name)
+        base = self.dirs()[SERVER]
+        if name not in self.disk_skills(SERVER):
+            return False
+        await asyncio.to_thread(_remove_skill_dir, base, name)
+        if self.server_settings is not None:
+            keys = set(await self.server_settings.get_disabled_skills())
+            if f"{SERVER}/{name}" in keys:
+                keys.discard(f"{SERVER}/{name}")
+                await self.server_settings.set_disabled_skills(keys, by)
+        self.invalidate()
+        return True
+
+
+def _write_skill_dir(base: Path, pkg: SkillPackage) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    final = base / pkg.name
+    tmp = base / f".tmp-{pkg.name}-{uuid.uuid4().hex[:8]}"
+    old = base / f".old-{pkg.name}-{uuid.uuid4().hex[:8]}"
+    try:
+        for path, content in pkg.files.items():
+            target = tmp / clean_path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        if final.is_symlink():
+            raise OSError("The skill folder is a symbolic link")
+        if final.exists():
+            os.replace(final, old)
+        try:
+            os.replace(tmp, final)
+        except OSError:
+            if old.exists():
+                os.replace(old, final)  # put the old version back
+            raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def _remove_skill_dir(base: Path, name: str) -> None:
+    final = base / name
+    if final.is_symlink():
+        final.unlink()
+        return
+    trash = base / f".trash-{name}-{uuid.uuid4().hex[:8]}"
+    os.replace(final, trash)  # out of the listing in one step, then deleted
+    shutil.rmtree(trash, ignore_errors=True)
+
+
 
 # -- process-wide instance ------------------------------------------------------------
 
@@ -454,9 +655,13 @@ def get_service() -> SkillsService:
         from database.repository import KnowledgeRepository
         from services.user_service import UserService
 
+        from .store import ServerSettings
+
         manager = get_database_manager()
         _service = SkillsService(
-            SkillStore(manager), PrefsAdapter(UserService(KnowledgeRepository(manager)))
+            SkillStore(manager),
+            PrefsAdapter(UserService(KnowledgeRepository(manager))),
+            server_settings=ServerSettings(manager),
         )
     return _service
 

@@ -9,6 +9,8 @@ import logging
 import os
 import re
 
+from sparky.slash_names import find_mcp_prompt, mcp_prompt_commands, plan_command
+
 from .base import BaseMiddleware, MessageContext, MiddlewareType, NextMessageMiddleware
 
 logger = logging.getLogger(__name__)
@@ -18,11 +20,12 @@ class CommandPromptMiddleware(BaseMiddleware):
     """
     Intercepts messages in the format `/<command> <input>` and uses
     the appropriate MCP prompt instead of sending directly to the model. The built-in
-    ``/make_plan`` and ``/execute_plan`` commands are handled first, by
-    ``sparky.plan_commands``.
+    ``/make-plan`` and ``/execute-plan`` commands (``/make_plan`` and ``/execute_plan`` too) are
+    handled right after skills, by ``sparky.plan_commands``. Dashes are the canonical spelling of every
+    command; an underscore spelling is a hidden alias, for MCP prompts too.
 
     Example:
-        User: "/discover_concept Python"
+        User: "/discover-concept Python" (or "/discover_concept Python")
         -> Calls get_prompt("discover_concept", {"concept_name": "Python"})
         -> Sends the rendered prompt to the model
     """
@@ -31,7 +34,7 @@ class CommandPromptMiddleware(BaseMiddleware):
 
     # Pattern to match /<command> with optional input
     # Captures: /command or /command with text
-    COMMAND_PATTERN = re.compile(r"^/(\w+)(?:\s+(.+))?$", re.DOTALL)
+    COMMAND_PATTERN = re.compile(r"^/([\w-]+)(?:\s+(.+))?$", re.DOTALL)
     # ``/skill-name [input]``: skill names use lowercase letters, digits and hyphens
     SKILL_COMMAND_PATTERN = re.compile(r"^/([a-z0-9][a-z0-9_-]*)(?:\s+(.+))?$", re.DOTALL)
 
@@ -41,9 +44,9 @@ class CommandPromptMiddleware(BaseMiddleware):
         """Process command-style messages."""
         # An enabled skill of this name wins over an MCP prompt: pin it for the turn.
         skill_match = self.SKILL_COMMAND_PATTERN.match(context.message.strip())
-        # The built-in plan commands are reserved: a skill named make-plan or execute-plan
-        # never takes them over.
-        if skill_match and skill_match.group(1).replace("-", "_") in ("make_plan", "execute_plan"):
+        # The built-in plan commands are reserved in both spellings: a skill named make-plan or
+        # execute-plan never takes them over.
+        if skill_match and plan_command(skill_match.group(1)):
             skill_match = None
         if skill_match:
             skill = await self._skill_for_command(context, skill_match.group(1))
@@ -68,11 +71,11 @@ class CommandPromptMiddleware(BaseMiddleware):
         )
 
         # Built-in plan commands are not MCP prompts (see sparky/plan_commands.py)
-        if command_name in ("make_plan", "execute_plan"):
+        if plan_command(command_name):
             from sparky.plan_commands import plan_command_message
 
             planned = await plan_command_message(
-                context.bot_instance, command_name, command_input
+                context.bot_instance, plan_command(command_name), command_input
             )
             if planned is not None:
                 context.modified_message = planned
@@ -87,9 +90,15 @@ class CommandPromptMiddleware(BaseMiddleware):
 
             # List available prompts to check if this command exists
             available_prompts = await bot.list_prompts()
-            prompt_names = [prompt.name for _, prompt in available_prompts]
+            found = find_mcp_prompt(available_prompts, command_name)
+            prompt_names = [display for display, _, _ in mcp_prompt_commands(available_prompts)]
 
-            if command_name not in prompt_names:
+            if found is None and "-" in command_name:
+                # A dashed word that is no prompt (a disabled skill, a path-like text) is an
+                # ordinary message, as it was before dashes were commands.
+                return await next_call(context)
+
+            if found is None:
                 # Command not found, try to provide helpful feedback
                 similar = [p for p in prompt_names if command_name.lower() in p.lower()]
                 if similar:
@@ -108,39 +117,37 @@ class CommandPromptMiddleware(BaseMiddleware):
 
             # Get the prompt - find which server has it
             prompt_result = None
-            for server_name, prompt_name in available_prompts:
-                if prompt_name == command_name:
-                    # For now, use simple argument parsing
-                    # We can enhance this later to get prompt schema from MCP
-                    arguments = {}
-                    if command_input:
-                        # Try to parse key=value format
-                        if "=" in command_input:
-                            for part in command_input.split():
-                                if "=" in part:
-                                    key, value = part.split("=", 1)
-                                    arguments[key.strip()] = value.strip()
-                        else:
-                            # Single positional argument
-                            arguments["input"] = command_input
+            server_name, prompt_name = found  # the real name, whichever spelling was typed
+            # For now, use simple argument parsing
+            # We can enhance this later to get prompt schema from MCP
+            arguments = {}
+            if command_input:
+                # Try to parse key=value format
+                if "=" in command_input:
+                    for part in command_input.split():
+                        if "=" in part:
+                            key, value = part.split("=", 1)
+                            arguments[key.strip()] = value.strip()
+                else:
+                    # Single positional argument
+                    arguments["input"] = command_input
 
-                    # Get the rendered prompt
-                    try:
-                        logger.info(
-                            f"Calling get_prompt('{server_name}:{prompt_name}', {arguments})"
-                        )
-                        # Use server_name:prompt_name format
-                        prompt_result = await bot.get_prompt(
-                            f"{server_name}:{prompt_name}", arguments
-                        )
-                        break
-                    except Exception as e:
-                        logger.error(f"Error rendering prompt '{command_name}': {e}")
-                        context.modified_message = (
-                            f"Error using command '/{command_name}': {str(e)}\n\n"
-                            f"Processing your message normally: {command_input}"
-                        )
-                        return await next_call(context)
+            # Get the rendered prompt
+            try:
+                logger.info(
+                    f"Calling get_prompt('{server_name}:{prompt_name}', {arguments})"
+                )
+                # Use server_name:prompt_name format
+                prompt_result = await bot.get_prompt(
+                    f"{server_name}:{prompt_name}", arguments
+                )
+            except Exception as e:
+                logger.error(f"Error rendering prompt '{command_name}': {e}")
+                context.modified_message = (
+                    f"Error using command '/{command_name}': {str(e)}\n\n"
+                    f"Processing your message normally: {command_input}"
+                )
+                return await next_call(context)
 
             if prompt_result:
                 logger.info(

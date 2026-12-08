@@ -88,7 +88,7 @@ Engage in metacognition by analyzing the structure of your knowledge and derivin
 - How can you verify your thinking more effectively?
 
 **Use structured approaches:**
-- For complex changes, use `/solve_problem <description>`
+- For complex changes, use `/solve-problem <description>`
 - To explore new areas, use `/discover_concept <concept>`
 - To organize insights, use `/organize_memories <topic>`
 

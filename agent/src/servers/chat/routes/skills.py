@@ -11,11 +11,16 @@ user skill replace a built-in or server one) and, for the caller's own skills, `
 file (text is served as ``text/plain``). An unknown skill, source or path, and any other
 user's skill, is a 404.
 ``POST /api/skills/import``: a preview, nothing is saved. Multipart ``file`` (a ``.zip`` or
-``.skill`` archive with one skill, or a ``SKILL.md``; at most 10 MB) or JSON ``{name,
+``.skill`` archive with one skill, or a ``SKILL.md``; at most 10 MB), JSON ``{url, path?}`` (a
+GitHub repository, ``tree`` or ``blob`` link, or a direct ``.zip`` / ``.skill`` link, fetched
+through the outbound URL guard: see ``sparky.skills.remote``; ``path`` picks the folder when the
+URL holds several skills, which is a 422 ``{detail, candidates}``) or JSON ``{name,
 description, body, files?}`` (the editor). Returns ``name``, ``description``, ``skill_md``,
 ``files`` (``path``, ``size``), ``warnings``, ``source``, ``source_ref``, ``total_bytes``,
 ``replaces`` (a built-in or server skill of the same name the new one would replace for the
-caller) and ``exists`` (the caller already has a skill of this name). 422 with the reason when
+caller), ``exists`` (the caller already has a skill of this name) and ``pinned_url`` (for a URL
+import, a URL that fetches exactly this version again; save with ``{url: pinned_url,
+expect_ref: source_ref}``). 422 with the reason when
 the skill is invalid (bad frontmatter or name, too many or too large files, a symlink, an
 unsafe path), 413 over the upload cap.
 ``POST /api/skills``: save a reviewed skill, DISABLED. The same body as the import (send the
@@ -23,13 +28,15 @@ file again, or the editor JSON); it is validated again. 201 with the listing ent
 the caller already has the name, or an admin refuses a replacement.
 ``PUT /api/skills/user/{name}``: edit one of the caller's skills (a new version). JSON
 ``{skill_md}`` (the whole file) or ``{description, body}``, and optionally ``files`` (path to
-text, or null to delete a supporting file). The name cannot change.
+text, or null to delete a supporting file). The name cannot change. JSON ``{url, expect_ref?}``
+instead updates a skill imported from a URL: the new version replaces the old, ``source_ref``
+changes and the skill is switched OFF until it is reviewed.
 ``PATCH /api/skills/{source}/{name}``: ``{enabled?, allow_unattended?}`` for the caller (turning
 a built-in or server skill off is a preference of the caller only; ``allow_unattended`` is for
 the caller's own skills). 409 past ``SPARKY_SKILLS_MAX`` enabled skills.
 ``DELETE /api/skills/user/{name}``: delete one of the caller's skills.
 
-Changes apply from the caller's next message in every chat (the agent re-reads skills each
+Skills an admin turned off for everyone are not listed and cannot be switched on. Changes apply from the caller's next message in every chat (the agent re-reads skills each
 turn). Nobody gets another user's skills; every query carries the caller's id.
 """
 
@@ -42,10 +49,11 @@ from typing import Any, Dict, Optional
 from database.auth_models import User
 from database.database import get_database_manager
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from middleware.auth_middleware import get_current_active_user
 from pydantic import BaseModel
-from sparky.skills import spec
+from sparky.skills import remote, spec
 from sparky.skills.service import (
     SOURCES,
     USER,
@@ -96,6 +104,38 @@ class EditorBody(BaseModel):
     description: str = ""
     body: str = ""
     files: Optional[Dict[str, str]] = None
+    # An import from a URL: ``url`` (GitHub or a direct .zip/.skill), ``path`` picks the skill
+    # folder when the archive has several, ``expect_ref`` (the ``source_ref`` the user reviewed)
+    # makes a save fail when what the URL serves has changed since.
+    url: str = ""
+    path: str = ""
+    expect_ref: str = ""
+
+
+class SkillChoice(Exception):
+    """The URL holds several skills; ``candidates`` are the folders to choose from."""
+
+    def __init__(self, candidates: list, total: Optional[int] = None) -> None:
+        super().__init__("several skills")
+        self.candidates = candidates
+        self.total = total if total is not None else len(candidates)
+
+
+def choice_response(exc: SkillChoice) -> JSONResponse:
+    shown = ", ".join(c or "(repository root)" for c in exc.candidates[:12])
+    note = (
+        f" Showing {len(exc.candidates)} of {exc.total}; link a folder to narrow it."
+        if exc.total > len(exc.candidates)
+        else " Choose one."
+    )
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": f"This contains more than one skill ({shown}).{note}",
+            "candidates": exc.candidates,
+            "total": exc.total,
+        },
+    )
 
 
 class EditBody(BaseModel):
@@ -103,6 +143,10 @@ class EditBody(BaseModel):
     description: Optional[str] = None
     body: Optional[str] = None
     files: Optional[Dict[str, Optional[str]]] = None
+    # Update from the URL the skill came from (see EditorBody); the skill is switched off again.
+    url: str = ""
+    path: str = ""
+    expect_ref: str = ""
 
 
 class FlagsBody(BaseModel):
@@ -140,8 +184,9 @@ def _check_name(name: str) -> str:
         raise HTTPException(status_code=404, detail="Skill not found") from None
 
 
-async def _package(request: Request) -> spec.SkillPackage:
-    """The validated package a request describes: an uploaded file or the editor's JSON."""
+async def package_from_request(request: Request) -> spec.SkillPackage:
+    """The validated package a request describes: an uploaded file, a URL or the editor's JSON.
+    Raises ``SkillChoice`` when a URL holds several skills."""
     ctype = (request.headers.get("content-type") or "").lower()
     try:
         if ctype.startswith("multipart/form-data"):
@@ -154,6 +199,14 @@ async def _package(request: Request) -> spec.SkillPackage:
                 raise HTTPException(status_code=413, detail="The upload is larger than 10 MB")
             return spec.package_from_upload(getattr(upload, "filename", "") or "", data)
         body = EditorBody.model_validate(await request.json())
+        if body.url.strip():
+            try:
+                pkg = await remote.import_from_url(body.url, path=body.path or None)
+            except spec.MultipleSkills as exc:
+                raise SkillChoice(exc.candidates, exc.total) from None
+            if body.expect_ref and pkg.source_ref.rsplit("@", 1)[-1] != body.expect_ref.rsplit("@", 1)[-1]:
+                raise spec.SkillError("What the URL serves has changed since you reviewed it; review it again")
+            return pkg
         return spec.package_from_editor(body.name, body.description, body.body, files=body.files)
     except spec.SkillError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -205,10 +258,11 @@ async def get_skill_file(
 
 
 @router.post("/import")
-async def import_preview(
-    request: Request, current_user: User = Depends(get_current_active_user)
-) -> Dict[str, Any]:
-    pkg = await _package(request)
+async def import_preview(request: Request, current_user: User = Depends(get_current_active_user)):
+    try:
+        pkg = await package_from_request(request)
+    except SkillChoice as exc:
+        return choice_response(exc)
     svc = await _service()
     uid = _uid(current_user)
     existing = await svc.store.get_skill(uid, pkg.name)
@@ -224,14 +278,16 @@ async def import_preview(
         "total_bytes": pkg.total_bytes,
         "replaces": replaces,
         "exists": existing is not None,
+        "pinned_url": pkg.pinned_url,
     }
 
 
 @router.post("", status_code=201)
-async def save_skill(
-    request: Request, current_user: User = Depends(get_current_active_user)
-) -> Dict[str, Any]:
-    pkg = await _package(request)
+async def save_skill(request: Request, current_user: User = Depends(get_current_active_user)):
+    try:
+        pkg = await package_from_request(request)
+    except SkillChoice as exc:
+        return choice_response(exc)
     svc = await _service()
     uid = _uid(current_user)
     try:
@@ -250,43 +306,68 @@ async def save_skill(
 # -- changing ----------------------------------------------------------------------------
 
 
+def apply_edit(name: str, files: Dict[str, bytes], body: "EditBody") -> spec.SkillPackage:
+    """The package that results from applying an edit to a skill's files (``files`` is changed)."""
+    if body.skill_md is not None:
+        files[spec.SKILL_FILE] = body.skill_md.encode("utf-8")
+    elif body.description is not None or body.body is not None:
+        old = spec.split_frontmatter(files[spec.SKILL_FILE].decode("utf-8", errors="replace"))
+        description = body.description if body.description is not None else str(old[0].get("description", ""))
+        text = body.body if body.body is not None else old[1]
+        files[spec.SKILL_FILE] = spec.package_from_editor(name, description, text).files[spec.SKILL_FILE]
+    for path, content in (body.files or {}).items():
+        path = spec.clean_path(path)
+        if path == spec.SKILL_FILE:
+            raise spec.SkillError("Edit SKILL.md through skill_md, or description and body")
+        if content is None:
+            files.pop(path, None)
+        else:
+            files[path] = content.encode("utf-8")
+    pkg = spec.finish_package(files, source="upload")
+    if pkg.name != name:
+        raise spec.SkillError("The name cannot change; save a new skill instead")
+    return pkg
+
+
+async def package_from_url_body(body: "EditBody", name: str) -> spec.SkillPackage:
+    """The package an update from a URL describes (``SkillChoice`` when it holds several)."""
+    try:
+        pkg = await remote.import_from_url(body.url, path=body.path or None)
+    except spec.MultipleSkills as exc:
+        raise SkillChoice(exc.candidates, exc.total) from None
+    if body.expect_ref and pkg.source_ref.rsplit("@", 1)[-1] != body.expect_ref.rsplit("@", 1)[-1]:
+        raise spec.SkillError("What the URL serves has changed since you reviewed it; review it again")
+    if pkg.name != name:
+        raise spec.SkillError(f"The skill at that URL is named '{pkg.name}', not '{name}'")
+    return pkg
+
+
 @router.put("/user/{name}")
-async def edit_skill(
-    name: str, body: EditBody, current_user: User = Depends(get_current_active_user)
-) -> Dict[str, Any]:
+async def edit_skill(name: str, body: EditBody, current_user: User = Depends(get_current_active_user)):
+    """Edit one of the caller's skills; with ``url`` it is updated from where it came from (the
+    skill is switched off again until it is reviewed)."""
     _check_name(name)
     svc = await _service()
     uid = _uid(current_user)
     current = await svc.store.list_files(uid, name)
     if current is None:
         raise HTTPException(status_code=404, detail="Skill not found")
+    update = bool(body.url.strip())
     try:
-        files: Dict[str, bytes] = {}
-        for f in current:
-            content = await svc.store.get_file(uid, name, f["path"])
-            if content is not None:
-                files[f["path"]] = content
-        if body.skill_md is not None:
-            files[spec.SKILL_FILE] = body.skill_md.encode("utf-8")
-        elif body.description is not None or body.body is not None:
-            old = spec.split_frontmatter(files[spec.SKILL_FILE].decode("utf-8", errors="replace"))
-            description = body.description if body.description is not None else str(old[0].get("description", ""))
-            text = body.body if body.body is not None else old[1]
-            files[spec.SKILL_FILE] = spec.package_from_editor(name, description, text).files[spec.SKILL_FILE]
-        for path, content in (body.files or {}).items():
-            path = spec.clean_path(path)
-            if path == spec.SKILL_FILE:
-                raise spec.SkillError("Edit SKILL.md through skill_md, or description and body")
-            if content is None:
-                files.pop(path, None)
-            else:
-                files[path] = content.encode("utf-8")
-        pkg = spec.finish_package(files, source="upload")
-        if pkg.name != name:
-            raise spec.SkillError("The name cannot change; save a new skill instead")
+        if update:
+            pkg = await package_from_url_body(body, name)
+        else:
+            files: Dict[str, bytes] = {}
+            for f in current:
+                content = await svc.store.get_file(uid, name, f["path"])
+                if content is not None:
+                    files[f["path"]] = content
+            pkg = apply_edit(name, files, body)
+    except SkillChoice as exc:
+        return choice_response(exc)
     except spec.SkillError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    if not await svc.replace(uid, name, pkg):
+    if not await svc.replace(uid, name, pkg, update_source=update):
         raise HTTPException(status_code=404, detail="Skill not found")
     found = await svc.get(uid, USER, name)
     return _item(found or {"name": name})

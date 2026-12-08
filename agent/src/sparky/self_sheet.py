@@ -515,10 +515,12 @@ def _my_skills() -> List[str]:
         f"- Built-in skills ship with Sparky, server skills sit in `SPARKY_SKILLS_DIR`, and each user's own start "
         f"disabled until reviewed. A user can switch any off, so the list in my prompt is the one that counts. "
         f"Limits: {sk.DEFAULT_MAX_ENABLED} enabled per user (`SPARKY_SKILLS_MAX`), about "
-        f"{sk.DEFAULT_PROMPT_CHARS:,} characters of descriptions (`SPARKY_SKILLS_PROMPT_CHARS`).",
-        "- `/skill-name ...` from the user pins that skill for the turn. Scheduled runs use only built-in and "
-        "server skills.",
-        f"- Built-in skills: {named}.",
+        f"{sk.DEFAULT_PROMPT_CHARS:,} characters of descriptions (`SPARKY_SKILLS_PROMPT_CHARS`). "
+        f"Built-in skills: {named}.",
+        "- `/skill-name ...` from the user pins that skill for the turn. An admin can switch a built-in or server "
+        "skill off for everyone (then it is not in my list at all). Scheduled runs use the built-in and server "
+        "skills that are on, plus the user's skills marked \"allow in scheduled tasks\". `draft_skill` saves a skill "
+        "I wrote as a draft that is switched off; the user reviews and enables it, never me.",
         "",
     ]
 
@@ -638,10 +640,12 @@ def _my_memory() -> List[str]:
         "",
         "Plans (`save_plan`): a plan is a document of kind plan that I write as a draft from structured fields "
         "(title, goal, steps, and optionally approach, risks, success criteria). The user approves it before it "
-        "can run, and only then is it a source for `search_documents`. `/execute_plan <name>` runs an approved "
+        "can run, and only then is it a source for `search_documents`. `/execute-plan <name>` runs an approved "
         "plan in the chat: I call `write_todos` with its steps word for word and keep that list current, and the "
-        "app saves each step's status to the plan from those calls. Extra todos stay in the chat; I cannot add "
-        "steps to an approved plan.",
+        "app saves each step's status to the plan from those calls. Extra todos stay in the chat. I cannot change "
+        "an approved plan: `update_plan_text` saves my edit as a new draft version the user approves (the approved "
+        "version keeps running until then; progress carries over by step id). A scheduled task can run an approved "
+        "plan unattended with `/execute-plan <id>`: a draft is never run, and nobody can approve anything.",
         "",
     ]
     return lines

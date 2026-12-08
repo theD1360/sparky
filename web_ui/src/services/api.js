@@ -24,11 +24,12 @@ const getAuthHeaders = () => {
  * tell a 401/403/404 from a transient failure; `detail` is the server's message when it sent one.
  */
 export class ApiError extends Error {
-  constructor(message, status, detail) {
+  constructor(message, status, detail, data) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.detail = detail || null;
+    this.data = data || null; // the parsed error body, e.g. { detail, candidates } when a URL holds several skills
   }
 }
 
@@ -73,7 +74,7 @@ export const apiRequest = async (path, { method = 'GET', body, form, fallback, s
   }
   if (!response.ok) {
     const detail = errorMessage(data, null);
-    throw new ApiError(detail || fallback || `Request failed (${response.status})`, response.status, detail);
+    throw new ApiError(detail || fallback || `Request failed (${response.status})`, response.status, detail, data);
   }
   return data;
 };
@@ -539,16 +540,21 @@ function skillRequest(input, fallback) {
 }
 
 /**
- * A preview, nothing is saved. `input` is { file } (a .zip, .skill or SKILL.md) or the editor's fields
- * { name, description, body }. Resolves with { name, description, skill_md, files, warnings, source,
- * source_ref, total_bytes, replaces, exists }; a rejection carries the reason in `detail`.
+ * A preview, nothing is saved. `input` is { file } (a .zip, .skill or SKILL.md), { url, path? } (a GitHub
+ * repository or folder, or a direct .zip / .skill link) or the editor's fields { name, description, body }.
+ * Resolves with { name, description, skill_md, files, warnings, source, source_ref, total_bytes, replaces,
+ * exists, pinned_url }; a rejection carries the reason in `detail`, and `data.candidates` (folders to
+ * choose from, send one back as `path`) when a URL holds several skills.
  */
 export const previewSkill = async (input) => apiRequest(`${SKILLS}/import`, skillRequest(input, 'Could not read the skill'));
 
 /** Saves a reviewed skill, DISABLED. Same `input` as previewSkill. Resolves with the list item. */
 export const saveSkill = async (input) => apiRequest(SKILLS, skillRequest(input, 'Could not save the skill'));
 
-/** Edit one of your skills: { skill_md } (the whole file) or { description, body }, plus optional files. */
+/**
+ * Edit one of your skills: { skill_md } (the whole file) or { description, body }, plus optional files; or
+ * { url, expect_ref? } to update it from where it came from (it is switched off again for a new review).
+ */
 export const updateSkill = async (name, body) =>
   apiRequest(`${SKILLS}/user/${encodeURIComponent(name)}`, { method: 'PUT', body, fallback: 'Could not save the skill' });
 
@@ -563,6 +569,35 @@ export const patchSkill = async (source, name, flags) =>
 export const deleteSkill = async (name) =>
   apiRequest(`${SKILLS}/user/${encodeURIComponent(name)}`, { method: 'DELETE', fallback: 'Could not delete the skill' });
 
+const ADMIN_SKILLS = '/api/admin/skills';
+
+/** Admin: every built-in and server skill, `enabled` = the setting for everyone. */
+export const fetchAdminSkills = async () => apiRequest(ADMIN_SKILLS, { fallback: 'Failed to load skills' });
+
+export const fetchAdminSkill = async (source, name) =>
+  apiRequest(`${ADMIN_SKILLS}/${encodeURIComponent(source)}/${encodeURIComponent(name)}`, { fallback: 'Failed to load the skill' });
+
+/** Preview (nothing saved) of a server skill; `input` as for previewSkill. */
+export const previewAdminSkill = async (input) =>
+  apiRequest(`${ADMIN_SKILLS}/import`, skillRequest(input, 'Could not read the skill'));
+
+/** Saves a reviewed server skill (it is on for everyone at once). */
+export const saveAdminSkill = async (input) => apiRequest(ADMIN_SKILLS, skillRequest(input, 'Could not save the skill'));
+
+export const updateAdminSkill = async (name, body) =>
+  apiRequest(`${ADMIN_SKILLS}/server/${encodeURIComponent(name)}`, { method: 'PUT', body, fallback: 'Could not save the skill' });
+
+/** Turn a built-in or server skill on or off for everyone. */
+export const setAdminSkillEnabled = async (source, name, enabled) =>
+  apiRequest(`${ADMIN_SKILLS}/${encodeURIComponent(source)}/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    body: { enabled },
+    fallback: 'Could not change the skill',
+  });
+
+export const deleteAdminSkill = async (name) =>
+  apiRequest(`${ADMIN_SKILLS}/server/${encodeURIComponent(name)}`, { method: 'DELETE', fallback: 'Could not delete the skill' });
+
 const PLANS = '/api/plans';
 
 /**
@@ -571,6 +606,21 @@ const PLANS = '/api/plans';
  * step_counts, active_chat_id }. `fetchPlan` adds `text` (markdown) and `chats`. 404 when it is not the caller's.
  */
 export const fetchPlan = async (id) => apiRequest(`${PLANS}/${encodeURIComponent(id)}`, { fallback: 'Failed to load the plan' });
+
+/**
+ * Versions. `fetchPlan` of any version id answers with that version (`is_latest`, `latest_id`, `version`, `version_count`,
+ * `plan_id`, `author`, `note`, and `proposal`: a change Sparky proposed that waits for approval, or null); a proposed
+ * change has `proposed_for` (the version it would replace). It also returns `approach`, `risks` and `success_criteria`.
+ */
+export const fetchPlanVersions = async (id) =>
+  apiRequest(`${PLANS}/${encodeURIComponent(id)}/versions`, { fallback: 'Failed to load the versions' });
+
+/**
+ * Edit a plan (its latest version): `body` is { steps: [{ id?, text }], title?, goal?, approach?, risks?,
+ * success_criteria?, note? }. Makes a new version and resolves with it (a new id).
+ */
+export const updatePlan = async (id, body) =>
+  apiRequest(`${PLANS}/${encodeURIComponent(id)}`, { method: 'PUT', body, fallback: 'Could not save the plan' });
 
 /** The plan a chat is running now (an array of zero or one plan). */
 export const fetchChatPlans = async (chatId) =>

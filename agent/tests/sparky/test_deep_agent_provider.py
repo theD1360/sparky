@@ -77,6 +77,7 @@ async def test_sparky_tools_run_next_to_the_builtins():
     assert safe_to_original == {
         "list_directory": "list_directory",
         # In-process long-term memory tools are always added with Postgres.
+        "draft_skill": "draft_skill",
         "search_knowledge": "search_knowledge",
         "get_knowledge_node": "get_knowledge_node",
         "remember": "remember",
@@ -90,6 +91,7 @@ async def test_sparky_tools_run_next_to_the_builtins():
         "search_documents": "search_documents",
         "save_document": "save_document",
         "save_plan": "save_plan",
+        "update_plan_text": "update_plan_text",
     }
     bound = _ScriptedModel.bound_tool_names
     assert len(bound) == len(set(bound))

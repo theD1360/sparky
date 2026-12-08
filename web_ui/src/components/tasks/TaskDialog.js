@@ -21,6 +21,8 @@ import { useModels } from '../../query/hooks/useModels';
 import { useCreateScheduledTask, useUpdateScheduledTask } from '../../query/hooks/useScheduledTasks';
 
 export const MAX_PROMPT_CHARS = 8000;
+/** A task whose prompt is the plan command runs a saved plan unattended. */
+const isPlanRun = (prompt) => /^\s*\/execute[-_]plan\b/.test(prompt || '');
 const DEFAULT_MODEL = { id: '', label: 'Default model' };
 
 function initialForm(task, prefill) {
@@ -157,7 +159,12 @@ function TaskDialog({ open, task, prefill, onClose, onSaved }) {
             value={form.prompt}
             onChange={(e) => set({ prompt: e.target.value })}
             error={Boolean(promptError)}
-            helperText={promptError || `${form.prompt.length} of ${MAX_PROMPT_CHARS}`}
+            helperText={
+              promptError ||
+              (isPlanRun(form.prompt)
+                ? 'Runs an approved plan with nobody to approve anything. A draft plan is not run. '
+                : '') + `${form.prompt.length} of ${MAX_PROMPT_CHARS}`
+            }
             slotProps={{ htmlInput: { maxLength: MAX_PROMPT_CHARS } }}
           />
           <ScheduleBuilder value={form.schedule} onChange={(schedule) => set({ schedule })} />

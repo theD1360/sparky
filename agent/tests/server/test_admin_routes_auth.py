@@ -19,6 +19,10 @@ ROUTES = [
     ("POST", "/api/admin/servers/foo/reload", None),
     ("GET", "/api/admin/mcp/servers", None),
     ("POST", "/api/admin/mcp/reload", None),
+    ("GET", "/api/admin/skills", None),
+    ("POST", "/api/admin/skills", {"name": "x", "description": "x. y.", "body": "z"}),
+    ("PATCH", "/api/admin/skills/built-in/deep-dive", {"enabled": False}),
+    ("DELETE", "/api/admin/skills/server/x", None),
 ]
 
 

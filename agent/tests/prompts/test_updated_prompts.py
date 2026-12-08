@@ -111,7 +111,7 @@ class TestPromptSyntax:
         
         # Should have prompt commands
         assert "/analyze_knowledge_structure" in content
-        assert "/solve_problem" in content
+        assert "/solve-problem" in content
 
     def test_all_updated_prompts_have_structure(self):
         """Test that all major prompts have been updated with new structure."""

@@ -1,6 +1,16 @@
 # Skills: design
 
-Status: proposal. Nothing on this page is built yet.
+Status: phases 1 to 4 are built. This page is kept as the design and its reasoning; the user guide ([Skills](../user-guide/skills.md)) describes what exists.
+
+Built differently from the text below, or not built:
+
+- A server skill an admin adds is **on for everyone at once** (the admin reads the review screen first). Only a user's own skills, uploads, URL imports and Sparky's drafts start switched off.
+- A built-in or server skill an admin turns off is **hidden from users completely**, not shown as a locked row. The setting is in the new `server_settings` table (migration 026).
+- Scheduled runs read the owner through a separate context variable (`SKILLS_SCOPE`), because a scheduled run publishes no user to the memory tools by design. The owner's own switches for built-in and server skills still apply to the run.
+- `draft_skill` only works when the user's own message mentions a skill, and at most 20 drafts can wait for review.
+- "Check for update" is a button the user presses; there is no background check or "update available" badge. Updating switches the skill off again.
+- When the prompt budget is exceeded, user skills are left out by least recently changed, not by last use (use is not recorded).
+- Not built: skills tagged for sub-agents, publishing a user skill to the server ("publish to server"), reading `.claude/skills` from the workspace, and skills from private GitHub repositories (the GitHub fetch is unauthenticated and subject to GitHub's rate limit).
 
 This page proposes how Sparky should load skills: folders of instructions and supporting files, in the [Agent Skills](https://agentskills.io) format that Claude Code, claude.ai, Codex and other agents use. A user should be able to add a skill they found or wrote, and Sparky should pick it up when a task calls for it.
 
@@ -10,7 +20,7 @@ Sparky has no skills. The nearest things are:
 
 | | What it is | Limits |
 |---|---|---|
-| MCP prompts as slash commands | `/deep_dive`, `/solve_problem`, `/make_plan`, … are prompts on the `knowledge` MCP server. `message_middlewares.py` replaces the message with the rendered prompt. | Only an admin can add them (they are code on an MCP server). The user has to know and type the command; Sparky never reaches for one on its own. |
+| MCP prompts as slash commands | `/deep_dive`, `/solve_problem`, `/make-plan`, … were prompts on the `knowledge` MCP server. `message_middlewares.py` replaces the message with the rendered prompt. | Only an admin can add them (they are code on an MCP server). The user has to know and type the command; Sparky never reaches for one on its own. |
 | Workflows | Step lists in the knowledge graph (`knowledge://workflows`, `execute_workflow`). | Tool-call sequences, not instructions. No supporting files. |
 | The "How I work" sheet | Generated description of Sparky's own tools and rules (`sparky/self_sheet.py`). | Not user-extendable. |
 
@@ -132,7 +142,7 @@ User skills live in Postgres, not on disk, so they follow the user, are backed u
 ## Relation to other work
 
 - **MCP prompts.** `deep_dive`, `solve_problem` and `execute_workflow` become built-in skills, so Sparky can reach for them without the user typing a command. `report_issue` and `request_feature` can stay prompts or become skills; either way `/name` keeps working.
-- **Planning.** [Planning](planning-design.md) replaces `/make_plan` and `/execute_plan` with plan documents and built-in commands. A built-in `planning` skill can hold the guidance for writing a good plan, with `save_plan` in its `include_tools`.
+- **Planning.** [Planning](planning-design.md) replaces `/make-plan` and `/execute-plan` with plan documents and built-in commands. A built-in `planning` skill can hold the guidance for writing a good plan, with `save_plan` in its `include_tools`.
 - **"How I work".** The self sheet lists enabled skills by name and source.
 
 ## Interfaces
