@@ -42,10 +42,11 @@ from typing import Any, Dict, Optional
 from database.auth_models import User
 from database.database import get_database_manager
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from middleware.auth_middleware import get_current_active_user
 from pydantic import BaseModel
-from sparky.skills import spec
+from sparky.skills import remote, spec
 from sparky.skills.service import (
     SOURCES,
     USER,
@@ -96,6 +97,31 @@ class EditorBody(BaseModel):
     description: str = ""
     body: str = ""
     files: Optional[Dict[str, str]] = None
+    # An import from a URL: ``url`` (GitHub or a direct .zip/.skill), ``path`` picks the skill
+    # folder when the archive has several, ``expect_ref`` (the ``source_ref`` the user reviewed)
+    # makes a save fail when what the URL serves has changed since.
+    url: str = ""
+    path: str = ""
+    expect_ref: str = ""
+
+
+class SkillChoice(Exception):
+    """The URL holds several skills; ``candidates`` are the folders to choose from."""
+
+    def __init__(self, candidates: list) -> None:
+        super().__init__("several skills")
+        self.candidates = candidates
+
+
+def choice_response(exc: SkillChoice) -> JSONResponse:
+    shown = ", ".join(c or "(repository root)" for c in exc.candidates[:12])
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": f"This contains more than one skill ({shown}). Choose one.",
+            "candidates": exc.candidates,
+        },
+    )
 
 
 class EditBody(BaseModel):
@@ -140,8 +166,9 @@ def _check_name(name: str) -> str:
         raise HTTPException(status_code=404, detail="Skill not found") from None
 
 
-async def _package(request: Request) -> spec.SkillPackage:
-    """The validated package a request describes: an uploaded file or the editor's JSON."""
+async def package_from_request(request: Request) -> spec.SkillPackage:
+    """The validated package a request describes: an uploaded file, a URL or the editor's JSON.
+    Raises ``SkillChoice`` when a URL holds several skills."""
     ctype = (request.headers.get("content-type") or "").lower()
     try:
         if ctype.startswith("multipart/form-data"):
@@ -154,6 +181,14 @@ async def _package(request: Request) -> spec.SkillPackage:
                 raise HTTPException(status_code=413, detail="The upload is larger than 10 MB")
             return spec.package_from_upload(getattr(upload, "filename", "") or "", data)
         body = EditorBody.model_validate(await request.json())
+        if body.url.strip():
+            try:
+                pkg = await remote.import_from_url(body.url, path=body.path or None)
+            except spec.MultipleSkills as exc:
+                raise SkillChoice(exc.candidates) from None
+            if body.expect_ref and pkg.source_ref.rsplit("@", 1)[-1] != body.expect_ref.rsplit("@", 1)[-1]:
+                raise spec.SkillError("What the URL serves has changed since you reviewed it; review it again")
+            return pkg
         return spec.package_from_editor(body.name, body.description, body.body, files=body.files)
     except spec.SkillError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -205,10 +240,11 @@ async def get_skill_file(
 
 
 @router.post("/import")
-async def import_preview(
-    request: Request, current_user: User = Depends(get_current_active_user)
-) -> Dict[str, Any]:
-    pkg = await _package(request)
+async def import_preview(request: Request, current_user: User = Depends(get_current_active_user)):
+    try:
+        pkg = await package_from_request(request)
+    except SkillChoice as exc:
+        return choice_response(exc)
     svc = await _service()
     uid = _uid(current_user)
     existing = await svc.store.get_skill(uid, pkg.name)
@@ -224,14 +260,16 @@ async def import_preview(
         "total_bytes": pkg.total_bytes,
         "replaces": replaces,
         "exists": existing is not None,
+        "pinned_url": pkg.pinned_url,
     }
 
 
 @router.post("", status_code=201)
-async def save_skill(
-    request: Request, current_user: User = Depends(get_current_active_user)
-) -> Dict[str, Any]:
-    pkg = await _package(request)
+async def save_skill(request: Request, current_user: User = Depends(get_current_active_user)):
+    try:
+        pkg = await package_from_request(request)
+    except SkillChoice as exc:
+        return choice_response(exc)
     svc = await _service()
     uid = _uid(current_user)
     try:

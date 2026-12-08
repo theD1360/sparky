@@ -71,6 +71,8 @@ class SkillPackage:
     warnings: List[str] = field(default_factory=list)
     source: str = "upload"
     source_ref: str = ""
+    # For an import from a URL: a URL that fetches exactly this version again (the commit pinned).
+    pinned_url: str = ""
 
     @property
     def skill_md(self) -> str:
@@ -259,12 +261,65 @@ def package_from_editor(
     return finish_package(all_files, folder=None, source="editor")
 
 
-def package_from_zip(data: bytes, *, source_ref: str = "") -> SkillPackage:
+class MultipleSkills(SkillError):
+    """The archive holds several skill folders; ``candidates`` lists them (a folder path
+    inside the archive, ``""`` for the archive root) so the caller can ask which one."""
+
+    def __init__(self, candidates: List[str]) -> None:
+        super().__init__("The archive contains more than one skill")
+        self.candidates = candidates
+
+
+def _check_member(info: zipfile.ZipInfo) -> None:
+    mode = (info.external_attr >> 16) & 0xFFFF
+    if stat.S_ISLNK(mode):
+        raise SkillError(f"The archive contains a symbolic link: {info.filename!r}")
+    if info.flag_bits & 0x1:
+        raise SkillError("The archive is encrypted")
+
+
+def _choose_folder(members: List[Tuple[str, zipfile.ZipInfo]], subdir: Optional[str]) -> str:
+    """The skill folder (``""`` = the archive root) to import from a repository-style archive."""
+    found = sorted(
+        {p[: -len(SKILL_FILE)].rstrip("/") for p, _ in members if p == SKILL_FILE or p.endswith("/" + SKILL_FILE)}
+    )
+    wanted = (subdir or "").strip("/")
+    if wanted:
+        try:
+            wanted = clean_path(wanted)
+        except SkillError:
+            raise SkillError("The path to the skill folder is not valid") from None
+        under = [c for c in found if c == wanted or c.startswith(wanted + "/")]
+        if not under:
+            raise SkillError(f"There is no SKILL.md in {wanted}")
+        if wanted in under:
+            return wanted
+        found = under
+    if not found:
+        raise SkillError("The archive has no SKILL.md")
+    if len(found) > 1:
+        raise MultipleSkills(found)
+    return found[0]
+
+
+def package_from_zip(
+    data: bytes,
+    *,
+    source_ref: str = "",
+    select: bool = False,
+    strip_wrapper: bool = False,
+    subdir: Optional[str] = None,
+) -> SkillPackage:
     """A skill from a ``.zip`` / ``.skill`` archive: one skill folder, or SKILL.md at the root.
 
     Read entirely in memory. Refused: symlinks, unsafe paths, encrypted members, more
     than one skill, and anything over the size limits (counted on the bytes really read,
     so a forged size field does not help).
+
+    ``select=True`` is for a whole repository's archive: the skill folder is picked from
+    wherever it sits (``subdir``, or the only folder with a SKILL.md; ``MultipleSkills`` lists
+    them when there are several), ``strip_wrapper`` drops the single top folder GitHub adds,
+    and only the chosen folder is checked: other files, links and odd paths are ignored.
     """
     if len(data) > MAX_UPLOAD_BYTES:
         raise SkillError(f"The file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
@@ -278,22 +333,40 @@ def package_from_zip(data: bytes, *, source_ref: str = "") -> SkillPackage:
             raise SkillError(f"The archive has more than {MAX_ARCHIVE_ENTRIES} entries")
         members: List[Tuple[str, zipfile.ZipInfo]] = []
         warnings: List[str] = []
-        declared = 0
         for info in infos:
             name = info.filename
-            mode = (info.external_attr >> 16) & 0xFFFF
-            if stat.S_ISLNK(mode):
-                raise SkillError(f"The archive contains a symbolic link: {name!r}")
-            if info.flag_bits & 0x1:
-                raise SkillError("The archive is encrypted")
+            if not select:
+                _check_member(info)
             if info.is_dir():
-                if name.strip("/"):
+                if name.strip("/") and not select:
                     clean_path(name.rstrip("/"))
                 continue
             parts = name.split("/")
             if parts[0] in _IGNORED_DIRS or parts[-1] in _IGNORED_NAMES:
                 continue
-            path = clean_path(name)
+            try:
+                path = clean_path(name)
+            except SkillError:
+                if select:
+                    continue  # an odd name outside the skill is not our concern
+                raise
+            members.append((path, info))
+        if select:
+            if strip_wrapper:
+                tops = {p.split("/", 1)[0] for p, _ in members}
+                if len(tops) == 1 and all("/" in p for p, _ in members):
+                    members = [(p.split("/", 1)[1], i) for p, i in members]
+            chosen = _choose_folder(members, subdir)
+            if chosen:
+                base = chosen.rsplit("/", 1)[-1]
+                members = [
+                    (f"{base}/{p[len(chosen) + 1:]}", i) for p, i in members if p.startswith(chosen + "/")
+                ]
+            for _p, info in members:
+                _check_member(info)
+        declared = 0
+        for path, info in members:
+            mode = (info.external_attr >> 16) & 0xFFFF
             if mode & 0o111:
                 warnings.append(
                     f"{path} is marked executable in the archive; Sparky stores no file modes"
@@ -305,7 +378,6 @@ def package_from_zip(data: bytes, *, source_ref: str = "") -> SkillPackage:
                 raise SkillError(
                     f"The skill is larger than {MAX_TOTAL_BYTES // (1024 * 1024)} MB uncompressed"
                 )
-            members.append((path, info))
         if not members:
             raise SkillError("The archive has no files")
         if len(members) > MAX_FILES + 50:  # a little slack for files that are left out
@@ -315,7 +387,7 @@ def package_from_zip(data: bytes, *, source_ref: str = "") -> SkillPackage:
         folder: Optional[str] = None
         prefix = ""
         if len(skill_mds) > 1 and SKILL_FILE in skill_mds:
-            raise SkillError("The archive contains more than one skill")
+            raise MultipleSkills([""] + [p[: -len(SKILL_FILE)].rstrip("/") for p in skill_mds if p != SKILL_FILE])
         if SKILL_FILE in skill_mds:
             pass  # SKILL.md at the root: the name comes from the frontmatter
         else:
@@ -324,7 +396,7 @@ def package_from_zip(data: bytes, *, source_ref: str = "") -> SkillPackage:
                 prefix = top[0][: -len(SKILL_FILE)]
                 folder = prefix.rstrip("/")
             elif len(skill_mds) > 1:
-                raise SkillError("The archive contains more than one skill")
+                raise MultipleSkills([p[: -len(SKILL_FILE)].rstrip("/") for p in skill_mds])
             else:
                 raise SkillError("The archive has no SKILL.md at its top level or in a single folder")
 
