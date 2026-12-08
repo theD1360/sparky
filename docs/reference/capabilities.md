@@ -9,7 +9,7 @@ Sparky's agent is a [Deep Agents](../concepts/deep-agents.md) agent. Its tools c
 | Tool | What it does | Approval |
 |------|--------------|----------|
 | `ls`, `read_file`, `glob`, `grep` | Read the workspace (`SPARKY_WORKSPACE`, default `/app`). | Never. `.env*` and `mcp.json` cannot be read. |
-| `write_file`, `edit_file` | Write the workspace. | Only for sensitive paths. |
+| `write_file`, `edit_file` | Write the workspace. When `edit_file` cannot find `old_string` (or finds it more than once), the error adds a short hint read through the same backend: where a whitespace-insensitive match is, the closest region with its similarity, or the line numbers of each match. The file is never changed by the hint. | Only for sensitive paths. |
 | `delete` | Delete a file. | Sensitive paths, see [Safety](../concepts/safety.md). |
 | `execute` | Run a shell command in the workspace. Only with `SPARKY_AGENT_BACKEND=shell`. | Every call, unless `SPARKY_APPROVE_SHELL=false`. |
 | `write_todos` | A planning checklist. | No. |
