@@ -3,6 +3,7 @@ import { Link as RouterLink } from 'react-router-dom';
 import { Alert, Box, Button, Skeleton } from '@mui/material';
 import Markdown from './Markdown';
 import { PlanSteps, PlanStatusChip, isRunnable } from '../planning/PlanParts';
+import { PlanCompareDialog } from '../planning/PlanCompare';
 import { usePlanRun } from './PlanRunContext';
 import { useAbandonPlan, useApprovePlan, usePlan } from '../../query/hooks/usePlans';
 import { useDeleteDocument } from '../../query/hooks/useDocuments';
@@ -26,6 +27,7 @@ function PlanCard({ planId, args = {} }) {
   const { runPlan } = usePlanRun();
   const [discarded, setDiscarded] = useState(false);
   const [problem, setProblem] = useState('');
+  const [comparing, setComparing] = useState(false);
 
   const act = async (fn) => {
     setProblem('');
@@ -48,20 +50,28 @@ function PlanCard({ planId, args = {} }) {
   const goal = (plan && plan.goal) || args.goal || '';
   const steps = plan ? plan.steps : asSteps(args.steps);
   const status = plan ? plan.status : 'draft';
+  // a change Sparky proposed to a plan (update_plan_text): a draft version, the approved plan stays until it is approved
+  const proposal = Boolean(plan && plan.proposed_for);
   const busy = approve.isPending || abandon.isPending || discard.isPending;
 
   return (
     <Box
       role="group"
-      aria-label={`Plan: ${title}`}
+      aria-label={`${proposal ? 'Proposed change to plan' : 'Plan'}: ${title}`}
       sx={{ border: '1px solid', borderColor: 'border.default', borderRadius: '14px', px: 1.75, py: 1.5, display: 'flex', flexDirection: 'column', gap: 1.25 }}
     >
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
         <Box component="h3" sx={{ m: 0, fontSize: 15, fontWeight: 600, flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>
           {title}
         </Box>
+        {proposal && <Box component="span" sx={{ fontSize: 12, color: 'text.muted' }}>Proposed change</Box>}
         {plan ? <PlanStatusChip status={status} /> : <Skeleton variant="rounded" width={64} height={24} aria-label="Loading the plan" role="status" />}
       </Box>
+      {proposal && (
+        <Box sx={{ fontSize: 13.5, color: 'text.muted' }}>
+          {`The approved plan stays as it is, and keeps running, until you approve this change.${plan.note ? ` ${plan.note}` : ''}`}
+        </Box>
+      )}
       {goal && <Markdown sx={{ fontSize: 14 }}>{goal}</Markdown>}
       <PlanSteps steps={steps} label={`Steps of ${title}`} />
       {isError && !isPending && <Alert severity="warning">Could not load the plan&apos;s current state.</Alert>}
@@ -74,7 +84,12 @@ function PlanCard({ planId, args = {} }) {
         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
           {status === 'draft' && (
             <Button size="small" variant="contained" disabled={busy} onClick={() => act(() => approve.mutateAsync({ id: plan.id }))}>
-              Approve
+              {proposal ? 'Approve change' : 'Approve'}
+            </Button>
+          )}
+          {proposal && (
+            <Button size="small" variant="outlined" onClick={() => setComparing(true)}>
+              Compare
             </Button>
           )}
           {isRunnable(plan) && runPlan && (
@@ -100,12 +115,15 @@ function PlanCard({ planId, args = {} }) {
               Discard
             </Button>
           )}
-          {(status === 'approved' || status === 'in_progress') && (
+          {!proposal && (status === 'approved' || status === 'in_progress') && (
             <Button size="small" color="inherit" disabled={busy} onClick={() => act(() => abandon.mutateAsync({ id: plan.id }))}>
               Abandon
             </Button>
           )}
         </Box>
+      )}
+      {proposal && (
+        <PlanCompareDialog open={comparing} onClose={() => setComparing(false)} beforeId={plan.proposed_for} afterId={plan.id} />
       )}
     </Box>
   );

@@ -1,6 +1,13 @@
 # Planning: design
 
-Status: proposal. Nothing on this page is built yet.
+Status: phases 1 to 4 built. Where the build differs from the proposal, or is not done:
+
+- `PUT /api/plans/{id}` takes the structured fields and the whole step list (`{id?, text}`), not edited markdown. The editor and `update_plan_text(plan, title?, goal?, steps?, approach?, risks?, success_criteria?, note?)` use the same fields; the markdown is always rendered from them. Plans keep these fields in their state so an edit does not have to parse markdown (plans saved earlier are parsed once).
+- A version of a plan is a document with `plan_id`, `previous_version_id` and `superseded_by` in its provenance, and no migration. A proposed edit of an approved plan is a draft version hidden by `proposed_for` until approved.
+- Step ids are `s1`, `s2`, ... and never reused. A reworded step keeps its earlier wordings (`aliases`), so a chat that started before the edit still reports progress for it.
+- A run in progress goes on with the new version's state, but its chat is not told about steps added by an edit. The user sends `/execute_plan <name>` again in that chat to hand over the remaining steps. Not built: telling the chat on its own.
+- A scheduled task runs a plan with the prompt `/execute_plan <plan id>`, not with a `plan_id` field. A finished plan starts over in an unattended run so a recurring task works; an attended `/execute_plan` still refuses a finished plan.
+- Not built: `POST /api/plans/{id}/run`, `/execute_plan` asking whether to move a plan that runs in another chat (an attended run takes it over and notes the move), and importing the old `plans/` files.
 
 This page proposes how Sparky should make, keep and carry out plans. It replaces the `/make_plan` and `/execute_plan` prompts with plans that live in the user's document store and drive the progress list in the chat.
 

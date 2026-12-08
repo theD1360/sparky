@@ -642,8 +642,10 @@ def _my_memory() -> List[str]:
         "(title, goal, steps, and optionally approach, risks, success criteria). The user approves it before it "
         "can run, and only then is it a source for `search_documents`. `/execute_plan <name>` runs an approved "
         "plan in the chat: I call `write_todos` with its steps word for word and keep that list current, and the "
-        "app saves each step's status to the plan from those calls. Extra todos stay in the chat; I cannot add "
-        "steps to an approved plan.",
+        "app saves each step's status to the plan from those calls. Extra todos stay in the chat. I cannot change "
+        "an approved plan: `update_plan_text` saves my edit as a new draft version the user approves (the approved "
+        "version keeps running until then; progress carries over by step id). A scheduled task can run an approved "
+        "plan unattended with `/execute_plan <id>`: a draft is never run, and nobody can approve anything.",
         "",
     ]
     return lines

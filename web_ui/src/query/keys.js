@@ -49,6 +49,7 @@ export const qk = {
   /** Plans. `plans(userId)` is the prefix of every plan entry; `chatPlan` is the plan a chat is running. */
   plans: (userId) => ['plans', userId],
   plan: (userId, id) => ['plans', userId, 'item', id],
+  planVersions: (userId, id) => ['plans', userId, 'versions', id],
   chatPlan: (userId, chatId, signature) => ['plans', userId, 'chat', chatId, signature || null],
   /** The brain map. `brain(userId)` is the prefix of the graph and every node detail. */
   brain: (userId) => ['brain', userId],

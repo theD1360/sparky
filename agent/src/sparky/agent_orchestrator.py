@@ -1405,6 +1405,13 @@ class AgentOrchestrator:
         # A scheduled run has no user above, but may use that user's skills marked "allow in
         # scheduled tasks": the skills backends read the owner from this (None otherwise).
         skills_token = SKILLS_SCOPE.set(self._skills_scope())
+        # A plan run syncs its progress to its owner's plan even when nothing else may know the
+        # owner (an autonomous run): this is the only thing the id is used for.
+        from knowledge_graph.plans import CURRENT_PLAN_USER
+
+        plan_user_token = CURRENT_PLAN_USER.set(
+            self._user_id if self._user_id and self._user_id not in SYNTHETIC_USER_IDS else None
+        )
         # What the user typed this turn (never attachments or tool output): the
         # `remember` tool only stores what this text supports.
         thread_token = CURRENT_THREAD_ID.set(self._thread_id)
@@ -1434,6 +1441,7 @@ class AgentOrchestrator:
         finally:
             CURRENT_USER_ID.reset(user_token)
             SKILLS_SCOPE.reset(skills_token)
+            CURRENT_PLAN_USER.reset(plan_user_token)
             CURRENT_USER_TEXT.reset(text_token)
             CURRENT_THREAD_ID.reset(thread_token)
             CURRENT_SELF_WRITES_OK.reset(self_token)

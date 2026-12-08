@@ -549,13 +549,27 @@ async def _drop_unreferenced(user_id: str, doc_hash: str, store: Any) -> None:
 
 
 async def remove_document(user_id: str, doc_id: Any, *, store: Any) -> bool:
-    """Delete one of the caller's documents, its passages and its original file."""
+    """Delete one of the caller's documents, its passages and its original file. Deleting a
+    plan (its current version) deletes every version of it; deleting a proposed edit or an
+    older version deletes only that version."""
     doc = await store.get_document(user_id, doc_id)
-    if doc is None or not await store.delete_document(user_id, doc_id):
+    if doc is None:
         return False
-    if doc.get("doc_hash"):
-        await asyncio.to_thread(_files.delete_original, user_id, doc["doc_hash"])
-    return True
+    versions = [doc]
+    if (
+        doc.get("kind") == "plan"
+        and not (doc.get("superseded_by") or doc.get("proposed_for"))
+        and hasattr(store, "list_plan_versions")
+    ):
+        versions = await store.list_plan_versions(user_id, uuid.UUID(str(doc.get("plan_id") or doc["id"]))) or [doc]
+    gone = False
+    for version in versions:
+        if not await store.delete_document(user_id, version["id"]):
+            continue
+        gone = gone or str(version["id"]) == str(doc["id"])
+        if version.get("doc_hash"):
+            await asyncio.to_thread(_files.delete_original, user_id, version["doc_hash"])
+    return gone
 
 
 # -- reading ----------------------------------------------------------------------
