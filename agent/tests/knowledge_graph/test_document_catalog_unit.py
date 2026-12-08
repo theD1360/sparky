@@ -170,7 +170,9 @@ def test_each_user_sees_only_their_own_documents():
     assert "bob-notes" in bob and "alice-secret" not in bob
 
 
-def test_the_catalog_comes_before_the_retrieved_sections_in_the_block():
+def test_the_catalog_comes_before_the_retrieved_sections_in_the_block(monkeypatch):
+    # assemble() only adds stored sections when Postgres is configured (CI has no database)
+    monkeypatch.setenv("SPARKY_DB_URL", "postgresql://u:p@localhost:1/none")
     st = Store([row("alice", "a.pdf")])
     block = run(assembler(st).assemble("alice", "hello", thread_id="c"))
     assert "<document_catalog>" in block and "- a.pdf" in block
