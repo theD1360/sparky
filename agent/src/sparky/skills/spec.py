@@ -265,9 +265,10 @@ class MultipleSkills(SkillError):
     """The archive holds several skill folders; ``candidates`` lists them (a folder path
     inside the archive, ``""`` for the archive root) so the caller can ask which one."""
 
-    def __init__(self, candidates: List[str]) -> None:
+    def __init__(self, candidates: List[str], total: Optional[int] = None) -> None:
         super().__init__("The archive contains more than one skill")
         self.candidates = candidates
+        self.total = total if total is not None else len(candidates)  # more than listed when capped
 
 
 def _check_member(info: zipfile.ZipInfo) -> None:

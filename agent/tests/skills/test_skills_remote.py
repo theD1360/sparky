@@ -61,80 +61,130 @@ def factory(handler: Callable[[httpx.Request], httpx.Response]):
     return lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=False)
 
 
-def github(repo_zip: bytes, *, refs: Dict[str, int] = None, seen: List[str] = None):
-    """A fake GitHub: commits API (by ref -> status; default 200 for any) and codeload."""
+def github(files: Dict[str, bytes], *, refs: Dict[str, int] = None, seen: List[str] = None, tree=None, modes=None,
+           sizes=None, contents_ok=True, rate=None):
+    """A fake GitHub (no archive download exists any more): commits API, git trees API, contents API
+    and raw.githubusercontent.com. ``files`` is path -> bytes at the commit; ``tree`` overrides the
+    tree answer (e.g. ``{"truncated": True, "tree": []}``); ``modes`` / ``sizes`` override one path."""
+    modes, sizes = modes or {}, sizes or {}
+
+    def entries():
+        return [
+            {"path": p, "mode": modes.get(p, "100644"), "type": "commit" if modes.get(p) == "160000" else "blob",
+             "size": sizes.get(p, len(c)), "sha": "x"}
+            for p, c in files.items()
+        ]
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if seen is not None:
             seen.append(url)
-        if request.url.host == "api.github.com":
+        host = request.url.host
+        if host == "api.github.com" and rate:
+            return httpx.Response(rate[0], headers=rate[1], json={"message": "rate limit"})
+        if host == "api.github.com" and "/commits/" in url:
             ref = url.split("/commits/", 1)[1]
             status = (refs or {}).get(ref, 200)
             if status != 200:
                 return httpx.Response(status, json={"message": "nope"})
             return httpx.Response(200, json={"sha": SHA})
-        if request.url.host == "codeload.github.com":
-            assert url.endswith("/zip/" + SHA)
-            return httpx.Response(200, content=repo_zip)
+        if host == "api.github.com" and "/git/trees/" in url:
+            assert url.split("/git/trees/")[1] == SHA + "?recursive=1"
+            return httpx.Response(200, json=tree if tree is not None else {"truncated": False, "tree": entries()})
+        if host == "api.github.com" and "/contents/" in url:
+            assert contents_ok
+            folder = url.split("/contents/", 1)[1].split("?")[0].strip("/")
+            items = []
+            subdirs = set()
+            for p, c in files.items():
+                if p.startswith(folder + "/"):
+                    rest = p[len(folder) + 1:]
+                    if "/" in rest:
+                        subdirs.add(folder + "/" + rest.split("/")[0])
+                    else:
+                        items.append({"path": p, "type": "symlink" if modes.get(p) == "120000" else "file", "size": sizes.get(p, len(c))})
+            items += [{"path": d, "type": "dir", "size": 0} for d in sorted(subdirs)]
+            return httpx.Response(200, json=items)
+        if host == "raw.githubusercontent.com":
+            prefix = f"/acme/tools/{SHA}/"
+            assert request.url.path.startswith(prefix)
+            path = request.url.path[len(prefix):]
+            return httpx.Response(200, content=files[path]) if path in files else httpx.Response(404)
         return httpx.Response(404)
 
     return factory(handler)
 
 
+# a repository bigger than any download cap would allow: only the tree and one folder are ever fetched
 REPO = {
-    "repo-" + SHA + "/README.md": b"# repo",
-    "repo-" + SHA + "/skills/pdf/SKILL.md": skill_md("pdf", "Fill PDFs. Use for PDFs."),
-    "repo-" + SHA + "/skills/pdf/ref/guide.md": b"# guide",
-    "repo-" + SHA + "/docs/big.bin": b"\x00" * (2 * 1024 * 1024),
-    "repo-" + SHA + "/link": b"/etc/passwd",
+    "README.md": b"# repo",
+    "skills/pdf/SKILL.md": skill_md("pdf", "Fill PDFs. Use for PDFs."),
+    "skills/pdf/ref/guide.md": b"# guide",
+    "docs/big.bin": b"\x00" * (2 * 1024 * 1024),
+    "link": b"/etc/passwd",
 }
+BIG = {"docs/huge.bin": b"x"}
+BIG_SIZES = {"docs/huge.bin": 50 * 1024 * 1024}
+
+
+def raw_requests(seen: List[str]) -> List[str]:
+    return [u for u in seen if "raw.githubusercontent.com" in u]
 
 
 # -- GitHub ------------------------------------------------------------------------------------
 
 
-async def test_github_repo_url_finds_the_single_skill_and_pins_the_commit(guarded):
+async def test_github_repo_url_uses_the_tree_and_downloads_only_the_skill_folder(guarded):
     seen: List[str] = []
+    files = {**REPO, **{"big/%d.bin" % i: b"x" for i in range(3)}}
     pkg = await remote.import_from_url(
-        "https://github.com/acme/tools", client_factory=github(zip_of(REPO, symlinks={"repo-" + SHA + "/link"}), seen=seen)
+        "https://github.com/acme/tools",
+        client_factory=github(files, sizes={"docs/big.bin": 400 * 1024 * 1024}, modes={"link": "120000"}, seen=seen),
     )
     assert pkg.name == "pdf" and pkg.source == "url"
     assert sorted(pkg.files) == ["SKILL.md", "ref/guide.md"]
     assert pkg.source_ref == f"https://github.com/acme/tools@{SHA}"
     assert pkg.pinned_url == f"https://github.com/acme/tools/tree/{SHA}"
     assert seen[0] == "https://api.github.com/repos/acme/tools/commits/HEAD"
-    assert seen[1] == f"https://codeload.github.com/acme/tools/zip/{SHA}"
-    # every request went through the guard
-    assert guarded == seen
+    assert seen[1] == f"https://api.github.com/repos/acme/tools/git/trees/{SHA}?recursive=1"
+    assert sorted(u.rsplit(SHA + "/", 1)[1] for u in raw_requests(seen)) == ["skills/pdf/SKILL.md", "skills/pdf/ref/guide.md"]
+    assert not any("codeload" in u for u in seen)
+    assert set(seen) <= set(guarded)  # every request went through the guard
+    assert len(guarded) == len(seen)
+
+
+async def test_a_huge_repository_with_a_folder_url_works(guarded):
+    files = {**REPO, **BIG, "skills/doc/SKILL.md": skill_md("doc", "Docs. Use for docs.")}
+    pkg = await remote.import_from_url(
+        "https://github.com/acme/tools/tree/main/skills/doc", client_factory=github(files, sizes=BIG_SIZES)
+    )
+    assert pkg.name == "doc"
+    assert pkg.source_ref == f"https://github.com/acme/tools/tree/main/skills/doc@{SHA}"
 
 
 async def test_github_tree_url_with_a_path_picks_that_folder(guarded):
-    other = {**REPO, "repo-" + SHA + "/skills/xls/SKILL.md": skill_md("xls", "Sheets. Use for sheets.")}
-    pkg = await remote.import_from_url(
-        "https://github.com/acme/tools/tree/main/skills/xls", client_factory=github(zip_of(other))
-    )
+    other = {**REPO, "skills/xls/SKILL.md": skill_md("xls", "Sheets. Use for sheets.")}
+    pkg = await remote.import_from_url("https://github.com/acme/tools/tree/main/skills/xls", client_factory=github(other))
     assert pkg.name == "xls"
-    assert pkg.source_ref == f"https://github.com/acme/tools/tree/main/skills/xls@{SHA}"
 
 
-async def test_github_with_several_skills_lists_them(guarded):
-    other = {**REPO, "repo-" + SHA + "/skills/xls/SKILL.md": skill_md("xls", "Sheets. Use for sheets.")}
+async def test_a_root_with_many_skills_lists_candidates_without_downloading_files(guarded):
+    seen: List[str] = []
+    many = {f"skills/s{i:02d}/SKILL.md": skill_md(f"s{i:02d}") for i in range(60)}
     with pytest.raises(spec.MultipleSkills) as exc:
-        await remote.import_from_url("https://github.com/acme/tools", client_factory=github(zip_of(other)))
-    assert exc.value.candidates == ["skills/pdf", "skills/xls"]
+        await remote.import_from_url("https://github.com/acme/tools", client_factory=github(many, seen=seen))
+    assert len(exc.value.candidates) == remote.MAX_CANDIDATES == 50 and exc.value.total == 60
+    assert exc.value.candidates[0] == "skills/s00"
+    assert raw_requests(seen) == []  # nothing was downloaded to build the list
     # choosing one imports it
-    pkg = await remote.import_from_url(
-        "https://github.com/acme/tools", path="skills/xls", client_factory=github(zip_of(other))
-    )
-    assert pkg.name == "xls"
+    pkg = await remote.import_from_url("https://github.com/acme/tools", path="skills/s07", client_factory=github(many))
+    assert pkg.name == "s07"
 
 
 async def test_github_branch_names_with_slashes(guarded):
     seen: List[str] = []
     pkg = await remote.import_from_url(
-        "https://github.com/acme/tools/tree/feature/x/skills/pdf",
-        client_factory=github(zip_of(REPO), refs={"feature": 404}, seen=seen),
+        "https://github.com/acme/tools/tree/feature/x/skills/pdf", client_factory=github(REPO, refs={"feature": 404}, seen=seen)
     )
     assert pkg.name == "pdf"
     assert seen[0].endswith("/commits/feature") and seen[1].endswith("/commits/feature/x")
@@ -142,36 +192,141 @@ async def test_github_branch_names_with_slashes(guarded):
 
 async def test_github_blob_url_of_a_skill_md_uses_its_folder(guarded):
     pkg = await remote.import_from_url(
-        "https://github.com/acme/tools/blob/main/skills/pdf/SKILL.md", client_factory=github(zip_of(REPO))
+        "https://github.com/acme/tools/blob/main/skills/pdf/SKILL.md", client_factory=github(REPO)
     )
     assert pkg.name == "pdf"
 
 
 async def test_github_repo_whose_root_is_the_skill(guarded):
-    root = {"r-" + SHA + "/SKILL.md": skill_md("whole-repo"), "r-" + SHA + "/a.md": b"a"}
-    pkg = await remote.import_from_url("https://github.com/acme/whole.git", client_factory=github(zip_of(root)))
-    assert pkg.name == "whole-repo" and sorted(pkg.files) == ["SKILL.md", "a.md"]
+    pkg = await remote.import_from_url(
+        "https://github.com/acme/tools.git", client_factory=github({"SKILL.md": skill_md("whole-repo"), "a.md": b"a", "sub/b.md": b"b"})
+    )
+    assert pkg.name == "whole-repo" and sorted(pkg.files) == ["SKILL.md", "a.md", "sub/b.md"]
 
 
-async def test_symlink_inside_the_chosen_skill_is_still_refused(guarded):
-    bad = {**REPO, "repo-" + SHA + "/skills/pdf/evil": b"/etc/passwd"}
+async def test_a_truncated_tree_falls_back_to_listing_the_folder(guarded):
+    seen: List[str] = []
+    pkg = await remote.import_from_url(
+        "https://github.com/acme/tools/tree/main/skills/pdf",
+        client_factory=github(REPO, tree={"truncated": True, "tree": []}, seen=seen),
+    )
+    assert pkg.name == "pdf" and sorted(pkg.files) == ["SKILL.md", "ref/guide.md"]
+    listed = [u for u in seen if "/contents/" in u]
+    assert listed[0].endswith(f"/contents/skills/pdf?ref={SHA}") and any(u.endswith("skills/pdf/ref?ref=" + SHA) for u in listed)
+
+
+async def test_a_truncated_tree_without_a_folder_asks_for_a_folder_link(guarded):
+    with pytest.raises(FetchError, match="too large to list whole; link a single skill folder"):
+        await remote.import_from_url("https://github.com/acme/tools", client_factory=github(REPO, tree={"truncated": True, "tree": []}))
+
+
+async def test_a_tree_answer_over_the_cap_is_treated_as_truncated(guarded, monkeypatch):
+    monkeypatch.setattr(remote, "TREE_MAX_BYTES", 50)
+    pkg = await remote.import_from_url("https://github.com/acme/tools/tree/main/skills/pdf", client_factory=github(REPO))
+    assert pkg.name == "pdf"
+
+
+async def test_the_contents_fallback_refuses_symlinks_and_stays_bounded(guarded, monkeypatch):
+    trunc = {"truncated": True, "tree": []}
     with pytest.raises(spec.SkillError, match="symbolic link"):
         await remote.import_from_url(
-            "https://github.com/acme/tools", client_factory=github(zip_of(bad, symlinks={"repo-" + SHA + "/skills/pdf/evil"}))
+            "https://github.com/acme/tools/tree/main/skills/pdf",
+            client_factory=github({**REPO, "skills/pdf/ln": b"x"}, tree=trunc, modes={"skills/pdf/ln": "120000"}),
+        )
+    monkeypatch.setattr(remote, "MAX_LIST_REQUESTS", 1)
+    with pytest.raises(FetchError, match="too many files"):
+        await remote.import_from_url("https://github.com/acme/tools/tree/main/skills/pdf", client_factory=github(REPO, tree=trunc))
+
+
+async def test_an_oversize_file_is_refused_before_anything_is_downloaded(guarded):
+    seen: List[str] = []
+    with pytest.raises(spec.SkillError, match=r"ref/guide.md is larger than 1024 KB"):
+        await remote.import_from_url(
+            "https://github.com/acme/tools", client_factory=github(REPO, sizes={"skills/pdf/ref/guide.md": 5 * 1024 * 1024}, seen=seen)
+        )
+    assert raw_requests(seen) == []
+
+
+async def test_a_folder_over_the_total_limit_is_refused_before_downloading(guarded):
+    seen: List[str] = []
+    files = {"skills/p/SKILL.md": skill_md("p")}
+    sizes = {}
+    for i in range(6):
+        files[f"skills/p/f{i}.md"] = b"x"
+        sizes[f"skills/p/f{i}.md"] = 1000 * 1000
+    with pytest.raises(spec.SkillError, match="skill folder is larger than 5 MB"):
+        await remote.import_from_url("https://github.com/acme/tools", client_factory=github(files, sizes=sizes, seen=seen))
+    assert raw_requests(seen) == []
+
+
+async def test_too_many_files_are_refused_before_downloading(guarded):
+    seen: List[str] = []
+    files = {"skills/p/SKILL.md": skill_md("p"), **{f"skills/p/f{i}.md": b"x" for i in range(spec.MAX_FILES + 60)}}
+    with pytest.raises(spec.SkillError, match="more than 100 files"):
+        await remote.import_from_url("https://github.com/acme/tools", client_factory=github(files, seen=seen))
+    assert raw_requests(seen) == []
+
+
+async def test_symlink_and_submodule_entries_in_the_skill_are_refused(guarded):
+    seen: List[str] = []
+    with pytest.raises(spec.SkillError, match="symbolic link"):
+        await remote.import_from_url(
+            "https://github.com/acme/tools",
+            client_factory=github({**REPO, "skills/pdf/evil": b"/etc/passwd"}, modes={"skills/pdf/evil": "120000"}, seen=seen),
+        )
+    assert raw_requests(seen) == []
+    with pytest.raises(spec.SkillError, match="submodule"):
+        await remote.import_from_url(
+            "https://github.com/acme/tools",
+            client_factory=github({**REPO, "skills/pdf/mod": b""}, modes={"skills/pdf/mod": "160000"}),
+        )
+
+
+async def test_symlinks_outside_the_skill_do_not_matter(guarded):
+    pkg = await remote.import_from_url(
+        "https://github.com/acme/tools", client_factory=github(REPO, modes={"link": "120000"})
+    )
+    assert pkg.name == "pdf"
+
+
+async def test_downloaded_files_get_the_same_validation_as_uploads(guarded):
+    bad = {"skills/pdf/SKILL.md": skill_md("other-name"), "skills/pdf/a.md": b"a"}
+    with pytest.raises(spec.SkillError, match="does not match the folder"):
+        await remote.import_from_url("https://github.com/acme/tools", client_factory=github(bad))
+
+
+async def test_a_raw_file_over_the_cap_is_cut_off_even_if_the_tree_lied(guarded):
+    files = {"skills/pdf/SKILL.md": skill_md("pdf"), "skills/pdf/big.md": b"x" * (spec.MAX_FILE_BYTES + 10)}
+    with pytest.raises(FetchError, match="too large|larger than"):
+        await remote.import_from_url(
+            "https://github.com/acme/tools", client_factory=github(files, sizes={"skills/pdf/big.md": 10})
         )
 
 
 async def test_github_errors_are_readable(guarded):
     with pytest.raises(FetchError, match="could not find"):
-        await remote.import_from_url("https://github.com/acme/none", client_factory=github(b"", refs={"HEAD": 404}))
-    with pytest.raises(FetchError, match="limiting"):
-        await remote.import_from_url("https://github.com/acme/none", client_factory=github(b"", refs={"HEAD": 403}))
+        await remote.import_from_url("https://github.com/acme/none", client_factory=github({}, refs={"HEAD": 404}))
     with pytest.raises(FetchError, match="GitHub URL"):
-        await remote.import_from_url("https://github.com/acme", client_factory=github(b""))
-    with pytest.raises(spec.SkillError, match="no SKILL.md|There is no SKILL.md"):
-        await remote.import_from_url(
-            "https://github.com/acme/tools", client_factory=github(zip_of({"r-" + SHA + "/README.md": b"x"}))
-        )
+        await remote.import_from_url("https://github.com/acme", client_factory=github({}))
+    with pytest.raises(spec.SkillError, match="no SKILL.md"):
+        await remote.import_from_url("https://github.com/acme/tools", client_factory=github({"README.md": b"x"}))
+    with pytest.raises(spec.SkillError, match="There is no SKILL.md in docs"):
+        await remote.import_from_url("https://github.com/acme/tools/tree/main/docs", client_factory=github(REPO))
+
+
+@pytest.mark.parametrize(
+    "status,headers",
+    [(403, {"x-ratelimit-remaining": "0"}), (429, {}), (403, {"retry-after": "60"})],
+)
+async def test_the_rate_limit_has_its_own_message(guarded, status, headers):
+    with pytest.raises(remote.RateLimited, match="rate limit for unauthenticated requests was reached; try again later"):
+        await remote.import_from_url("https://github.com/acme/tools", client_factory=github(REPO, rate=(status, headers)))
+
+
+async def test_a_plain_403_is_an_access_error_not_a_rate_limit(guarded):
+    with pytest.raises(FetchError, match="refused the request") as exc:
+        await remote.import_from_url("https://github.com/acme/tools", client_factory=github(REPO, rate=(403, {})))
+    assert not isinstance(exc.value, remote.RateLimited)
 
 
 async def test_the_api_answer_is_not_trusted(guarded):
@@ -470,3 +625,13 @@ def test_a_draft_from_sparky_is_listed_as_such(api, service, store):
     assert out.startswith("Saved")
     item = next(i for i in api.get("/api/skills").json() if i["name"] == "from-chat")
     assert item["origin"] == "sparky" and item["source_ref"] == "chat-42" and item["enabled"] is False
+
+
+def test_a_capped_candidate_list_says_so(api, monkeypatch):
+    def many(url, path):
+        raise spec.MultipleSkills([f"s{i}" for i in range(50)], total=80)
+
+    fake_import(monkeypatch, many)
+    r = api.post("/api/skills/import", json={"url": "https://github.com/a/b"})
+    assert r.status_code == 422 and r.json()["total"] == 80 and len(r.json()["candidates"]) == 50
+    assert "Showing 50 of 80" in r.json()["detail"]

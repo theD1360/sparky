@@ -115,18 +115,25 @@ class EditorBody(BaseModel):
 class SkillChoice(Exception):
     """The URL holds several skills; ``candidates`` are the folders to choose from."""
 
-    def __init__(self, candidates: list) -> None:
+    def __init__(self, candidates: list, total: Optional[int] = None) -> None:
         super().__init__("several skills")
         self.candidates = candidates
+        self.total = total if total is not None else len(candidates)
 
 
 def choice_response(exc: SkillChoice) -> JSONResponse:
     shown = ", ".join(c or "(repository root)" for c in exc.candidates[:12])
+    note = (
+        f" Showing {len(exc.candidates)} of {exc.total}; link a folder to narrow it."
+        if exc.total > len(exc.candidates)
+        else " Choose one."
+    )
     return JSONResponse(
         status_code=422,
         content={
-            "detail": f"This contains more than one skill ({shown}). Choose one.",
+            "detail": f"This contains more than one skill ({shown}).{note}",
             "candidates": exc.candidates,
+            "total": exc.total,
         },
     )
 
@@ -196,7 +203,7 @@ async def package_from_request(request: Request) -> spec.SkillPackage:
             try:
                 pkg = await remote.import_from_url(body.url, path=body.path or None)
             except spec.MultipleSkills as exc:
-                raise SkillChoice(exc.candidates) from None
+                raise SkillChoice(exc.candidates, exc.total) from None
             if body.expect_ref and pkg.source_ref.rsplit("@", 1)[-1] != body.expect_ref.rsplit("@", 1)[-1]:
                 raise spec.SkillError("What the URL serves has changed since you reviewed it; review it again")
             return pkg
@@ -327,7 +334,7 @@ async def package_from_url_body(body: "EditBody", name: str) -> spec.SkillPackag
     try:
         pkg = await remote.import_from_url(body.url, path=body.path or None)
     except spec.MultipleSkills as exc:
-        raise SkillChoice(exc.candidates) from None
+        raise SkillChoice(exc.candidates, exc.total) from None
     if body.expect_ref and pkg.source_ref.rsplit("@", 1)[-1] != body.expect_ref.rsplit("@", 1)[-1]:
         raise spec.SkillError("What the URL serves has changed since you reviewed it; review it again")
     if pkg.name != name:
