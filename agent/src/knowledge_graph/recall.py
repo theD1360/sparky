@@ -129,6 +129,8 @@ MEMORY_CONTROL_TOOL_NAMES = (
     "outside_view", "grounding_report", "search_documents", "save_document",
     "save_plan",
 )
+# Skills (``sparky.skills.drafts``): in-process, exact names, attended runs only.
+SKILL_TOOL_NAMES = ("draft_skill",)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -2342,6 +2344,20 @@ def build_memory_tools(
             delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
         )
 
+    async def draft_skill(
+        name: str, description: str, body: str, files: Optional[Dict[str, str]] = None
+    ) -> str:
+        from sparky.skills import drafts as _drafts
+
+        user_id = CURRENT_USER_ID.get()
+        thread_id = CURRENT_THREAD_ID.get()
+        st = store or _default_store()
+        return await _drafts.draft_skill(
+            name, description, body, files,
+            user_id=user_id, thread_id=thread_id, user_text=CURRENT_USER_TEXT.get(),
+            delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
+        )
+
     tools = [
         StructuredTool.from_function(
             coroutine=search_knowledge,
@@ -2419,6 +2435,15 @@ def build_memory_tools(
                 description=NOTE_FINDING_DESCRIPTION,
             )
         )
+    if reflect:
+        # a draft needs a user to review it: never in an unattended run
+        from sparky.skills.drafts import DRAFT_SKILL_DESCRIPTION
+
+        tools.append(
+            StructuredTool.from_function(
+                coroutine=draft_skill, name="draft_skill", description=DRAFT_SKILL_DESCRIPTION
+            )
+        )
     return tools
 
 
@@ -2426,6 +2451,6 @@ def is_knowledge_tool_name(name: str) -> bool:
     """True for the memory tools: the search/read pair under any MCP name prefix
     (e.g. ``knowledge_search_knowledge``), ``remember``/``forget_memory`` by
     exact name."""
-    return name in MEMORY_CONTROL_TOOL_NAMES or any(
+    return name in MEMORY_CONTROL_TOOL_NAMES or name in SKILL_TOOL_NAMES or any(
         name == t or name.endswith("_" + t) for t in KNOWLEDGE_TOOL_NAMES
     )

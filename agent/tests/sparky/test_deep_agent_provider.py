@@ -77,6 +77,7 @@ async def test_sparky_tools_run_next_to_the_builtins():
     assert safe_to_original == {
         "list_directory": "list_directory",
         # In-process long-term memory tools are always added with Postgres.
+        "draft_skill": "draft_skill",
         "search_knowledge": "search_knowledge",
         "get_knowledge_node": "get_knowledge_node",
         "remember": "remember",
