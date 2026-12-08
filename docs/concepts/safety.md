@@ -216,9 +216,13 @@ Plainly:
   filesystem middleware is replaced by one bound to a throw-away in-state backend
   that only exposes `read_file` (to page evicted tool results). No `execute`, no
   writes, no workspace.
-* `general-purpose`: same tools as the main agent without the memory tools, so it
-  can use the backend (including `execute`) like the main agent. Its `execute` calls
-  need approval like the main agent's.
+* `general-purpose`: same tools as the main agent without the memory-writing and
+  scheduling tools, so it can use the backend (including `execute`) like the main agent.
+  Its `execute` calls need approval like the main agent's. It also gets five read-only
+  tools (`search_documents`, `list_documents`, `get_document`, `search_knowledge`,
+  `get_knowledge_node`) that act for the chat's owner only. Because it can also fetch web
+  pages, an injected page could try to make it repeat what it read; nothing it can do
+  writes to memory or documents.
 
 ## Call limits
 

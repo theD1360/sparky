@@ -38,8 +38,9 @@ docker compose exec server pip show deepagents
 | Approval gates | `build_approval_gates`, `build_all_interrupt_on` | One approval flow for shell commands, git changes and sensitive file edits. It reuses Deep Agents' own path predicate and replaces the decisions and the text of the request. |
 | Git gating | `git_gated_tool_names` | Every git MCP tool needs approval unless it is read-only. |
 | `researcher` sub-agent | `langchain_provider.py` | A read-only helper for web search and fetch, with a throw-away file backend. See [Research mode](../user-guide/research.md). |
+| `general-purpose` sub-agent | `langchain_provider.py` (`general_purpose_spec`, `_resolve_subagents`) | Sparky's own spec of the stock helper: the main agent's file, shell and MCP tools, plus the five read-only document and knowledge tools. See [Sub-agents and your documents](#sub-agents-and-your-documents). |
 | Turn context | `TurnContextMiddleware`, `context_assembler.py` | Adds the context block (directives, self-model, persona, past chats, knowledge) to every model call without saving it. |
-| Memory and schedule tools | `knowledge_graph/recall.py`, `services/schedule_tools.py` | `search_knowledge`, `get_knowledge_node`, `remember`, `forget_memory` and the scheduling tools. Main agent only. |
+| Memory and schedule tools | `knowledge_graph/recall.py`, `services/schedule_tools.py` | `search_knowledge`, `get_knowledge_node`, `remember`, `forget_memory`, the document tools and the scheduling tools. Main agent only, except the five read-only tools in `SUBAGENT_READ_TOOL_NAMES` that `general-purpose` also gets. |
 | MCP toolchain | `sparky/langchain_toolchain.py`, `mcp_toolkit.py` | Per-user tool loading, name prefixes, allowlist, the outbound URL guard, and a tool that remembers which server each tool came from. |
 | Turn runner | `servers/chat/turns.py` | Runs turns detached from the socket: stop, replay on reconnect, timeouts, approval records and turn notes. |
 | Turn notes | `sparky/turn_notes.py` | A marked note in the checkpoint when a turn is cancelled or fails, so the agent knows what happened. |
@@ -51,6 +52,26 @@ docker compose exec server pip show deepagents
 `/` is the workspace for both. The git server works on real paths, so `sparky.workspace_paths` translates the model's arguments: for `repo_path`, an empty value, `.`, `/`, a relative path, a virtual path (`/agent`) and the real path (`/app/agent`) all resolve inside the workspace. `git_add` `files` are handled the same way. Paths that escape the workspace, and entries that start with `-` or `:`, are refused and recorded as a failed tool call. File tools given a real `/app/...` path get it rewritten to `/...`.
 
 A middleware applies this to tool calls before the approval gates and the file permission rules run, so the gate, the deny rules and the approval card all see the path that is really used. Sub-agents get the same middleware.
+
+## Sub-agents and your documents
+
+The main agent delegates with the `task` tool. Sparky registers two sub-agents:
+
+| Sub-agent | Tools |
+|-----------|-------|
+| `researcher` | Web search and fetch only, with no memory, file or shell tools. |
+| `general-purpose` | The main agent's file, shell and MCP tools, plus five read-only tools: `search_documents`, `list_documents`, `get_document`, `search_knowledge` and `get_knowledge_node`. |
+
+The `general-purpose` sub-agent has no tool that writes or changes state in your memory or documents: no `save_document`, `save_plan`, `update_plan_text`, `delete_document`, `draft_skill`, `remember`, `forget_memory`, `note_finding`, `reflect`, self-model or scheduling tool. The description the main agent reads when it picks a sub-agent says so, and its prompt asks it to keep `[file §n]` citations exactly as the tools print them, because the main agent sees only the sub-agent's final message and the citation chips in the web UI depend on that format.
+
+The read tools are the same objects the main agent uses, so the same rules apply:
+
+- **Same user.** They read the asking user from the `CURRENT_USER_ID` context variable, which the sub-agent run inherits (also when sub-agents run in parallel, and when two chats run at once). Without a user they return their usual "no user" text. Nothing of another user is reachable.
+- **Same chat.** A thread id such as `<chat>:task:<n>` counts as its chat: this chat's attachments are visible, other chats' unkept attachments are not, and Sparky's unreviewed drafts show only when `search_documents` is called with `include_generated`.
+- **Same turn kind.** Delegate chats, research turns and scheduled runs behave as for the main agent (read access is allowed; the writing tools stay withheld everywhere).
+- **Taint.** The sub-agent's own calls are not in the chat's checkpoint. The `task` call is, and `task` is not a conversation-safe tool, so a turn that used a sub-agent is not local: no self-model change, no conversation note and no clean-chat credit follow from it, whatever the sub-agent read.
+
+Honest limit: `general-purpose` can also fetch web pages and call MCP tools, so a prompt-injected page could ask it to repeat what it read from your documents in a request. The `researcher`, which only reads the web, has none of these tools for that reason.
 
 ## Upgrade risks
 

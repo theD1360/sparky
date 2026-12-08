@@ -198,7 +198,13 @@ def test_the_sheet_lists_exactly_the_tools_the_real_agent_binds(monkeypatch, she
 def test_who_gets_which_tools(sheet):
     assert "Sub-agent `researcher`: only `fetch`, `web_search`." in sheet
     general = next(l for l in sheet.splitlines() if l.startswith("- Sub-agent `general-purpose`"))
-    assert "`remember`" in general and "`search_knowledge`" in general
+    assert "`remember`" in general and "`save_document`" in general  # what it lacks
+    for name in ("search_documents", "list_documents", "get_document", "search_knowledge", "get_knowledge_node"):
+        assert f"`{name}`" in general.split("; no ")[0]  # what it reads, before the lacks list
+        assert f"`{name}`" not in general.split("; no ")[1]
+    glance = next(l for l in sheet.splitlines() if l.startswith("- Sub-agents:"))
+    assert "(read-only)" in glance and "`search_documents`" in glance.split(" and lacks ")[0]
+    assert "`search_documents`" not in glance.split(" and lacks ")[1]
     unattended = next(l for l in sheet.splitlines() if l.startswith("- Unattended runs"))
     assert "`reflect`" in unattended and "`create_schedule`" in unattended and "`execute`" in unattended
 
