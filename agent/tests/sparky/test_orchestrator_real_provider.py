@@ -343,6 +343,7 @@ async def test_worker_run_uses_its_own_thread_and_no_persona(monkeypatch, enqueu
         extra_system_context="FRAMING",
         thread_id="chat-1:task:t9",
         runtime=ANY,
+        plan_user_id="alice",  # only for the chat's plan, so a scheduled plan run still sees its active plan
     )
     args = enqueue.await_args.args
     assert args[0] == "chat-1:task:t9" and args[3] is None

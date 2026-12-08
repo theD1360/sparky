@@ -1021,6 +1021,19 @@ class AgentOrchestrator:
             return None
         return self._user_id
 
+    def _plan_owner_id(self) -> Optional[str]:
+        """The user whose plan this chat may run, even in an unattended run (``CURRENT_PLAN_USER``):
+        the chat's own user unless it is synthetic."""
+        return self._user_id if self._user_id and self._user_id not in SYNTHETIC_USER_IDS else None
+
+    def _plan_context_kwargs(self) -> Dict[str, Any]:
+        """``plan_user_id`` for ``ContextAssembler.assemble`` when the run has no context user (an unattended
+        run) but has a plan owner; nothing otherwise, as the assembler uses the context user for the plan."""
+        if self._context_user_id():
+            return {}
+        owner = self._plan_owner_id()
+        return {"plan_user_id": owner} if owner else {}
+
     async def _chat_speaker(self, first_message: Optional[str] = None) -> Optional[str]:
         """Who is talking in this chat when it is not the account owner (set per
         chat by the owner, or a delegate the chat's first message introduced), else
@@ -1293,6 +1306,7 @@ class AgentOrchestrator:
                 extra_system_context=extra_system_context,
                 thread_id=self._thread_id,
                 runtime={**self._runtime_facts(mode), "speaker": self._turn_speaker},
+                **self._plan_context_kwargs(),
             )
         except (Exception, asyncio.CancelledError) as exc:
             # Cancelled or failed before the graph saw the message: the thread must still
@@ -1416,9 +1430,7 @@ class AgentOrchestrator:
         # owner (an autonomous run): this is the only thing the id is used for.
         from knowledge_graph.plans import CURRENT_PLAN_USER
 
-        plan_user_token = CURRENT_PLAN_USER.set(
-            self._user_id if self._user_id and self._user_id not in SYNTHETIC_USER_IDS else None
-        )
+        plan_user_token = CURRENT_PLAN_USER.set(self._plan_owner_id())
         # What the user typed this turn (never attachments or tool output): the
         # `remember` tool only stores what this text supports.
         thread_token = CURRENT_THREAD_ID.set(self._thread_id)
@@ -1560,6 +1572,7 @@ class AgentOrchestrator:
             extra_system_context=self._turn_extra_context,
             thread_id=self._thread_id,
             runtime={**self._runtime_facts(), "speaker": self._turn_speaker},
+            **self._plan_context_kwargs(),
         )
         self._turn_system_context = system_context
         self._turn_resumed = True
