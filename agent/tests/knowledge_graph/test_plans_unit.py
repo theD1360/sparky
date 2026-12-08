@@ -162,6 +162,24 @@ def test_plan_view_counts_and_tolerates_json_text():
     assert P.plan_view({"id": "y", "filename": "b.md", "plan_status": "weird"})["status"] == "draft"
 
 
+def test_a_replaced_version_reports_superseded_and_keeps_its_old_status():
+    old = P.plan_view({"id": "x", "filename": "a.md", "plan_status": "approved", "superseded_by": "z"})
+    assert old["status"] == "superseded" and old["status_at_replacement"] == "approved" and old["is_latest"] is False
+    cur = P.plan_view({"id": "z", "filename": "a.md", "plan_status": "approved"})
+    assert cur["status"] == "approved" and "status_at_replacement" not in cur
+
+
+async def test_approve_and_abandon_refuse_a_superseded_version():
+    class Store:
+        async def get_document(self, user_id, doc_id):
+            return {"id": doc_id, "kind": "plan", "filename": "a.md", "plan_status": "approved", "superseded_by": "z"}
+
+    sid = "00000000-0000-0000-0000-000000000001"
+    for fn in (P.approve_plan, P.abandon_plan):
+        with pytest.raises(P.PlanError, match="newer one"):
+            await fn(Store(), "u", sid)
+
+
 # -- the commands -----------------------------------------------------------------------------
 
 

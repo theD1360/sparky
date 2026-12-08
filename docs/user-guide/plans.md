@@ -95,7 +95,7 @@ Choose **Edit** on the **Plan** tab of the viewer. The editor shows the title, t
 
 A plan keeps its history. Every save is a new version: a new document with its own text, passages and search index. Only the latest version is listed on the Documents page, found by Sparky's searches, and run. Earlier versions stay readable:
 
-- The **Versions** list at the bottom of the **Plan** tab shows each version with its date, who wrote it (you or Sparky), its status and its number of steps. Choose an older version to open it. It is shown as it was and is read-only, with a link to the latest.
+- The **Versions** list at the bottom of the **Plan** tab shows each version with its date, who wrote it (you or Sparky), its status and its number of steps. A version a newer one replaced reads **Superseded**. Choose an older version to open it. It is shown as it was and is read-only, with a link to the latest.
 - Deleting a plan deletes all its versions.
 
 What carries over from one version to the next:

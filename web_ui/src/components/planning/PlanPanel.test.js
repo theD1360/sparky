@@ -166,9 +166,11 @@ describe('editing', () => {
 
 describe('versions', () => {
   test('an older version opens read-only with a link to the latest, and no buttons that change the plan', async () => {
-    api.fetchPlan.mockResolvedValue(plan({ is_latest: false, latest_id: 'p9', version: 1, version_count: 3, status: 'draft' }));
+    api.fetchPlan.mockResolvedValue(plan({ is_latest: false, latest_id: 'p9', version: 1, version_count: 3, status: 'superseded', status_at_replacement: 'approved' }));
     api.fetchPlanVersions.mockResolvedValue([]);
     renderPanel();
+    expect(await screen.findByText('Superseded')).toBeInTheDocument();
+    expect(screen.queryByText('Approved')).toBeNull();
     expect(await screen.findByText(/This is version 1 of 3, shown as it was. It is read-only./)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open the latest' })).toHaveAttribute('href', '/documents/p9');
     for (const name of ['Edit', 'Approve', 'Run in a new chat', 'Schedule...', 'Abandon']) {
@@ -180,7 +182,7 @@ describe('versions', () => {
     api.fetchPlan.mockResolvedValue(plan({ id: 'p1', version: 2, version_count: 2 }));
     api.fetchPlanVersions.mockResolvedValue([
       { id: 'p1', version: 2, created_at: '2026-12-03T10:00:00Z', author: 'user', status: 'approved', step_count: 3, is_latest: true, proposal: false, note: '' },
-      { id: 'p0', version: 1, created_at: '2026-12-01T10:00:00Z', author: 'sparky', status: 'draft', step_count: 2, is_latest: false, proposal: false, note: '' },
+      { id: 'p0', version: 1, created_at: '2026-12-01T10:00:00Z', author: 'sparky', status: 'superseded', step_count: 2, is_latest: false, proposal: false, note: '' },
     ]);
     renderPanel();
     const list = await screen.findByRole('list', { name: 'Versions' });
@@ -191,7 +193,7 @@ describe('versions', () => {
     expect(items[0]).toHaveTextContent('current');
     expect(within(items[1]).getByRole('link', { name: 'Version 1' })).toHaveAttribute('href', '/documents/p0');
     expect(items[1]).toHaveTextContent('Sparky');
-    expect(items[1]).toHaveTextContent('Draft');
+    expect(items[1]).toHaveTextContent('Superseded');
   });
 
   test('a plan with one version has no version list', async () => {

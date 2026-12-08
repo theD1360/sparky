@@ -392,6 +392,11 @@ async def test_put_makes_a_version_and_the_versions_api_lists_them(store, tools,
     versions = (await call(client, "get", f"/api/plans/{plan['id']}/versions")).json()
     assert [(v["id"], v["version"], v["author"], v["is_latest"], v["step_count"]) for v in versions] == [
         (plan["id"], 2, "user", True, 3), (pid, 1, "sparky", False, 3)]
+    assert [v["status"] for v in versions] == ["approved", "superseded"] and old["status"] == "superseded"
+    assert old["status_at_replacement"] == "approved"
+    for verb in ("approve", "abandon"):
+        refused = await call(client, "post", f"/api/plans/{pid}/{verb}")
+        assert refused.status_code == 409, verb
     assert (await call(client, "get", f"/api/plans/{pid}/versions")).json() == versions  # a version id resolves to the plan
     # listings carry only the latest
     assert [p["id"] for p in (await call(client, "get", "/api/plans")).json()] == [plan["id"]]

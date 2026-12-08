@@ -53,6 +53,7 @@ KIND_PLAN = "plan"
 DRAFT, APPROVED, IN_PROGRESS, DONE, ABANDONED = (
     "draft", "approved", "in_progress", "done", "abandoned",
 )
+SUPERSEDED = "superseded"  # reported (not stored) for a version a newer one replaced
 PLAN_STATUSES = (DRAFT, APPROVED, IN_PROGRESS, DONE, ABANDONED)
 RUNNABLE = (APPROVED, IN_PROGRESS)
 STEP_STATUSES = ("pending", "in_progress", "completed", "skipped")
@@ -272,6 +273,10 @@ def is_plan(row: Optional[Dict[str, Any]]) -> bool:
     return bool(row) and row.get("kind") == KIND_PLAN
 
 
+def _stored_status(row: Dict[str, Any]) -> str:
+    return row.get("plan_status") if row.get("plan_status") in PLAN_STATUSES else DRAFT
+
+
 def plan_view(row: Dict[str, Any]) -> Dict[str, Any]:
     """The API shape of a plan from a ``get_document`` / ``list_documents`` row."""
     steps = _as_json(row.get("steps")) or []
@@ -292,7 +297,7 @@ def plan_view(row: Dict[str, Any]) -> Dict[str, Any]:
         "name": row.get("filename"),
         "title": row.get("title") or row.get("filename"),
         "goal": row.get("goal"),
-        "status": row.get("plan_status") if row.get("plan_status") in PLAN_STATUSES else DRAFT,
+        "status": SUPERSEDED if row.get("superseded_by") else _stored_status(row),
         "reviewed": bool(row.get("reviewed")),
         "collection_id": row.get("collection_id") or None,
         "created_at": row.get("uploaded_at"),
@@ -307,6 +312,8 @@ def plan_view(row: Dict[str, Any]) -> Dict[str, Any]:
         "steps": steps,
         "step_counts": {"total": len(steps), **counts},
     }
+    if row.get("superseded_by"):
+        view["status_at_replacement"] = _stored_status(row)
     if "chats" in row:
         view["chats"] = _as_json(row.get("chats")) or []
     return view
@@ -769,12 +776,18 @@ async def _change(store: Any, user_id: str, plan_id: Any, fn: Callable[[Dict[str
         raise PlanNotFound("Plan not found")
 
 
+def _refuse_superseded(row: Dict[str, Any], verb: str) -> None:
+    if row.get("superseded_by"):
+        raise PlanError(f"This version was replaced by a newer one and cannot be {verb}. Open the latest version.")
+
+
 async def approve_plan(store: Any, user_id: str, plan_id: Any) -> Dict[str, Any]:
     """draft -> approved, and the document becomes reviewed (a source). Approving an
     approved plan changes nothing; an abandoned or finished one cannot be approved again.
     Approving a PROPOSED EDIT (a draft version made by ``update_plan_text``) makes it the
     plan's current version: it replaces the approved one, and a run in progress goes on
     with its steps (state carried over by step id)."""
+    _refuse_superseded(await _get_plan_row(store, user_id, plan_id), "approved")
     row = await _resolve(store, user_id, plan_id, allow_proposal=True)
     if row.get("proposed_for"):
         head = await _head_row(store, user_id, row)
@@ -801,6 +814,7 @@ async def approve_plan(store: Any, user_id: str, plan_id: Any) -> Dict[str, Any]
 
 async def abandon_plan(store: Any, user_id: str, plan_id: Any) -> Dict[str, Any]:
     """Stop a plan the user no longer wants (any status but done). Keeps it, labelled."""
+    _refuse_superseded(await _get_plan_row(store, user_id, plan_id), "abandoned")
     row = await _resolve(store, user_id, plan_id)
     status = plan_view(row)["status"]
     if status == DONE:
