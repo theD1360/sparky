@@ -3,7 +3,7 @@
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
 
 from database.auth_models import User
@@ -165,6 +165,7 @@ async def get_user(
 @router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def create_user(
     request: CreateUserRequest,
+    http: Request,
     current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -191,6 +192,11 @@ async def create_user(
         is_active=request.is_active,
         is_verified=request.is_verified,
         roles=roles,
+        audit=lambda u: dict(
+            actor=current_user, action="user.create", target_type="user", target_id=u.id,
+            target_name=u.username, request=http,
+            details={"roles": roles, "is_active": request.is_active, "is_verified": request.is_verified},
+        ),
     )
 
     if not user:
@@ -207,6 +213,7 @@ async def create_user(
 async def update_user(
     user_id: str,
     request: UpdateUserRequest,
+    http: Request,
     current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -245,7 +252,20 @@ async def update_user(
     if request.is_verified is not None:
         update_kwargs["is_verified"] = request.is_verified
 
-    user = await user_service.update_user(user_id, **update_kwargs)
+    fields = sorted(k for k in update_kwargs if k != "is_active")  # names only, never values
+
+    def _audit(u):
+        base = dict(actor=current_user, target_type="user", target_id=user_id, target_name=u.username, request=http)
+        events = []
+        if fields:
+            events.append(dict(base, action="user.update", details={"fields": fields}))
+        if "is_active" in update_kwargs and update_kwargs["is_active"] != getattr(u, "audit_was_active", None):
+            events.append(
+                dict(base, action="user.activate" if update_kwargs["is_active"] else "user.deactivate")
+            )
+        return events
+
+    user = await user_service.update_user(user_id, audit=_audit, **update_kwargs)
 
     if not user:
         raise HTTPException(
@@ -336,6 +356,7 @@ async def delete_user(
     user_id: str,
     current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
+    http: Request = None,
 ):
     """Delete a user (admin only).
 
@@ -359,7 +380,13 @@ async def delete_user(
     chat_ids = await _list_chat_ids(user_id)
     await _cancel_user_turns(user_id)
     await delete_solo_teams(db, user_id)
-    success = await user_service.delete_user(user_id)
+    success = await user_service.delete_user(
+        user_id,
+        audit=lambda u: dict(
+            actor=current_user, action="user.delete", target_type="user", target_id=user_id,
+            target_name=u.username, request=http,
+        ),
+    )
 
     if not success:
         raise HTTPException(
@@ -377,6 +404,7 @@ async def delete_user(
 async def assign_role(
     user_id: str,
     request: AssignRoleRequest,
+    http: Request,
     current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -398,7 +426,14 @@ async def assign_role(
     (role_name,) = await _canonical_site_roles(db, [request.role])
     await ensure_can_grant(db, current_user.id, [role_name])
     await ensure_can_manage(db, current_user.id, user_id)
-    success = await user_service.assign_role(user_id, role_name)
+    success = await user_service.assign_role(
+        user_id,
+        role_name,
+        audit=lambda u: dict(
+            actor=current_user, action="user.roles.add", target_type="user", target_id=user_id,
+            target_name=u.username, request=http, details={"role": role_name},
+        ),
+    )
 
     if not success:
         raise HTTPException(
@@ -422,6 +457,7 @@ class SetRolesRequest(BaseModel):
 async def set_roles(
     user_id: str,
     request: SetRolesRequest,
+    http: Request,
     current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -436,8 +472,10 @@ async def set_roles(
     from services.permissions import ADMIN_ROLE
 
     user_service = UserManagementService(db)
-    if not await user_service.get_user_by_id(user_id):
+    target = await user_service.get_user_by_id(user_id)
+    if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
+    target_name = target.username
     wanted = await _canonical_site_roles(db, request.roles)
     current = list(await user_service.get_user_roles(user_id))
     added = [r for r in wanted if r not in current]
@@ -453,6 +491,14 @@ async def set_roles(
             )
         for role in added:
             db.add(UserRole(user_id=user_id, role=role))
+        if added or removed:
+            from services.audit import record_audit
+
+            await record_audit(
+                db, current_user, "user.roles.set", target_type="user", target_id=user_id,
+                target_name=target_name, request=http,
+                details={"roles": wanted, "added": added, "removed": removed},
+            )
         await db.commit()
     except Exception:
         await db.rollback()
@@ -468,6 +514,7 @@ async def set_roles(
 async def remove_role(
     user_id: str,
     role: str,
+    http: Request,
     current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -492,7 +539,14 @@ async def remove_role(
     await ensure_can_manage(db, current_user.id, user_id)
     if role == ADMIN_ROLE:
         await _refuse_if_last_admin(user_service, user_id)
-    success = await user_service.remove_role(user_id, role)
+    success = await user_service.remove_role(
+        user_id,
+        role,
+        audit=lambda u: dict(
+            actor=current_user, action="user.roles.remove", target_type="user", target_id=user_id,
+            target_name=u.username if u else None, request=http, details={"role": role},
+        ),
+    )
 
     if not success:
         raise HTTPException(

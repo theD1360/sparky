@@ -16,6 +16,7 @@ The Docker Compose file is a development setup. Its defaults favor convenience. 
 | 6 | Decide about the shell: keep approvals on or turn `execute` off | An approved command is unconfined. |
 | 7 | Review the remote MCP server settings | It is on by default. |
 | 8 | Serve a built UI and back up PostgreSQL | The development server and a lost volume are not production. |
+| 9 | Set sign-up to invite only and review the audit log | Open sign-up lets strangers create accounts; the log shows who changed what. |
 
 ## Set `JWT_SECRET_KEY`
 
@@ -78,7 +79,16 @@ Terminate TLS in a reverse proxy in front of the API. Then:
 
 ## Create the admin account first
 
-Registration is open by default: anyone who can reach `/register` can create an account. Create your own account first so you get the admin role, then in **Admin, Settings, Sign-up** set Registration to **Invite only** (the `registration_mode` server setting). New accounts then need an invitation link from an admin or a team manager. Keep the server on a network where only the people you want can reach it either way. Each user is isolated from the others, but shared knowledge is visible to everyone (see [How Sparky remembers](../concepts/memory.md#privacy-model)).
+Registration is open by default: anyone who can reach `/register` can create an account. Create your own account first so you get the admin role, then in **Admin, Settings, Sign-up** set Registration to **Invite only** (the `registration_mode` server setting). **We recommend invite-only on any server others can reach.** New accounts then need an invitation link from an admin or a team manager. Invitation links expire (7 days by default, 30 at most), can be limited in uses and can be revoked; only a hash of the link is stored. Keep the server on a network where only the people you want can reach it either way. Each user is isolated from the others, but shared knowledge is visible to everyone (see [How Sparky remembers](../concepts/memory.md#privacy-model)).
+
+## Review the audit log
+
+Sparky records administrative and team actions (users and roles, teams and invitations, settings, MCP servers, skills, team documents and knowledge, sign-ins) in the `audit_events` table. Give `audit.view` only to people who should see who did what, and check **Admin, Audit log** after changes you did not expect. Details never include passwords, tokens, header or environment values, invitation links, or note and document text.
+
+- **Retention:** 365 days by default; set 30 to 3650 in **Admin, Settings, Audit log**. Older events are deleted about once an hour. Export the log (CSV) first if you need to keep it longer. MCP app calls (`mcp_audit`) are kept for `SPARKY_MCP_AUDIT_RETENTION_DAYS` (90).
+- **Client address:** each event stores the address the request came from. Behind a reverse proxy that is the proxy's address unless you set `SPARKY_TRUST_PROXY_HEADERS=true` so the first `X-Forwarded-For` entry is used. Set it only when the proxy overwrites that header, because otherwise a client can choose its own address.
+- **Not tamper-proof:** anyone with database access can edit the table. Back it up with the rest of the database.
+- **Volume:** every failed sign-in and password reset request is recorded. Rate-limit `/api/auth` at your proxy if the server is exposed.
 
 ## Decide about the shell
 

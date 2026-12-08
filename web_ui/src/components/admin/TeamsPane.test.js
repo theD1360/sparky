@@ -76,3 +76,24 @@ test('opens a team detail', async () => {
   expect(await screen.findByRole('heading', { name: 'Alpha' })).toBeInTheDocument();
   expect(screen.getByText('You are not a member of this team.')).toBeInTheDocument();
 });
+
+test('the Activity tab is there only with team.settings.manage', async () => {
+  api.fetchTeamAudit.mockResolvedValue({ events: [], next_cursor: null });
+  api.fetchTeamMembers.mockResolvedValue({ members: [] });
+  api.fetchTeam.mockResolvedValue(team('a', 'Alpha', { my_role: { id: 'r', name: 'owner' }, my_permissions: ['team.settings.manage'] }));
+  renderPane();
+  await userEvent.click(await screen.findByRole('button', { name: 'Open Alpha' }));
+  await userEvent.click(await screen.findByRole('tab', { name: 'Activity' }));
+  await waitFor(() => expect(api.fetchTeamAudit).toHaveBeenCalledWith('a', expect.any(Object)));
+  expect(await screen.findByText('No matching activity.')).toBeInTheDocument();
+});
+
+test('without team.settings.manage there is no Activity tab', async () => {
+  api.fetchTeam.mockResolvedValue(team('a', 'Alpha', { my_role: { id: 'r', name: 'member' }, my_permissions: ['team.documents.write'] }));
+  api.fetchTeamMembers.mockResolvedValue({ members: [] });
+  renderPane();
+  await userEvent.click(await screen.findByRole('button', { name: 'Open Alpha' }));
+  await screen.findByRole('tab', { name: 'Overview' });
+  expect(screen.queryByRole('tab', { name: 'Activity' })).not.toBeInTheDocument();
+  expect(api.fetchTeamAudit).not.toHaveBeenCalled();
+});

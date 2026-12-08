@@ -389,6 +389,7 @@ facts.
     traversal cannot leave the team.
   - *Lifecycle.* Deleting the team deletes its notes and their edges (`ON DELETE CASCADE`).
     Deleting a user keeps the notes they wrote; they show as "deleted user".
+  - *Audit.* Creating, changing and deleting a team note (from the web page or by the agent tools) is recorded in the [audit log](../user-guide/accounts-and-admin.md#audit-log) with the note's title, the team and who did it. The text of a note is never put in the log.
   - *What the notes can contain.* Anything a member types, so treat them like the
     shared-knowledge caveat below: other members' Sparky reads them as untrusted
     background. Do not put private information in a team note.

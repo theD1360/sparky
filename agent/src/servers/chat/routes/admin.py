@@ -14,6 +14,8 @@ from events.resource_events import emit_resource_event
 from middleware.auth_middleware import get_current_active_user, get_db, require_permission
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.audit import audit_now
+
 try:
     import psutil
 
@@ -126,6 +128,23 @@ SENSITIVE_KEYS = {
 }
 
 
+def _changed_fields(old: Dict[str, Any], new: Dict[str, Any]) -> List[str]:
+    """Names of the definition fields that differ (never their values: they may be secrets)."""
+    skip = {"name"}
+    return sorted(k for k in (set(old) | set(new)) - skip if old.get(k) != new.get(k))
+
+
+async def _audit_mcp(
+    action: str, name: str, actor: Any, request: Any, via: Optional[str], details: Optional[dict] = None
+) -> None:
+    if actor is None:
+        return
+    await audit_now(
+        actor, action, target_type="mcp_server", target_id=name, target_name=name, request=request,
+        details={**(details or {}), **({"via": via} if via else {})},
+    )
+
+
 async def _emit_admin_mcp_event(
     action: str, server_name: Optional[str], *, tool_cache: bool = True
 ) -> None:
@@ -216,7 +235,9 @@ async def _check_admin_url(definition: Dict[str, Any]) -> None:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
-async def create_mcp_server_impl(definition_in: Dict[str, Any]) -> Dict[str, Any]:
+async def create_mcp_server_impl(
+    definition_in: Dict[str, Any], actor: Any = None, request: Any = None, via: Optional[str] = None
+) -> Dict[str, Any]:
     """Add a system MCP server to mcp.json (``definition_in`` includes ``name``)."""
     from badmcp.config import MCPConfig
 
@@ -239,6 +260,10 @@ async def create_mcp_server_impl(definition_in: Dict[str, Any]) -> Dict[str, Any
 
     await _check_admin_url(definition)
     saved = config.upsert_server(name, definition)
+    await _audit_mcp(
+        "mcp.server.create", name, actor, request, via,
+        {"fields": sorted(definition), "type": "url" if definition.get("url") else "stdio"},
+    )
     reloaded = await _reload_and_announce("mcp-create", "created", name)
     return {
         "success": True,
@@ -250,28 +275,34 @@ async def create_mcp_server_impl(definition_in: Dict[str, Any]) -> Dict[str, Any
 @router.post("/mcp/servers", status_code=201)
 async def create_mcp_server(
     body: MCPServerDefinition,
+    http: Request,
     current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Add a new MCP server to mcp.json and reload active toolchains."""
-    return await create_mcp_server_impl(body.model_dump(exclude_none=True))
+    return await create_mcp_server_impl(body.model_dump(exclude_none=True), current_user, http)
 
 
 async def update_mcp_server_impl(
-    server_name: str, definition: Dict[str, Any]
+    server_name: str, definition: Dict[str, Any], actor: Any = None, request: Any = None,
+    via: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Replace a system MCP server's definition."""
     from badmcp.config import MCPConfig
 
     config = MCPConfig()
-    existing = {
-        s["name"] for s in config.list_server_definitions(mask_secrets=False)
+    current = {
+        s["name"]: s for s in config.list_server_definitions(mask_secrets=False)
     }
-    if server_name not in existing:
+    if server_name not in current:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
     await _check_admin_url(definition)
     saved = config.upsert_server(server_name, definition)
+    await _audit_mcp(
+        "mcp.server.update", server_name, actor, request, via,
+        {"fields": _changed_fields(current[server_name], {"name": server_name, **definition})},
+    )
     reloaded = await _reload_and_announce("mcp-update", "updated", server_name)
     return {
         "success": True,
@@ -287,16 +318,19 @@ async def update_mcp_server_impl(
 async def update_mcp_server(
     server_name: str,
     body: MCPServerDefinition,
+    http: Request,
     current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Update an existing MCP server definition."""
     return await update_mcp_server_impl(
-        server_name, body.model_dump(exclude_none=True, exclude={"name"})
+        server_name, body.model_dump(exclude_none=True, exclude={"name"}), current_user, http
     )
 
 
-async def set_mcp_server_disabled_impl(server_name: str, disabled: bool) -> Dict[str, Any]:
+async def set_mcp_server_disabled_impl(
+    server_name: str, disabled: bool, actor: Any = None, request: Any = None, via: Optional[str] = None
+) -> Dict[str, Any]:
     """Enable or disable a system MCP server."""
     from badmcp.config import MCPConfig
 
@@ -305,6 +339,9 @@ async def set_mcp_server_disabled_impl(server_name: str, disabled: bool) -> Dict
         saved = config.set_server_disabled(server_name, disabled)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
+    await _audit_mcp(
+        "mcp.server.update", server_name, actor, request, via, {"fields": ["disabled"], "disabled": disabled}
+    )
     reloaded = await _reload_and_announce("mcp-disable", "updated", server_name)
     return {
         "success": True,
@@ -317,14 +354,17 @@ async def set_mcp_server_disabled_impl(server_name: str, disabled: bool) -> Dict
 async def set_mcp_server_disabled(
     server_name: str,
     body: MCPServerDisableUpdate,
+    http: Request,
     current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Enable or disable an MCP server."""
-    return await set_mcp_server_disabled_impl(server_name, body.disabled)
+    return await set_mcp_server_disabled_impl(server_name, body.disabled, current_user, http)
 
 
-async def delete_mcp_server_impl(server_name: str) -> Dict[str, Any]:
+async def delete_mcp_server_impl(
+    server_name: str, actor: Any = None, request: Any = None, via: Optional[str] = None
+) -> Dict[str, Any]:
     """Remove a system MCP server from mcp.json."""
     from badmcp.config import MCPConfig
 
@@ -332,6 +372,7 @@ async def delete_mcp_server_impl(server_name: str) -> Dict[str, Any]:
     deleted = config.delete_server(server_name)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
+    await _audit_mcp("mcp.server.delete", server_name, actor, request, via)
     reloaded = await _reload_and_announce("mcp-delete", "deleted", server_name)
     return {
         "success": True,
@@ -343,11 +384,12 @@ async def delete_mcp_server_impl(server_name: str) -> Dict[str, Any]:
 @router.delete("/mcp/servers/{server_name}")
 async def delete_mcp_server(
     server_name: str,
+    http: Request,
     current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Remove an MCP server from mcp.json."""
-    return await delete_mcp_server_impl(server_name)
+    return await delete_mcp_server_impl(server_name, current_user, http)
 
 
 async def reload_mcp_toolchains_impl() -> Dict[str, Any]:
@@ -479,7 +521,9 @@ async def list_env_vars(
         )
 
 
-async def update_env_var_impl(key: str, value: str) -> Dict[str, Any]:
+async def update_env_var_impl(
+    key: str, value: str, actor: Any = None, request: Any = None, via: Optional[str] = None
+) -> Dict[str, Any]:
     """Set an environment variable for this process (runtime only; sensitive keys refused)."""
     if is_sensitive_env_key(key):
         raise HTTPException(
@@ -488,6 +532,12 @@ async def update_env_var_impl(key: str, value: str) -> Dict[str, Any]:
         )
 
     os.environ[key] = value
+    if actor is not None:
+        # the key name only, never the value
+        await audit_now(
+            actor, "env.update", target_type="env", target_id=key, target_name=key, request=request,
+            details={"key": key, "changed": True, **({"via": via} if via else {})},
+        )
     # Only the key name is announced, never the value.
     await emit_resource_event("env", "updated", id=key, scope="admin")
 
@@ -503,12 +553,13 @@ async def update_env_var_impl(key: str, value: str) -> Dict[str, Any]:
 async def update_env_var(
     key: str,
     update: EnvVarUpdate,
+    http: Request,
     current_user: User = Depends(require_permission("settings.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Update an environment variable (runtime only, not persistent)."""
     try:
-        return await update_env_var_impl(key, update.value)
+        return await update_env_var_impl(key, update.value, current_user, http)
     except HTTPException:
         raise
     except Exception as e:
@@ -725,6 +776,10 @@ async def create_skill_admin(
     except OSError as exc:
         raise _skill_write_error(exc) from None
     logger.info("Admin %s added the server skill %s", current_user.id, pkg.name)
+    await audit_now(
+        current_user, "skill.create", target_type="skill", target_id=f"server/{pkg.name}",
+        target_name=pkg.name, request=request, details={"scope": "server"},
+    )
     return await svc.admin_get("server", pkg.name) or {"name": pkg.name}
 
 
@@ -732,6 +787,7 @@ async def create_skill_admin(
 async def update_skill_admin(
     name: str,
     body: Dict[str, Any],
+    http: Request,
     current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -758,6 +814,10 @@ async def update_skill_admin(
     except OSError as exc:
         raise _skill_write_error(exc) from None
     logger.info("Admin %s changed the server skill %s", current_user.id, name)
+    await audit_now(
+        current_user, "skill.update", target_type="skill", target_id=f"server/{name}",
+        target_name=name, request=http, details={"scope": "server"},
+    )
     return await svc.admin_get("server", name) or {"name": name}
 
 
@@ -766,6 +826,7 @@ async def set_skill_enabled_admin(
     source: str,
     name: str,
     body: SkillEnabledBody,
+    http: Request,
     current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
@@ -777,6 +838,11 @@ async def set_skill_enabled_admin(
         "Admin %s turned the %s skill %s %s for everyone",
         current_user.id, source, name, "on" if body.enabled else "off",
     )
+    await audit_now(
+        current_user, "skill.enable" if body.enabled else "skill.disable", target_type="skill",
+        target_id=f"{source}/{name}", target_name=name, request=http,
+        details={"scope": source, "for": "everyone"},
+    )
     return await svc.admin_get(source, name) or {"name": name}
 
 
@@ -784,6 +850,7 @@ async def set_skill_enabled_admin(
 async def delete_skill_admin(
     source: str,
     name: str,
+    http: Request,
     current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
@@ -800,4 +867,8 @@ async def delete_skill_admin(
     if not deleted:
         raise HTTPException(status_code=404, detail="Skill not found")
     logger.info("Admin %s deleted the server skill %s", current_user.id, name)
+    await audit_now(
+        current_user, "skill.delete", target_type="skill", target_id=f"server/{name}",
+        target_name=name, request=http, details={"scope": "server"},
+    )
     return {"deleted": True, "name": name}

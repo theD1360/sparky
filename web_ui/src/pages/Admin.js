@@ -10,7 +10,7 @@ import { hasPermission } from '../utils/permissions';
 
 /**
  * The admin dashboard, mounted at `/admin/*`: a section menu and one routed pane per section
- * (`/admin/users`, `/roles`, `/mcp`, `/skills`, `/settings`, `/system`). The menu lists only the sections the
+ * (`/admin/users`, `/roles`, `/teams`, `/invites`, `/mcp`, `/skills`, `/settings`, `/system`, `/audit`). The menu lists only the sections the
  * user's permissions allow; a direct URL to another one shows a "no access" state. `/admin` goes to the first
  * section the user may see.
  */

@@ -197,7 +197,8 @@ Invalid numbers fall back to the default. The built-in and server folders and th
 | `SPARKY_MCP_ADMIN_TOOLS` | `false` | Offer the admin tools and the `admin` scope. |
 | `SPARKY_MCP_RATE_PER_MIN` | `120` | Tool calls per user per minute. |
 | `SPARKY_MCP_SEND_RATE_PER_MIN` | `20` | `send_message` calls per user per minute. |
-| `SPARKY_MCP_AUDIT_RETENTION_DAYS` | `90` | Days audit rows are kept. `0` keeps them all. |
+| `SPARKY_MCP_AUDIT_RETENTION_DAYS` | `90` | Days the rows of MCP app calls are kept. `0` keeps them all. (The admin and team [audit log](../user-guide/accounts-and-admin.md#audit-log) is kept for the `audit_retention_days` server setting instead: 365 days by default, set in Admin, Settings.) |
+| `SPARKY_TRUST_PROXY_HEADERS` | `false` | Record the first `X-Forwarded-For` address in audit events instead of the connecting address. Set it only behind a proxy that overwrites that header. |
 
 ## Logging
 

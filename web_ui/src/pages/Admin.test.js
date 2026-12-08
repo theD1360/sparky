@@ -16,6 +16,7 @@ jest.mock('../components/admin/McpServersPane', () => () => <div>mcp pane</div>)
 jest.mock('../components/admin/AdminSkillsPane', () => () => <div>skills pane</div>);
 jest.mock('../components/admin/EnvironmentPane', () => () => <div>env pane</div>);
 jest.mock('../components/admin/SystemPane', () => () => <div>system pane</div>);
+jest.mock('../components/admin/AuditPane', () => () => <div>audit pane</div>);
 
 const Where = () => <div data-testid="where">{useLocation().pathname}</div>;
 
@@ -69,11 +70,6 @@ test('a section without the permission shows a no-access state', () => {
   expect(linkNames()).toEqual(['Users']);
 });
 
-test('a user with only a future permission gets an empty admin, not a crash', () => {
-  renderAt('/admin', ['audit.view']);
-  expect(screen.getByRole('heading', { name: 'No access' })).toBeInTheDocument();
-});
-
 test('without any site permission /admin sends the user home', () => {
   renderAt('/admin/users', []);
   expect(screen.getByText('home')).toBeInTheDocument();
@@ -82,4 +78,16 @@ test('without any site permission /admin sends the user home', () => {
 test('an unknown section goes back to /admin and on to the first section', () => {
   renderAt('/admin/nope', ['skills.manage']);
   expect(screen.getByTestId('where')).toHaveTextContent('/admin/skills');
+});
+
+test('the Audit log section needs audit.view', () => {
+  renderAt('/admin/audit', ['audit.view']);
+  expect(linkNames()).toEqual(['Audit log']);
+  expect(screen.getByText('audit pane')).toBeInTheDocument();
+});
+
+test('without audit.view the Audit log URL shows no access', () => {
+  renderAt('/admin/audit', ['system.view']);
+  expect(linkNames()).toEqual(['System']);
+  expect(screen.queryByText('audit pane')).not.toBeInTheDocument();
 });

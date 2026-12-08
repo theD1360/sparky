@@ -274,6 +274,20 @@ async def _embed(embedder: Callable[[str], List[float]], title: str, body: str) 
     return vector if vector and any(vector) else None
 
 
+async def _audit(store: Any, user_id: Optional[str], action: str, team_id: str, note_id: Any, title: str) -> None:
+    """Record a team-note change (the title only, never the text). Never raises; does nothing
+    without a real store (tests with stubs)."""
+    manager = getattr(store, "db_manager", None)
+    if manager is None or not user_id:
+        return
+    from services.audit import audit_now
+
+    await audit_now(
+        (user_id, None), action, manager=manager, target_type="team_note", target_id=str(note_id),
+        target_name=title[:200], team_id=team_id, details={"via": "agent"},
+    )
+
+
 async def note_team_knowledge_memory(
     team: str, title: str, text: str, sources: str = "", *,
     user_id: Optional[str], thread_id: Optional[str], allowed: bool, delegate: bool,
@@ -299,6 +313,7 @@ async def note_team_knowledge_memory(
         except _tn.TeamNoteError as e:
             return f"Error: {e}. Nothing was saved."
         await _changed(row["id"])
+        await _audit(store, user_id, "team.knowledge.create", row["id"], node_id, title)
         return f"Saved for the team '{row['name']}' (id {node_id}): {title}"
     except Exception as e:
         logger.warning("note_team_knowledge failed: %s: %s", type(e).__name__, e, exc_info=True)
@@ -342,6 +357,7 @@ async def update_team_knowledge_memory(
             _split_sources(sources) if sources else None,
         )
         await _changed(note["team_id"])
+        await _audit(store, user_id, "team.knowledge.update", note["team_id"], note["id"], new_title)
         return f"Updated the team note (id {note['id']}): {new_title}"
     except Exception as e:
         logger.warning("update_team_knowledge failed: %s: %s", type(e).__name__, e, exc_info=True)
@@ -365,6 +381,7 @@ async def delete_team_knowledge_memory(
             return refusal
         await store.delete_team_note(note["team_id"], note["id"])
         await _changed(note["team_id"])
+        await _audit(store, user_id, "team.knowledge.delete", note["team_id"], note["id"], note["label"])
         return f"Deleted the team note: {note['label']}"
     except Exception as e:
         logger.warning("delete_team_knowledge failed: %s: %s", type(e).__name__, e, exc_info=True)

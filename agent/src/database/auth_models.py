@@ -290,3 +290,25 @@ class Invite(Base):
     uses = Column(Integer, nullable=False, default=0, server_default="0")
     revoked_at = Column(DateTime, nullable=True)
     note = Column(String, nullable=True)
+
+
+class AuditEvent(Base):
+    """One administrative or team action (who did what to what, and when).
+
+    ``actor_id`` / ``team_id`` are plain references: the actor and target names are SNAPSHOTS so an
+    event stays readable after the user, role or team is gone. ``details`` never holds a secret.
+    """
+
+    __tablename__ = "audit_events"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    at = Column(DateTime(timezone=True), nullable=False, index=True)
+    actor_id = Column(String, nullable=True)
+    actor_name = Column(String, nullable=True)
+    action = Column(String, nullable=False)
+    target_type = Column(String, nullable=True)
+    target_id = Column(String, nullable=True)
+    target_name = Column(String, nullable=True)
+    team_id = Column(String, ForeignKey("teams.id", ondelete="SET NULL"), nullable=True)
+    details = Column(JSON, nullable=True)
+    ip = Column(String, nullable=True)

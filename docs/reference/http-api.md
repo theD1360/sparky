@@ -25,7 +25,7 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 |-----------------|------|------|----------|
 | `GET /api/auth/registration` | none | none | `{mode: "open" or "invite", first_user}`. |
 | `POST /api/auth/register` | none | `{username, email, password, invite_token?}` | `201` user. The first user ever gets the `admin` role and needs no invitation. In `invite` mode a valid `invite_token` is required (`403` without one; `404` unknown token, `400` expired, revoked or used up). With a token the user gets the invitation's site role and joins its team. `400` if the username or email exists. |
-| `POST /api/auth/login` | none | `{username, password}` (username or email) | `{access_token, refresh_token, token_type: "bearer"}`. `401` on a wrong password. |
+| `POST /api/auth/login` | none | `{username, password}` (username or email) | `{access_token, refresh_token, token_type: "bearer"}`. `401` on a wrong password. Successful and failed attempts are recorded in the [audit log](#audit-log-apiadminaudit) (never the password). |
 | `POST /api/auth/refresh` | none | `{refresh_token}` | New token pair. `401` for an invalid token or an inactive user. |
 | `POST /api/auth/logout` | token | none | `{"message": "Logged out successfully"}`. Nothing is revoked on the server. |
 | `GET /api/auth/me` | token | none | The current user: `id, username, email, is_active, is_verified, roles, created_at, last_login`. |
@@ -184,7 +184,7 @@ See [Remote MCP server](mcp-server.md).
 
 ## Admin `/api/admin`
 
-Each route needs a site permission: MCP routes `mcp.manage`; env `settings.manage`; system and tool cache `system.view`; skills `skills.manage`; users `users.view` (reads) or `users.manage` (writes); roles `roles.manage`. A missing permission is `403`.
+Each route needs a site permission: MCP routes `mcp.manage`; env `settings.manage`; system and tool cache `system.view`; skills `skills.manage`; users `users.view` (reads) or `users.manage` (writes); roles `roles.manage`; teams `teams.manage`; invitations `invites.manage`; settings `settings.manage`; audit `audit.view`. A missing permission is `403`. Every change made through these routes is recorded in the [audit log](#audit-log-apiadminaudit).
 
 | Method and path | Purpose |
 |-----------------|---------|
@@ -303,10 +303,23 @@ Deleting a team (`DELETE /api/teams/{id}`) also deletes its collections, documen
 | `GET /api/admin/invites` | `invites.manage` | `{invites: [...]}` every invitation with `status`, `uses`, `max_uses`, `expires_at`, `team_name`, `created_by_username`. |
 | `POST /api/admin/invites` | `invites.manage` | `{team_id?, team_role_id?, site_role?, expires_in_days?, max_uses?, note?}`. `site_role` (default `user`) must be one you may grant (`403`); a team role must be within your permissions in that team. Returns the invite plus `token` and `link`, once. |
 | `DELETE /api/admin/invites/{id}` | `invites.manage` | Revokes it. |
-| `GET /api/admin/settings` | `settings.manage` | `{registration_mode: "open" \| "invite", team_creation: "everyone" \| "admins"}`. |
-| `PUT /api/admin/settings` | `settings.manage` | Either or both fields; `400` for another value. Stored in `server_settings`. |
+| `GET /api/admin/settings` | `settings.manage` | `{registration_mode: "open" \| "invite", team_creation: "everyone" \| "admins", audit_retention_days}` (default 365). |
+| `PUT /api/admin/settings` | `settings.manage` | Any of the fields; `400` for another value, or for `audit_retention_days` outside 30 to 3650. Stored in `server_settings`. |
 
 Only a SHA-256 hash of an invite token is stored. Invitation expiry is 7 days by default and at most 30.
+
+### Audit log `/api/admin/audit`
+
+Who changed what; see [Audit log](../user-guide/accounts-and-admin.md#audit-log) for what is recorded. Events never contain secrets, passwords, invitation links or note and document text.
+
+| Method and path | Needs | Purpose |
+|-----------------|-------|---------|
+| `GET /api/admin/audit` | `audit.view` | Newest first: `{events: [{id, at, actor_id, actor_name, action, target_type, target_id, target_name, team_id, details, ip}], next_cursor}`. Filters: `actor` (user id, or part of the name), `action` (a prefix such as `team.` or `user.roles`), `target_type`, `team_id`, `from` and `to` (ISO dates or times). Paging: `limit` (1 to 200, default 50) and `before` (the previous page's `next_cursor`; `null` on the last page). `400` for a bad date or cursor. |
+| `GET /api/admin/audit/export` | `audit.view` | The same filters as a CSV download (`text/csv`, at most 50,000 rows; cells that start like a spreadsheet formula are prefixed with `'`). The export is recorded. |
+| `GET /api/admin/audit/mcp` | `audit.view` | The calls MCP clients made (`mcp_audit`): `{calls: [{id, at, user_id, user_name, client_id, tool, scope, args, ok, error, chat_id, duration_ms}], next_cursor}`. Filters `user`, `tool` (prefix), `client_id`, `ok`, `from`, `to`; same paging. `args` are redacted. |
+| `GET /api/teams/{id}/audit` | `team.settings.manage` in that team (or `teams.manage`) | Only that team's events, same shape, filters `actor`, `action`, `from`, `to` and paging. `403` for a member without the permission, `404` for a team you cannot see. |
+
+Action names: `user.create`, `user.register`, `user.update`, `user.activate`, `user.deactivate`, `user.delete`, `user.roles.set`, `user.roles.add`, `user.roles.remove`; `role.create`, `role.update`, `role.delete`; `team.create`, `team.rename`, `team.update`, `team.delete`, `team.member.add`, `team.member.role`, `team.member.remove`, `team.member.leave`; `invite.create`, `invite.revoke`, `invite.redeem`; `settings.update`, `env.update`; `mcp.server.create`, `mcp.server.update`, `mcp.server.delete`; `skill.create`, `skill.update`, `skill.enable`, `skill.disable`, `skill.delete`; `team.skill.*`, `team.mcp.create`, `team.mcp.update`, `team.mcp.delete`, `team.collection.create`, `team.collection.rename`, `team.collection.delete`, `team.document.create`, `team.document.move`, `team.document.delete`, `team.knowledge.create`, `team.knowledge.update`, `team.knowledge.delete`; `auth.login`, `auth.login.failed`, `auth.logout`, `auth.password_reset.request`, `auth.password_reset`; `audit.export`. Events older than `audit_retention_days` are deleted automatically.
 
 ## WebSocket and the web UI
 

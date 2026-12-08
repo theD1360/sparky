@@ -34,6 +34,7 @@ import { ActionMessage, EmptyRow, LoadError, Loading, errorText, tableSx } from 
 import CreateInviteDialog from './CreateInviteDialog';
 import { InvitesTable } from './inviteUi';
 import { TeamDocumentsTab, TeamKnowledgeTab, TeamMcpTab, TeamSkillsTab } from './TeamSharingTabs';
+import TeamActivityTab from './TeamActivityTab';
 import { useTeamSharing } from '../../query/hooks/useTeamSharing';
 
 const Heading = ({ children, action }) => (
@@ -78,7 +79,7 @@ export default function TeamDetail({ teamId, onBack, onGone, onOpenDocuments }) 
   const [message, setMessage] = useState(null);
   const [confirm, setConfirm] = useState(null); // { kind: 'remove' | 'leave' | 'delete', member? }
   const [inviting, setInviting] = useState(false);
-  const [tab, setTab] = useState('overview'); // overview | documents | knowledge | skills | mcp
+  const [tab, setTab] = useState('overview'); // overview | documents | knowledge | skills | mcp | activity
   // What deleting the team removes (loaded only while the delete confirmation is open).
   const sharing = useTeamSharing(teamId, { enabled: Boolean(confirm && confirm.kind === 'delete') });
 
@@ -202,6 +203,7 @@ export default function TeamDetail({ teamId, onBack, onGone, onOpenDocuments }) 
         {isMember ? <Tab value="knowledge" label="Knowledge" id="team-tab-knowledge" aria-controls="team-panel" /> : null}
         <Tab value="skills" label="Skills" id="team-tab-skills" aria-controls="team-panel" />
         <Tab value="mcp" label="MCP servers" id="team-tab-mcp" aria-controls="team-panel" />
+        {can('team.settings.manage') ? <Tab value="activity" label="Activity" id="team-tab-activity" aria-controls="team-panel" /> : null}
       </Tabs>
       <Box role="tabpanel" id="team-panel" aria-labelledby={`team-tab-${tab}`}>
         {tab === 'documents' ? (
@@ -211,6 +213,7 @@ export default function TeamDetail({ teamId, onBack, onGone, onOpenDocuments }) 
         {tab === 'knowledge' && isMember ? <TeamKnowledgeTab teamId={teamId} teamName={team.name} /> : null}
         {tab === 'skills' ? <TeamSkillsTab teamId={teamId} teamName={team.name} canManage={can('team.skills.manage')} /> : null}
         {tab === 'mcp' ? <TeamMcpTab teamId={teamId} teamName={team.name} canManage={can('team.mcp.manage')} /> : null}
+        {tab === 'activity' && can('team.settings.manage') ? <TeamActivityTab teamId={teamId} teamName={team.name} /> : null}
         {tab === 'overview' ? (
           <>
       {can('team.settings.manage') ? (

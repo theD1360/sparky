@@ -24,6 +24,20 @@ def _self_user_removed(user_id: str) -> None:
         logger.debug("Could not invalidate the self-model cache", exc_info=True)
 
 
+
+async def _record(db, audit, subject=None) -> None:
+    """Record the audit events of a change in the transaction that is about to commit.
+
+    ``audit`` is a list of ``record_audit`` keyword dicts, or a callable taking the affected user
+    and returning one (for a target that only exists once the user does)."""
+    if not audit:
+        return
+    from services.audit import record_all
+
+    events = audit(subject) if callable(audit) else audit
+    await record_all(db, [events] if isinstance(events, dict) else events)
+
+
 class UserManagementService:
     """Service for managing users, roles, and authentication."""
 
@@ -43,6 +57,7 @@ class UserManagementService:
         is_active: bool = True,
         is_verified: bool = False,
         roles: Optional[List[str]] = None,
+        audit: Any = None,
         **metadata: Any,
     ) -> Optional[User]:
         """Create a new user.
@@ -96,6 +111,7 @@ class UserManagementService:
                 user_role = UserRole(user_id=user.id, role=role)
                 self.db.add(user_role)
 
+            await _record(self.db, audit, user)
             await self.db.commit()
             await self.db.refresh(user)
 
@@ -192,6 +208,7 @@ class UserManagementService:
         password: Optional[str] = None,
         is_active: Optional[bool] = None,
         is_verified: Optional[bool] = None,
+        audit: Any = None,
         **metadata: Any,
     ) -> Optional[User]:
         """Update user information.
@@ -229,6 +246,7 @@ class UserManagementService:
                     return None
                 user.email = email
 
+            was_active = user.is_active  # for the audit event
             if password:
                 user.password_hash = get_password_hash(password)
 
@@ -244,6 +262,8 @@ class UserManagementService:
                 current_metadata.update(metadata)
                 user.extradata = current_metadata
 
+            user.audit_was_active = was_active  # plain attribute, not a column
+            await _record(self.db, audit, user)
             await self.db.commit()
             await self.db.refresh(user)
 
@@ -255,7 +275,7 @@ class UserManagementService:
             logger.error(f"Failed to update user {user_id}: {e}", exc_info=True)
             return None
 
-    async def delete_user(self, user_id: str) -> bool:
+    async def delete_user(self, user_id: str, audit: Any = None) -> bool:
         """Delete a user.
 
         Args:
@@ -270,6 +290,7 @@ class UserManagementService:
                 logger.warning(f"User not found: {user_id}")
                 return False
 
+            await _record(self.db, audit, user)
             await self.db.delete(user)
             await self.db.commit()
             _self_user_removed(user_id)
@@ -319,7 +340,7 @@ class UserManagementService:
         roles = result.scalars().all()
         return list(roles)
 
-    async def assign_role(self, user_id: str, role: str) -> bool:
+    async def assign_role(self, user_id: str, role: str, audit: Any = None) -> bool:
         """Assign a role to a user.
 
         Args:
@@ -347,6 +368,7 @@ class UserManagementService:
             # Create role
             user_role = UserRole(user_id=user_id, role=role)
             self.db.add(user_role)
+            await _record(self.db, audit, user)
             await self.db.commit()
 
             logger.info(f"Assigned role '{role}' to user {user_id}")
@@ -359,7 +381,7 @@ class UserManagementService:
             )
             return False
 
-    async def remove_role(self, user_id: str, role: str) -> bool:
+    async def remove_role(self, user_id: str, role: str, audit: Any = None) -> bool:
         """Remove a role from a user.
 
         Args:
@@ -381,6 +403,7 @@ class UserManagementService:
                 return False
 
             await self.db.delete(user_role)
+            await _record(self.db, audit, await self.get_user_by_id(user_id) if audit else None)
             await self.db.commit()
 
             logger.info(f"Removed role '{role}' from user {user_id}")

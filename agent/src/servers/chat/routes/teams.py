@@ -9,7 +9,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Iterable, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +25,8 @@ from middleware.auth_middleware import (
 from services import permissions as perm
 from services import team_mcp, team_sync
 from services import teams as ts
+from services import audit
+from services.audit import record_audit
 from services.live_permissions import refresh_cached_permissions
 from services.permissions import SCOPE_TEAM
 
@@ -196,6 +198,7 @@ class InviteCreate(BaseModel):
 class SettingsUpdate(BaseModel):
     registration_mode: Optional[str] = None
     team_creation: Optional[str] = None
+    audit_retention_days: Optional[int] = None
 
 
 def _clean_name(name: str) -> str:
@@ -255,6 +258,7 @@ async def my_teams(user: User = Depends(get_current_active_user), db: AsyncSessi
 @teams_router.post("", status_code=status.HTTP_201_CREATED)
 async def create_team(
     request: TeamCreate,
+    http: Request,
     user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -274,6 +278,10 @@ async def create_team(
     db.add(team)
     await db.flush()
     db.add(TeamMember(team_id=team.id, user_id=user.id, role_id=owner.id))
+    await record_audit(
+        db, user, "team.create", target_type="team", target_id=team.id, target_name=team.name,
+        team_id=team.id, request=http,
+    )
     await db.commit()
     await db.refresh(team)
     await _announce("team", "created", team.id, [user.id])
@@ -294,15 +302,28 @@ async def get_team(
 async def update_team(
     team_id: str,
     request: TeamUpdate,
+    http: Request,
     user: User = Depends(require_team_permission("team.settings.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     team = await _get_team(db, team_id)
+    old_name = team.name
+    fields = []
     if request.name is not None:
         team.name = _clean_name(request.name)
+        if team.name != old_name:
+            fields.append("name")
     if request.description is not None:
         team.description = _clean_description(request.description)
+        fields.append("description")
     team.updated_at = datetime.utcnow()
+    details = {"fields": fields}
+    if "name" in fields:
+        details["renamed_from"] = old_name
+    await record_audit(
+        db, user, "team.rename" if fields == ["name"] else "team.update", target_type="team",
+        target_id=team.id, target_name=team.name, team_id=team.id, request=http, details=details,
+    )
     await db.commit()
     await db.refresh(team)
     if request.name is not None:  # cached Brain maps show the team name on its notes
@@ -321,7 +342,8 @@ async def update_team(
 @teams_router.delete("/{team_id}")
 async def delete_team(
     team_id: str,
-    _: User = Depends(require_team_permission("team.delete")),
+    http: Request,
+    actor: User = Depends(require_team_permission("team.delete")),
     db: AsyncSession = Depends(get_db),
 ):
     team = await _get_team(db, team_id)
@@ -330,6 +352,11 @@ async def delete_team(
     # its collections, their documents and originals go with it (the skills and MCP servers are
     # removed by the foreign key cascade)
     removed = await team_sync.delete_team_content(team_id)
+    # no team_id: the team is gone, so the event is found in the admin log by its target
+    await record_audit(
+        db, actor, "team.delete", target_type="team", target_id=team_id, target_name=team.name,
+        request=http, details={"members": len(members)},
+    )
     await db.delete(team)
     await db.commit()
     await team_sync.membership_changed(team_id, members, reload=had_servers)
@@ -355,6 +382,7 @@ async def list_members(
 async def add_member(
     team_id: str,
     request: MemberAdd,
+    http: Request,
     actor: User = Depends(require_team_permission("team.members.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -376,7 +404,16 @@ async def add_member(
         if role is None:
             raise _bad("Choose a role")
     await ts.ensure_can_give_team_role(db, actor.id, team_id, role)
-    if not await ts.add_member(db, team_id, target.id, role.id):
+    added = await ts.add_member(
+        db, team_id, target.id, role.id,
+        audit=[
+            dict(
+                actor=actor, action="team.member.add", target_type="user", target_id=target.id,
+                target_name=target.username, team_id=team_id, request=http, details={"role": role.name},
+            )
+        ],
+    )
+    if not added:
         raise _bad(f"{target.username} is already in this team", status.HTTP_409_CONFLICT)
     await team_sync.membership_changed(team_id, [target.id])
     await _announce("team_member", "created", team_id, await ts.team_member_ids(db, team_id), id=target.id)
@@ -389,6 +426,7 @@ async def change_member_role(
     team_id: str,
     user_id: str,
     request: MemberUpdate,
+    http: Request,
     actor: User = Depends(require_team_permission("team.members.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -404,6 +442,11 @@ async def change_member_role(
         if current.name == ts.OWNER_ROLE and current.builtin and not (new_role.builtin and new_role.name == ts.OWNER_ROLE):
             await ts.refuse_if_last_owner(db, team_id, current)
         member.role_id = new_role.id
+        who = (await db.execute(select(User.username).where(User.id == user_id))).scalar_one_or_none()
+        await record_audit(
+            db, actor, "team.member.role", target_type="user", target_id=user_id, target_name=who,
+            team_id=team_id, request=http, details={"from": current.name, "to": new_role.name},
+        )
         await db.commit()
         await _announce("team_member", "updated", team_id, await ts.team_member_ids(db, team_id), id=user_id)
     return {"user_id": user_id, "role_id": new_role.id, "role_name": new_role.name}
@@ -413,6 +456,7 @@ async def change_member_role(
 async def remove_member(
     team_id: str,
     user_id: str,
+    http: Request,
     actor: User = Depends(require_team_permission()),
     db: AsyncSession = Depends(get_db),
 ):
@@ -432,6 +476,12 @@ async def remove_member(
         await ts.ensure_can_manage_member(db, actor.id, team_id, role)
     await ts.refuse_if_last_owner(db, team_id, role)
     remaining = [u for u in await ts.team_member_ids(db, team_id)]
+    who = (await db.execute(select(User.username).where(User.id == user_id))).scalar_one_or_none()
+    await record_audit(
+        db, actor, "team.member.leave" if user_id == actor.id else "team.member.remove",
+        target_type="user", target_id=user_id, target_name=who, team_id=team_id, request=http,
+        details={"role": role.name},
+    )
     await db.delete(member)
     await db.commit()
     await team_sync.membership_changed(team_id, [user_id])
@@ -461,6 +511,7 @@ async def _create_invite(
     request: InviteCreate,
     team_id: Optional[str],
     site_role: str,
+    http: Request,
 ) -> dict:
     days = ts.clamp_expiry_days(request.expires_in_days)
     if request.max_uses is not None and not 1 <= request.max_uses <= MAX_USES_LIMIT:
@@ -494,6 +545,13 @@ async def _create_invite(
         note=note,
     )
     db.add(invite)
+    await db.flush()
+    await record_audit(
+        db, actor, "invite.create", target_type="invite", target_id=invite.id, target_name=note,
+        team_id=team_id, request=http,
+        details={"site_role": site_role, "team_role": role.name if team_id else None,
+                 "expires_in_days": days, "max_uses": request.max_uses},
+    )
     await db.commit()
     await db.refresh(invite)
     view = await _invite_view(db, invite)
@@ -506,10 +564,11 @@ async def _create_invite(
 async def create_team_invite(
     team_id: str,
     request: InviteCreate,
+    http: Request,
     actor: User = Depends(require_team_permission("team.invites.manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    view = await _create_invite(db, actor, request, team_id, "user")
+    view = await _create_invite(db, actor, request, team_id, "user", http)
     await _announce("invite", "created", team_id, await ts.team_member_ids(db, team_id, "team.invites.manage"), id=view["id"])
     return view
 
@@ -518,7 +577,8 @@ async def create_team_invite(
 async def revoke_team_invite(
     team_id: str,
     invite_id: str,
-    _: User = Depends(require_team_permission("team.invites.manage")),
+    http: Request,
+    actor: User = Depends(require_team_permission("team.invites.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     invite = (
@@ -526,14 +586,18 @@ async def revoke_team_invite(
     ).scalar_one_or_none()
     if invite is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
-    await _revoke(db, invite)
+    await _revoke(db, invite, actor, http)
     await _announce("invite", "updated", team_id, await ts.team_member_ids(db, team_id, "team.invites.manage"), id=invite_id)
     return {"message": "Invitation revoked", "invite_id": invite_id}
 
 
-async def _revoke(db: AsyncSession, invite: Invite) -> None:
+async def _revoke(db: AsyncSession, invite: Invite, actor: User, http: Request) -> None:
     if invite.revoked_at is None:
         invite.revoked_at = datetime.utcnow()
+        await record_audit(
+            db, actor, "invite.revoke", target_type="invite", target_id=invite.id,
+            target_name=invite.note, team_id=invite.team_id, request=http,
+        )
         await db.commit()
 
 
@@ -559,6 +623,7 @@ async def admin_list_invites(
 @admin_teams_router.post("/invites", status_code=status.HTTP_201_CREATED)
 async def admin_create_invite(
     request: InviteCreate,
+    http: Request,
     actor: User = Depends(require_permission("invites.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -566,7 +631,7 @@ async def admin_create_invite(
     if role is None:
         raise _bad(f"Role '{request.site_role}' does not exist")
     await perm.ensure_can_grant(db, actor.id, [role.name])
-    view = await _create_invite(db, actor, request, request.team_id, role.name)
+    view = await _create_invite(db, actor, request, request.team_id, role.name, http)
     await emit_resource_event("invite", "created", id=view["id"], scope="admin")
     if request.team_id:
         await _announce("invite", "created", request.team_id, await ts.team_member_ids(db, request.team_id, "team.invites.manage"), id=view["id"], admin=False)
@@ -576,13 +641,14 @@ async def admin_create_invite(
 @admin_teams_router.delete("/invites/{invite_id}")
 async def admin_revoke_invite(
     invite_id: str,
-    _: User = Depends(require_permission("invites.manage")),
+    http: Request,
+    actor: User = Depends(require_permission("invites.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     invite = (await db.execute(select(Invite).where(Invite.id == invite_id))).scalar_one_or_none()
     if invite is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
-    await _revoke(db, invite)
+    await _revoke(db, invite, actor, http)
     await emit_resource_event("invite", "updated", id=invite_id, scope="admin")
     if invite.team_id:
         await _announce("invite", "updated", invite.team_id, await ts.team_member_ids(db, invite.team_id, "team.invites.manage"), id=invite_id, admin=False)
@@ -593,6 +659,7 @@ async def _settings_view(db: AsyncSession) -> dict:
     return {
         "registration_mode": await ts.registration_mode(db),
         "team_creation": await ts.team_creation_mode(db),
+        "audit_retention_days": await audit.retention_days(db),
     }
 
 
@@ -606,17 +673,38 @@ async def get_server_settings(
 @admin_teams_router.put("/settings")
 async def put_server_settings(
     request: SettingsUpdate,
+    http: Request,
     actor: User = Depends(require_permission("settings.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     if request.registration_mode is not None:
         if request.registration_mode not in ts.REGISTRATION_MODES:
             raise _bad("registration_mode must be 'open' or 'invite'")
-        await ts.set_setting(db, ts.REGISTRATION_KEY, request.registration_mode, actor.id)
     if request.team_creation is not None:
         if request.team_creation not in ts.TEAM_CREATION_MODES:
             raise _bad("team_creation must be 'everyone' or 'admins'")
-        await ts.set_setting(db, ts.TEAM_CREATION_KEY, request.team_creation, actor.id)
+    if request.audit_retention_days is not None and not (
+        audit.MIN_RETENTION_DAYS <= request.audit_retention_days <= audit.MAX_RETENTION_DAYS
+    ):
+        raise _bad(
+            f"audit_retention_days must be {audit.MIN_RETENTION_DAYS} to {audit.MAX_RETENTION_DAYS}"
+        )
+    changed = []
+    if request.registration_mode is not None:
+        await ts.set_setting(db, ts.REGISTRATION_KEY, request.registration_mode, actor.id, commit=False)
+        changed.append(ts.REGISTRATION_KEY)
+    if request.team_creation is not None:
+        await ts.set_setting(db, ts.TEAM_CREATION_KEY, request.team_creation, actor.id, commit=False)
+        changed.append(ts.TEAM_CREATION_KEY)
+    if request.audit_retention_days is not None:
+        await ts.set_setting(db, audit.RETENTION_KEY, request.audit_retention_days, actor.id, commit=False)
+        changed.append(audit.RETENTION_KEY)
+    if changed:
+        await record_audit(
+            db, actor, "settings.update", target_type="settings", request=http,
+            details={"keys": changed},
+        )
+    await db.commit()
     await emit_resource_event("env", "updated", scope="admin")
     return await _settings_view(db)
 
@@ -642,6 +730,7 @@ async def preview_invite(token: str, db: AsyncSession = Depends(get_db)):
 @invites_router.post("/{token}/accept")
 async def accept_invite(
     token: str,
+    http: Request,
     user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -660,7 +749,20 @@ async def accept_invite(
         return {"joined": False, "already_member": True, "team_id": team.id, "team_name": team.name}
     invite = await ts.claim_invite(db, token)
     role_id = await ts.invite_member_role_id(db, invite)
-    if role_id is None or not await ts.add_member(db, team.id, user.id, role_id):
+    redeemed = await ts.add_member(
+        db, team.id, user.id, role_id,
+        audit=[
+            dict(
+                actor=user, action="invite.redeem", target_type="invite", target_id=invite.id,
+                target_name=invite.note, team_id=team.id, request=http,
+            ),
+            dict(
+                actor=user, action="team.member.add", target_type="user", target_id=user.id,
+                target_name=user.username, team_id=team.id, request=http, details={"via": "invite"},
+            ),
+        ],
+    ) if role_id is not None else False
+    if not redeemed:
         await ts.release_invite_use(db, invite.id)
         return {"joined": False, "already_member": True, "team_id": team.id, "team_name": team.name}
     await team_sync.membership_changed(team.id, [user.id])

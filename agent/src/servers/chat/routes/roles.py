@@ -4,7 +4,7 @@ import logging
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,7 @@ from database.auth_models import Role, User, UserRole
 from events.resource_events import emit_resource_event
 from middleware.auth_middleware import get_db, require_any_permission, require_permission
 from services import permissions as perm
+from services.audit import record_audit
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,7 @@ async def list_roles(
 @router.post("/roles", status_code=status.HTTP_201_CREATED)
 async def create_role(
     request: RoleCreate,
+    http: Request,
     actor: User = Depends(require_permission("roles.manage")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -148,6 +150,11 @@ async def create_role(
         permissions=permissions,
     )
     db.add(role)
+    await db.flush()
+    await record_audit(
+        db, actor, "role.create", target_type="role", target_id=role.id, target_name=role.name,
+        request=http, details={"scope": role.scope, "permissions": permissions},
+    )
     await db.commit()
     await db.refresh(role)
     await _announce()
@@ -158,11 +165,14 @@ async def create_role(
 async def update_role(
     role_id: str,
     request: RoleUpdate,
+    http: Request,
     actor: User = Depends(require_permission("roles.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     role = await _get_role(db, role_id)
     old_name = role.name
+    old_permissions = list(role.permissions or [])
+    old_description = role.description
     if request.name is not None and request.name.strip() != role.name:
         if role.builtin:
             raise _bad("Built-in roles cannot be renamed")
@@ -182,6 +192,19 @@ async def update_role(
     role.updated_at = datetime.utcnow()
     if role.name != old_name and role.scope == perm.SCOPE_SITE:
         await db.execute(update(UserRole).where(UserRole.role == old_name).values(role=role.name))
+    new_permissions = list(role.permissions or [])
+    details = {"scope": role.scope}
+    if role.name != old_name:
+        details["renamed_from"] = old_name
+    if role.description != old_description:
+        details["description_changed"] = True
+    if set(new_permissions) != set(old_permissions):
+        details["permissions_added"] = sorted(set(new_permissions) - set(old_permissions))
+        details["permissions_removed"] = sorted(set(old_permissions) - set(new_permissions))
+    await record_audit(
+        db, actor, "role.update", target_type="role", target_id=role.id, target_name=role.name,
+        request=http, details=details,
+    )
     await db.commit()
     await db.refresh(role)
     await _announce()
@@ -191,7 +214,8 @@ async def update_role(
 @router.delete("/roles/{role_id}")
 async def delete_role(
     role_id: str,
-    _: User = Depends(require_permission("roles.manage")),
+    http: Request,
+    actor: User = Depends(require_permission("roles.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     role = await _get_role(db, role_id)
@@ -203,6 +227,10 @@ async def delete_role(
             f"Role '{role.name}' is held by {count} user(s). Remove it from them first.",
             status.HTTP_409_CONFLICT,
         )
+    await record_audit(
+        db, actor, "role.delete", target_type="role", target_id=role.id, target_name=role.name,
+        request=http, details={"scope": role.scope},
+    )
     await db.delete(role)
     await db.commit()
     await _announce()

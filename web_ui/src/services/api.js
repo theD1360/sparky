@@ -951,7 +951,7 @@ export const createAdminInvite = async (body) =>
 export const revokeAdminInvite = async (inviteId) =>
   apiRequest(`/api/admin/invites/${enc(inviteId)}`, { method: 'DELETE', fallback: 'Failed to revoke invitation' });
 
-/** { registration_mode: 'open' | 'invite', team_creation: 'everyone' | 'admins' } */
+/** { registration_mode: 'open' | 'invite', team_creation: 'everyone' | 'admins', audit_retention_days: number } */
 export const fetchAdminSettings = async () => apiRequest('/api/admin/settings', { fallback: 'Failed to load settings' });
 
 export const updateAdminSettings = async (body) =>
@@ -967,3 +967,40 @@ export const acceptInvite = async (token) =>
 /** Public: { mode: 'open' | 'invite', first_user }. */
 export const fetchRegistration = async () =>
   apiRequest('/api/auth/registration', { fallback: 'Failed to load sign-up settings' });
+
+/** Audit log. Filters are query params; paging is keyset: pass the previous page's `next_cursor` as `before`. */
+const queryString = (params) => {
+  const q = new URLSearchParams();
+  Object.entries(params || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') q.set(k, String(v));
+  });
+  const text = q.toString();
+  return text ? `?${text}` : '';
+};
+
+/** Admin & team activity (audit.view): { events: [{ id, at, actor_id, actor_name, action, target_type, target_id, target_name, team_id, details, ip }], next_cursor }. */
+export const fetchAdminAudit = async (params) =>
+  apiRequest(`/api/admin/audit${queryString(params)}`, { fallback: 'Failed to load the audit log' });
+
+/** Calls MCP clients made (audit.view): { calls: [{ id, at, user_id, user_name, client_id, tool, scope, args, ok, error, chat_id, duration_ms }], next_cursor }. */
+export const fetchAdminMcpAudit = async (params) =>
+  apiRequest(`/api/admin/audit/mcp${queryString(params)}`, { fallback: 'Failed to load the MCP calls' });
+
+/** One team's activity (team.settings.manage): same shape as the admin events. */
+export const fetchTeamAudit = async (id, params) =>
+  apiRequest(`${teamPath(id)}/audit${queryString(params)}`, { fallback: 'Failed to load the team activity' });
+
+/** The filtered admin view as a CSV Blob (the bearer header rules out a plain download link). */
+export const exportAdminAudit = async (params) => {
+  const response = await fetch(apiUrl(`/api/admin/audit/export${queryString(params)}`), { headers: getAuthHeaders() });
+  if (!response.ok) {
+    let detail = null;
+    try {
+      detail = errorMessage(await response.json(), null);
+    } catch (error) {
+      detail = null;
+    }
+    throw new ApiError(detail || `Export failed (${response.status})`, response.status, detail);
+  }
+  return response.blob();
+};

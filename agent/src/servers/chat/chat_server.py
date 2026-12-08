@@ -68,6 +68,8 @@ from servers.chat.routes import (
     attachments_router,
     brain_router,
     roles_router,
+    audit_router,
+    team_audit_router,
     teams_router,
     team_knowledge_router,
     team_sharing_router,
@@ -1095,6 +1097,17 @@ async def _periodic_cleanup():
             logger.debug("Running periodic session cleanup")
             await _connection_manager.acleanup_expired_sessions()
         await _sweep_approvals()
+        await _sweep_audit()
+
+
+async def _sweep_audit():
+    """Delete audit events older than the retention setting (at most hourly)."""
+    try:
+        from services.audit import purge_audit_events
+
+        await purge_audit_events()
+    except Exception as exc:
+        logger.warning(f"Audit retention sweep failed: {exc}")
 
 
 async def _sweep_approvals():
@@ -1331,6 +1344,8 @@ app.include_router(chats_router)
 app.include_router(admin_router)
 app.include_router(user_management_router)
 app.include_router(roles_router)
+app.include_router(audit_router)
+app.include_router(team_audit_router)
 app.include_router(teams_router)
 app.include_router(team_sharing_router)
 app.include_router(team_knowledge_router)

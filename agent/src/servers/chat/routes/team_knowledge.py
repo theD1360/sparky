@@ -22,7 +22,7 @@ import logging
 import uuid
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +32,7 @@ from knowledge_graph import team_notes as tn
 from knowledge_graph.schema import conversation_text_is_safe
 from knowledge_graph.store import KGStore
 from middleware.auth_middleware import get_current_active_user, get_db
+from services.audit import audit_now
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,14 @@ def _note_id(raw: str) -> uuid.UUID:
         raise HTTPException(status_code=404, detail=NOT_FOUND) from None
 
 
+async def _audit(user: User, action: str, team_id: str, note_id: Any, title: str, http: Request) -> None:
+    """The note's title only, never its text."""
+    await audit_now(
+        user, action, target_type="team_note", target_id=str(note_id), target_name=title[:200],
+        team_id=team_id, request=http,
+    )
+
+
 async def _changed(team_id: str) -> None:
     from knowledge_graph.team_tools import _changed as changed
 
@@ -158,7 +167,7 @@ async def _writer(team_id: str, user: User, db: AsyncSession) -> None:
 
 @team_knowledge_router.post("/{team_id}/knowledge", status_code=201)
 async def create_note(
-    team_id: str, body: NoteBody,
+    team_id: str, body: NoteBody, http: Request,
     user: User = Depends(get_current_active_user), db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     await _writer(team_id, user, db)
@@ -171,12 +180,13 @@ async def create_note(
     except tn.TeamNoteError as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     await _changed(team_id)
+    await _audit(user, "team.knowledge.create", team_id, note_id, title, http)
     return _item(await store.get_team_note(note_id, str(user.id)))
 
 
 @team_knowledge_router.put("/{team_id}/knowledge/{note_id}")
 async def update_note(
-    team_id: str, note_id: str, body: NotePatch,
+    team_id: str, note_id: str, body: NotePatch, http: Request,
     user: User = Depends(get_current_active_user), db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     await _writer(team_id, user, db)
@@ -191,16 +201,21 @@ async def update_note(
     vector = await _embed(title, text)
     await store.update_team_note(team_id, nid, str(user.id), title, text, vector, body.sources)
     await _changed(team_id)
+    await _audit(user, "team.knowledge.update", team_id, nid, title, http)
     return _item(await store.get_team_note(nid, str(user.id)))
 
 
 @team_knowledge_router.delete("/{team_id}/knowledge/{note_id}", status_code=204)
 async def delete_note(
-    team_id: str, note_id: str,
+    team_id: str, note_id: str, http: Request,
     user: User = Depends(get_current_active_user), db: AsyncSession = Depends(get_db),
 ) -> Response:
     await _writer(team_id, user, db)
-    if not await _store().delete_team_note(team_id, _note_id(note_id)):
+    nid = _note_id(note_id)
+    store = _store()
+    current = await store.get_team_note(nid, str(user.id))
+    if not await store.delete_team_note(team_id, nid):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     await _changed(team_id)
+    await _audit(user, "team.knowledge.delete", team_id, nid, (current or {}).get("label") or "", http)
     return Response(status_code=204)

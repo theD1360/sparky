@@ -67,6 +67,8 @@ export const qk = {
   /** What one team shares (under the teams prefix, so a team event refreshes it): `kind` is sharing | collections | skills | mcp. */
   teamShared: (userId, id, kind, name) => ['teams', userId, 'shared', id, kind, name || null],
   teamRoles: () => ['team-roles'],
+  /** A team's audit events (under the teams prefix). */
+  teamAudit: (userId, id, params) => ['teams', userId, 'audit', id, params],
   /** Public pre-login data: the invitation behind /invite/:token and the sign-up mode. */
   invitePreview: (token) => ['invite-preview', token],
   registration: () => ['registration'],
@@ -82,6 +84,7 @@ export const qk = {
     system: () => ['admin', 'system'],
     toolCache: () => ['admin', 'tool-cache'],
     skills: () => ['admin', 'skills'],
+    audit: (kind, params) => ['admin', 'audit', kind, params],
     skill: (source, name) => ['admin', 'skills', 'item', source, name],
   },
 };

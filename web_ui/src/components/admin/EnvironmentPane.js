@@ -4,6 +4,7 @@ import { Check as CheckIcon, Close as CloseIcon, Edit as EditIcon } from '@mui/i
 import { announce } from '../chat/announce';
 import { useAdminEnv, useUpdateAdminEnvVar } from '../../query/hooks/useAdmin';
 import SignUpSettings from './SignUpSettings';
+import AuditRetentionSetting from './AuditRetentionSetting';
 import { ActionMessage, LoadError, Loading, PaneHeader, errorText, surfaceSx } from './adminUi';
 
 const NONE = [];
@@ -34,8 +35,9 @@ export default function EnvironmentPane() {
 
   return (
     <Box>
-      <PaneHeader title="Settings" description="Sign-up rules and the server's environment variables." />
+      <PaneHeader title="Settings" description="Sign-up rules, how long the audit log is kept, and the server's environment variables." />
       <SignUpSettings />
+      <AuditRetentionSetting />
       <Typography component="h3" sx={{ fontSize: 16, fontWeight: 600 }}>
         Environment variables
       </Typography>

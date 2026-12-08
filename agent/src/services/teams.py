@@ -65,7 +65,9 @@ async def get_setting(db: AsyncSession, key: str, default: Any = None) -> Any:
     return value
 
 
-async def set_setting(db: AsyncSession, key: str, value: Any, updated_by: str = "") -> None:
+async def set_setting(
+    db: AsyncSession, key: str, value: Any, updated_by: str = "", *, commit: bool = True
+) -> None:
     import json
 
     await db.execute(
@@ -77,7 +79,8 @@ async def set_setting(db: AsyncSession, key: str, value: Any, updated_by: str = 
         ),
         {"k": key, "v": json.dumps(value), "by": updated_by},
     )
-    await db.commit()
+    if commit:
+        await db.commit()
 
 
 async def registration_mode(db: AsyncSession) -> str:
@@ -315,13 +318,20 @@ async def release_invite_use(db: AsyncSession, invite_id: str) -> None:
     await db.commit()
 
 
-async def add_member(db: AsyncSession, team_id: str, user_id: str, role_id: str) -> bool:
-    """Add the user to the team; False (nothing changed) when already a member."""
+async def add_member(
+    db: AsyncSession, team_id: str, user_id: str, role_id: str, audit: Optional[List[Dict[str, Any]]] = None
+) -> bool:
+    """Add the user to the team; False (nothing changed) when already a member. ``audit`` events
+    (``record_audit`` keyword dicts) are committed with the membership."""
     from database.auth_models import TeamMember
 
     if await get_membership(db, team_id, user_id):
         return False
     db.add(TeamMember(team_id=team_id, user_id=user_id, role_id=role_id))
+    if audit:
+        from services.audit import record_all
+
+        await record_all(db, audit)
     await db.commit()
     return True
 

@@ -14,6 +14,7 @@ from services.auth_service import (
     decode_token,
     revoke_token,
 )
+from services.audit import audit_now, record_audit
 from services.user_management_service import UserManagementService
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -127,6 +128,7 @@ async def registration_info(db: AsyncSession = Depends(get_db)):
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     request: RegisterRequest,
+    http: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Register a new user.
@@ -167,6 +169,23 @@ async def register(
         password=request.password,
         is_verified=False,  # Email verification required
         roles=roles,  # First user gets admin role
+        audit=lambda u: [
+            dict(
+                actor=u, action="user.register", target_type="user", target_id=u.id,
+                target_name=u.username, request=http,
+                details={"roles": roles, "invited": invite is not None},
+            ),
+            *(
+                [
+                    dict(
+                        actor=u, action="invite.redeem", target_type="invite", target_id=invite.id,
+                        target_name=invite.note, team_id=invite.team_id, request=http,
+                    )
+                ]
+                if invite is not None
+                else []
+            ),
+        ],
     )
 
     if not user:
@@ -179,7 +198,16 @@ async def register(
 
     if invite is not None and invite.team_id:
         role_id = await ts.invite_member_role_id(db, invite)
-        if role_id and await ts.add_member(db, invite.team_id, user.id, role_id):
+        if role_id and await ts.add_member(
+            db, invite.team_id, user.id, role_id,
+            audit=[
+                dict(
+                    actor=user, action="team.member.add", target_type="user", target_id=user.id,
+                    target_name=user.username, team_id=invite.team_id, request=http,
+                    details={"via": "invite"},
+                )
+            ],
+        ):
             from events.resource_events import emit_resource_event
 
             for uid in await ts.team_member_ids(db, invite.team_id):
@@ -208,6 +236,7 @@ async def _invite_site_role(db: AsyncSession, invite) -> str:
 @router.post("/login", response_model=TokenResponse)
 async def login(
     request: LoginRequest,
+    http: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Login and get JWT tokens.
@@ -233,6 +262,11 @@ async def login(
     auth_time = time.time() - auth_start
     
     if not user:
+        # its own transaction: the failed attempt must be kept; never the password
+        await audit_now(
+            None, "auth.login.failed", target_type="user", target_name=request.username[:100],
+            request=http, details={"username": request.username[:100]},
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
@@ -266,6 +300,12 @@ async def login(
             f"Slow login detected: total={total_time:.2f}s, "
             f"auth={auth_time:.2f}s, roles={roles_time:.2f}s, token={token_time:.2f}s"
         )
+
+    await record_audit(
+        db, user, "auth.login", target_type="user", target_id=user.id, target_name=user.username,
+        request=http,
+    )
+    await db.commit()
 
     return TokenResponse(
         access_token=access_token,
@@ -337,6 +377,7 @@ async def refresh_token(
 
 @router.post("/logout")
 async def logout(
+    http: Request,
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -357,6 +398,11 @@ async def logout(
     # Token was already validated by get_current_active_user
     # Client will remove tokens from localStorage
     # Optional: Could revoke token here by storing JTI in user_sessions table
+    await record_audit(
+        db, current_user, "auth.logout", target_type="user", target_id=current_user.id,
+        target_name=current_user.username, request=http,
+    )
+    await db.commit()
     return {"message": "Logged out successfully"}
 
 
@@ -385,6 +431,7 @@ async def get_current_user_info(
 @router.post("/change-password")
 async def change_password(
     request: ChangePasswordRequest,
+    http: Request,
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -412,7 +459,16 @@ async def change_password(
         )
 
     # Update password
-    updated_user = await user_service.update_user(current_user.id, password=request.new_password)
+    updated_user = await user_service.update_user(
+        current_user.id,
+        password=request.new_password,
+        audit=[
+            dict(
+                actor=current_user, action="user.update", target_type="user", target_id=current_user.id,
+                target_name=current_user.username, request=http, details={"fields": ["password"], "self": True},
+            )
+        ],
+    )
     if not updated_user:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -425,6 +481,7 @@ async def change_password(
 @router.post("/forgot-password")
 async def forgot_password(
     request: ForgotPasswordRequest,
+    http: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Request password reset.
@@ -441,6 +498,14 @@ async def forgot_password(
     """
     user_service = UserManagementService(db)
     user = await user_service.get_user_by_email(request.email)
+    # Recorded whether or not the account exists (the response is the same); the address itself
+    # is kept only when it matches an account.
+    await record_audit(
+        db, None, "auth.password_reset.request", target_type="user",
+        target_id=user.id if user else None, target_name=user.username if user else None,
+        request=http, details={"known_account": user is not None},
+    )
+    await db.commit()
 
     # Always return success to prevent email enumeration
     # In production, send reset email if user exists
@@ -450,6 +515,7 @@ async def forgot_password(
 @router.post("/reset-password")
 async def reset_password(
     request: ResetPasswordRequest,
+    http: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Reset password using reset token.
@@ -483,7 +549,16 @@ async def reset_password(
         )
 
     user_service = UserManagementService(db)
-    updated_user = await user_service.update_user(user_id, password=request.new_password)
+    updated_user = await user_service.update_user(
+        user_id,
+        password=request.new_password,
+        audit=lambda u: [
+            dict(
+                actor=None, action="auth.password_reset", target_type="user", target_id=u.id,
+                target_name=u.username, request=http, details={"fields": ["password"]},
+            )
+        ],
+    )
 
     if not updated_user:
         raise HTTPException(

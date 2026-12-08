@@ -2,6 +2,8 @@
 
 from .admin import router as admin_router
 from .attachments import router as attachments_router
+from .audit import router as audit_router
+from .audit import team_audit_router
 from .auth import router as auth_router
 from .brain import router as brain_router
 from .chats import router as chats_router
@@ -28,6 +30,8 @@ __all__ = [
     "user_router",
     "chats_router",
     "admin_router",
+    "audit_router",
+    "team_audit_router",
     "auth_router",
     "user_management_router",
     "roles_router",

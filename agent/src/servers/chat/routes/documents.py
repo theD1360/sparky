@@ -71,6 +71,7 @@ from knowledge_graph import document_files as files
 from knowledge_graph import documents as docs
 from knowledge_graph.store import CollectionNameTaken, KGStore
 from services import team_access
+from services.audit import audit_now
 from services.team_events import TEAM_COLLECTION, announce_team_resource
 
 logger = logging.getLogger(__name__)
@@ -247,6 +248,16 @@ async def _writable_doc(store: KGStore, user_id: str, parsed: uuid.UUID) -> tupl
     return row, user_id
 
 
+async def _audit_team(user: User, action: str, team_id: Optional[str], target_type: str,
+                      target_id: Any, name: Any, http: Request, details: Optional[dict] = None) -> None:
+    """Record a change to a TEAM's documents (names only, never content)."""
+    if team_id:
+        await audit_now(
+            user, action, target_type=target_type, target_id=str(target_id), target_name=name,
+            team_id=team_id, request=http, details=details,
+        )
+
+
 async def _team_changed(store: KGStore, *team_ids: Optional[str], id: Optional[str] = None) -> None:
     for tid in {t for t in team_ids if t}:
         await store.bump_team_catalogs(tid)
@@ -265,7 +276,7 @@ async def list_collections(
 
 @router.post("/collections")
 async def create_collection(
-    body: CollectionBody, current_user: User = Depends(get_current_active_user)
+    body: CollectionBody, http: Request, current_user: User = Depends(get_current_active_user)
 ) -> Dict[str, Any]:
     name = _clean_name(body.name)
     uid = str(current_user.id)
@@ -282,6 +293,7 @@ async def create_collection(
         raise HTTPException(status_code=409, detail="A collection with this name exists")
     if team_id:
         await _team_changed(_store(), team_id, id=item["id"])
+        await _audit_team(current_user, "team.collection.create", team_id, "collection", item["id"], name, http)
     return item
 
 
@@ -289,6 +301,7 @@ async def create_collection(
 async def rename_collection(
     collection_id: str,
     body: CollectionBody,
+    http: Request,
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     cid = _uuid_or_404(collection_id)
@@ -312,12 +325,16 @@ async def rename_collection(
         raise HTTPException(status_code=404, detail="Collection not found")
     if found.get("team_id"):
         await _team_changed(store, found["team_id"], id=str(cid))
+        await _audit_team(
+            current_user, "team.collection.rename", found["team_id"], "collection", cid, name, http,
+            {"renamed_from": found.get("name")},
+        )
     return _collection_item(row)
 
 
 @router.delete("/collections/{collection_id}")
 async def delete_collection(
-    collection_id: str, current_user: User = Depends(get_current_active_user)
+    collection_id: str, http: Request, current_user: User = Depends(get_current_active_user)
 ) -> Dict[str, Any]:
     cid = _uuid_or_404(collection_id)
     uid = str(current_user.id)
@@ -331,6 +348,10 @@ async def delete_collection(
             raise HTTPException(status_code=404, detail="Collection not found")
         await _delete_originals(gone["files"])
         await announce_team_resource(TEAM_COLLECTION, "deleted", found["team_id"], id=str(cid))
+        await _audit_team(
+            current_user, "team.collection.delete", found["team_id"], "collection", cid, found.get("name"),
+            http, {"documents_deleted": gone["documents"]},
+        )
         return {"deleted": True, "id": str(cid), "moved": 0, "documents_deleted": gone["documents"]}
     moved = await store.delete_collection(uid, cid)
     if moved is None:
@@ -353,6 +374,7 @@ async def _delete_originals(entries: List[Dict[str, Any]]) -> None:
 async def upload_document(
     file: UploadFile = File(...),
     collection_id: str = Form(""),
+    http: Request = None,
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     name = docs._clean_filename(file.filename or "")
@@ -388,6 +410,7 @@ async def upload_document(
         )
     if team_id and result.status == "created":
         await _team_changed(store, team_id, id=str(cid))
+        await _audit_team(current_user, "team.document.create", team_id, "document", result.doc_id, name, http)
     return {
         "id": str(result.doc_id),
         "filename": result.filename,
@@ -501,7 +524,7 @@ async def get_document_detail(
 
 @router.patch("/{doc_id}")
 async def move_document(
-    doc_id: str, body: MoveBody, current_user: User = Depends(get_current_active_user)
+    doc_id: str, body: MoveBody, http: Request, current_user: User = Depends(get_current_active_user)
 ) -> Dict[str, Any]:
     """Move a document between collections. Into a team's collection it is SHARED with the team
     (needs ``team.documents.write`` there); out of one needs it too, and only the uploader can
@@ -526,6 +549,12 @@ async def move_document(
     if not await store.set_document_collection(owner, parsed, target):
         raise HTTPException(status_code=404, detail="Document not found")
     await _team_changed(store, row.get("team_id"), target_team, id=str(parsed))
+    if target_team or row.get("team_id"):
+        await _audit_team(
+            current_user, "team.document.move", target_team or row.get("team_id"), "document", parsed,
+            row.get("filename"), http,
+            {"direction": "in" if target_team and not row.get("team_id") else "out" if not target_team else "within"},
+        )
     new = await store.get_document(uid, parsed)
     if new is None:  # moved out of everything the caller can read (their own, in a team they left)
         new = await store.get_document(owner, parsed, owner_only=True)
@@ -619,6 +648,7 @@ async def get_document_file(
 @router.delete("/{doc_id}")
 async def delete_document(
     doc_id: str,
+    http: Request,
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     parsed = _uuid_or_404(doc_id, "Document")
@@ -628,4 +658,7 @@ async def delete_document(
     if not await docs.remove_document(owner, parsed, store=store, owner_only=bool(row.get("team_id"))):
         raise HTTPException(status_code=404, detail="Document not found")
     await _team_changed(store, row.get("team_id"), id=str(parsed))
+    await _audit_team(
+        current_user, "team.document.delete", row.get("team_id"), "document", parsed, row.get("filename"), http
+    )
     return {"deleted": True, "id": str(parsed)}
