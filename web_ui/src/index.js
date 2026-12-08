@@ -103,19 +103,11 @@ function Root() {
                 </ProtectedRoute>
               }
             />
-            {/* Admin routes require authentication and admin role */}
-            <Route
-              path="/admin"
-              element={
-                <ProtectedRoute requireAdmin>
-                  <Admin />
-                </ProtectedRoute>
-              }
-            />
+            {/* Admin: any site permission gets in; each section checks its own permission */}
             <Route
               path="/admin/*"
               element={
-                <ProtectedRoute requireAdmin>
+                <ProtectedRoute requireAnyPermission>
                   <Admin />
                 </ProtectedRoute>
               }

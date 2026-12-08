@@ -62,6 +62,8 @@ export const qk = {
   admin: {
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],
+    roles: () => ['admin', 'roles'],
+    permissions: () => ['admin', 'permissions'],
     env: () => ['admin', 'env'],
     system: () => ['admin', 'system'],
     toolCache: () => ['admin', 'tool-cache'],

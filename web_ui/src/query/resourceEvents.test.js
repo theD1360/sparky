@@ -28,7 +28,7 @@ describe('invalidationsFor', () => {
   });
 
   test.each(ACTIONS)('user/%s: admin scope refetches the users table, user scope the account', (action) => {
-    expect(invalidationsFor(frame('user', action, { scope: 'admin' }), ctx)).toEqual([qk.admin.users()]);
+    expect(invalidationsFor(frame('user', action, { scope: 'admin' }), ctx)).toEqual([qk.admin.users(), qk.admin.roles()]);
     expect(invalidationsFor(frame('user', action, { scope: 'user' }), ctx)).toEqual([qk.me()]);
   });
 

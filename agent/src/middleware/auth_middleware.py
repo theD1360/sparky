@@ -172,6 +172,30 @@ def require_permission(*permissions: str):
     return dependency
 
 
+def require_any_permission(*permissions: str):
+    """Dependency factory: the user must hold at least one of the site ``permissions``.
+
+    Returns the current active user. Permissions are resolved once per request.
+    """
+    from services.permissions import request_permissions
+
+    async def dependency(
+        request: Request,
+        current_user: "User" = Depends(get_current_active_user),  # type: ignore
+        db: AsyncSession = Depends(get_db),
+    ) -> "User":  # type: ignore
+        granted = await request_permissions(request, db, current_user.id)
+        if not any(p in granted for p in permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient permissions. Required one of: {', '.join(permissions)}",
+            )
+        return current_user
+
+    dependency.required_permissions = tuple(permissions)  # type: ignore[attr-defined]
+    return dependency
+
+
 def require_admin(func: Callable) -> Callable:
     """Decorator to require the built-in admin role for a route.
 

@@ -50,6 +50,8 @@ describe('query key factory', () => {
       qk.skill('u', 'user', 'n'),
       qk.admin.mcpServers(),
       qk.admin.users(),
+      qk.admin.roles(),
+      qk.admin.permissions(),
       qk.admin.env(),
       qk.admin.system(),
       qk.admin.toolCache(),

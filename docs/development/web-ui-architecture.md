@@ -51,7 +51,10 @@ Barrel files (`index.js`) in `components/*`, `pages/`, `hooks/` and `query/` re-
 | `/tasks` | Scheduled tasks | signed in |
 | `/brain` | Brain | signed in |
 | `/oauth/consent` | OAuth consent | signed in |
-| `/admin`, `/admin/*` | Admin | signed in and a site permission (`admin` role has all) |
+| `/admin`, `/admin/*` | Admin | signed in and any site permission (`requireAnyPermission`) |
+| `/admin/users`, `/roles`, `/mcp`, `/skills`, `/settings`, `/system` | Admin sections (nested routes in `pages/Admin.js`) | the section's permission, else a "No access" state |
+
+`pages/Admin.js` is only the layout: a section menu (`components/admin/AdminNav.js`) and one routed pane per section from `components/admin/adminSections.js`, which maps each section to its permission (`users.view`, `roles.manage`, `mcp.manage`, `skills.manage`, `settings.manage`, `system.view`). `/admin` redirects to the first visible section. Permission checks read `user.permissions` through `utils/permissions.js` (`hasPermission`, `hasAnyPermission`) and `usePermissions()`; the sidebar item and Ctrl+Shift+A use the same check.
 
 ## State
 

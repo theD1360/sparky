@@ -402,6 +402,58 @@ async def assign_role(
     return {"message": f"Role '{role_name}' assigned successfully", "user_id": user_id}
 
 
+class SetRolesRequest(BaseModel):
+    """Replace a user's site roles."""
+
+    roles: List[str]
+
+
+@router.put("/{user_id}/roles")
+async def set_roles(
+    user_id: str,
+    request: SetRolesRequest,
+    current_user: User = Depends(require_permission("users.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Replace the user's site roles with ``roles`` in one transaction.
+
+    Every check (existing roles, the actor's reach for each added and removed role, the last-admin
+    guard) runs before anything is written, and the change is committed once.
+    """
+    from sqlalchemy import delete, select as sa_select
+
+    from database.auth_models import UserRole
+    from services.permissions import ADMIN_ROLE
+
+    user_service = UserManagementService(db)
+    if not await user_service.get_user_by_id(user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
+    wanted = await _canonical_site_roles(db, request.roles)
+    current = list(await user_service.get_user_roles(user_id))
+    added = [r for r in wanted if r not in current]
+    removed = [r for r in current if r not in wanted]
+    await ensure_can_manage(db, current_user.id, user_id)
+    await ensure_can_grant(db, current_user.id, added + removed)
+    if ADMIN_ROLE in removed:
+        await _refuse_if_last_admin(user_service, user_id)
+    try:
+        if removed:
+            await db.execute(
+                delete(UserRole).where(UserRole.user_id == user_id, UserRole.role.in_(removed))
+            )
+        for role in added:
+            db.add(UserRole(user_id=user_id, role=role))
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+    await _refresh_cached_roles(user_id, user_service)
+    await emit_resource_event("user", "updated", id=user_id, scope="admin")
+    await emit_resource_event("user", "updated", id=user_id, user_id=user_id)
+    return {"user_id": user_id, "roles": await user_service.get_user_roles(user_id)}
+
+
 @router.delete("/{user_id}/roles/{role}")
 async def remove_role(
     user_id: str,

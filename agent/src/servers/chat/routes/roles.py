@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.auth_models import Role, User, UserRole
 from events.resource_events import emit_resource_event
-from middleware.auth_middleware import get_db, require_permission
+from middleware.auth_middleware import get_db, require_any_permission, require_permission
 from services import permissions as perm
 
 logger = logging.getLogger(__name__)
@@ -104,7 +104,7 @@ async def list_permissions(_: User = Depends(require_permission("roles.manage"))
 @router.get("/roles")
 async def list_roles(
     scope: Optional[str] = None,
-    _: User = Depends(require_permission("roles.manage")),
+    _: User = Depends(require_any_permission("roles.manage", "users.view")),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = select(Role).order_by(Role.scope, Role.builtin.desc(), Role.name)

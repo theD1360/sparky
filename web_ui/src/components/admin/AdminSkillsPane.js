@@ -68,7 +68,7 @@ export default function AdminSkillsPane({ enabled = true }) {
     <Box>
       <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap', mb: 2 }}>
         <Box sx={{ maxWidth: 640 }}>
-          <Typography component="h2" sx={{ fontSize: 18, fontWeight: 600 }}>
+          <Typography component="h2" sx={{ fontSize: 20, fontWeight: 600 }}>
             Skills
           </Typography>
           <Typography sx={{ fontSize: 13, color: 'text.muted', mt: 0.5 }}>

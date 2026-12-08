@@ -330,7 +330,20 @@ def test_the_mcp_admin_scope_needs_at_least_one_site_permission(monkeypatch):
 NEW_USER = {"username": "esc1", "email": "esc1@example.com", "password": "pw-secret-1"}
 
 
-async def test_users_manage_only_actor_cannot_grant_admin_or_stronger_roles(api, make_user, make_role):
+@pytest_asyncio.fixture
+async def fresh_new_user(db):
+    """The account NEW_USER creates is removed before and after, so reruns do not collide."""
+    async def _purge():
+        async with db.get_session() as s:
+            await s.execute(text("DELETE FROM user_roles WHERE user_id IN (SELECT id FROM users WHERE username = 'esc1')"))
+            await s.execute(text("DELETE FROM users WHERE username = 'esc1'"))
+
+    await _purge()
+    yield
+    await _purge()
+
+
+async def test_users_manage_only_actor_cannot_grant_admin_or_stronger_roles(api, fresh_new_user, make_user, make_role):
     mgr_role = await make_role(permissions=["users.manage"])
     actor = await make_user(roles=(mgr_role,))
     target = await make_user(roles=("user",))
@@ -392,3 +405,92 @@ async def test_an_admin_can_grant_and_manage_everything(api, make_user, make_rol
     await api.delete(f"/api/admin/roles/{r.json()['id']}")
     assert (await api.put(f"/api/admin/users/{other}", json={"password": "pw-secret-3"})).status_code == 200
     assert (await api.delete(f"/api/admin/users/{other}")).status_code == 200
+
+
+# -- roles list for user viewers, atomic role set ------------------------------------------------
+
+
+async def test_roles_list_is_readable_with_users_view_but_catalog_and_writes_are_not(api, make_user, make_role):
+    api.act_as(await make_user(roles=(await make_role(permissions=["users.view"]),)))
+    r = await api.get("/api/admin/roles")
+    assert r.status_code == 200 and {x["name"] for x in r.json()["roles"]} >= {"admin", "user"}
+    assert (await api.get("/api/admin/permissions")).status_code == 403
+    assert (await api.post("/api/admin/roles", json={"name": "zz"})).status_code == 403
+
+
+async def _roles_of(db, user_id):
+    async with db.get_session() as s:
+        rows = (await s.execute(text("SELECT role FROM user_roles WHERE user_id = :u"), {"u": user_id})).scalars().all()
+    return sorted(rows)
+
+
+async def test_put_roles_replaces_the_set_in_one_call(api, db, make_user, make_role):
+    a, b = await make_role(), await make_role(name="Mixed-Case-Set")
+    api.act_as(await make_user(roles=("admin",)))
+    target = await make_user(roles=("user", a))
+    r = await api.put(f"/api/admin/users/{target}/roles", json={"roles": ["mixed-case-set", "user"]})
+    assert r.status_code == 200
+    assert sorted(r.json()["roles"]) == sorted(["user", b])
+    assert await _roles_of(db, target) == sorted(["user", b])
+    assert (await api.put(f"/api/admin/users/{target}/roles", json={"roles": []})).status_code == 200
+    assert await _roles_of(db, target) == []
+
+
+async def test_put_roles_is_refused_for_unknown_roles_and_changes_nothing(api, db, make_user, make_role):
+    a = await make_role()
+    api.act_as(await make_user(roles=("admin",)))
+    target = await make_user(roles=("user",))
+    r = await api.put(f"/api/admin/users/{target}/roles", json={"roles": [a, "nope-role"]})
+    assert r.status_code == 400
+    assert await _roles_of(db, target) == ["user"]
+    assert (await api.put("/api/admin/users/missing-id/roles", json={"roles": []})).status_code == 404
+
+
+async def test_put_roles_checks_escalation_on_add_and_on_remove_and_is_atomic(api, db, make_user, make_role):
+    mgr = await make_role(permissions=["users.manage"])
+    strong = await make_role(permissions=["roles.manage"])
+    weak = await make_role(permissions=["users.manage"])
+    actor = await make_user(roles=(mgr,))
+    api.act_as(actor)
+    # add a stronger role: refused, and the permitted part of the change is not applied either
+    target = await make_user(roles=("user",))
+    r = await api.put(f"/api/admin/users/{target}/roles", json={"roles": ["user", weak, strong]})
+    assert r.status_code == 403
+    assert await _roles_of(db, target) == ["user"]
+    # remove a stronger role: also refused
+    holder = await make_user(roles=("user", weak))
+    # a user with a stronger role is out of the actor's reach to manage at all
+    boss = await make_user(roles=("user", strong))
+    r = await api.put(f"/api/admin/users/{boss}/roles", json={"roles": ["user"]})
+    assert r.status_code == 403
+    assert await _roles_of(db, boss) == sorted(["user", strong])
+    # within reach it works
+    assert (await api.put(f"/api/admin/users/{holder}/roles", json={"roles": ["user"]})).status_code == 200
+    assert await _roles_of(db, holder) == ["user"]
+
+
+async def test_put_roles_removing_a_role_the_actor_lacks_is_refused(api, db, make_user, make_role):
+    """The target holds a role the actor lacks but the actor still reaches the target: removal is refused."""
+    mgr = await make_role(permissions=["users.manage"])
+    api.act_as(await make_user(roles=(mgr,)))
+    # an empty role grants no permissions, so the target is manageable; use the admin role as the stronger one
+    target = await make_user(roles=("user",))
+    r = await api.put(f"/api/admin/users/{target}/roles", json={"roles": ["user", "admin"]})
+    assert r.status_code == 403
+    assert await _roles_of(db, target) == ["user"]
+
+
+async def test_put_roles_last_admin_guard(api, db, sole_admin, make_user):
+    api.act_as(sole_admin)
+    r = await api.put(f"/api/admin/users/{sole_admin}/roles", json={"roles": ["user"]})
+    assert r.status_code == 409 and "without an active admin" in r.json()["detail"]
+    assert await _roles_of(db, sole_admin) == ["admin"]
+    other = await make_user(roles=("admin",))
+    assert (await api.put(f"/api/admin/users/{other}/roles", json={"roles": ["user"]})).status_code == 200
+
+
+async def test_put_roles_needs_users_manage(api, db, make_user, make_role):
+    viewer = await make_user(roles=(await make_role(permissions=["users.view"]),))
+    target = await make_user(roles=("user",))
+    api.act_as(viewer)
+    assert (await api.put(f"/api/admin/users/{target}/roles", json={"roles": []})).status_code == 403

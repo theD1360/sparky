@@ -793,8 +793,27 @@ export const deleteAdminUser = async (userId) =>
 export const assignAdminRole = async (userId, role) =>
   apiRequest(`/api/admin/users/${enc(userId)}/roles`, { method: 'POST', body: { role }, fallback: 'Failed to assign role' });
 
+/** Replace a user's site roles in one transaction. */
+export const setAdminUserRoles = async (userId, roles) =>
+  apiRequest(`/api/admin/users/${enc(userId)}/roles`, { method: 'PUT', body: { roles }, fallback: 'Failed to save roles' });
+
 export const removeAdminRole = async (userId, role) =>
   apiRequest(`/api/admin/users/${enc(userId)}/roles/${enc(role)}`, { method: 'DELETE', fallback: 'Failed to remove role' });
+
+/** Roles and permissions (needs roles.manage). `scope` is 'site' or 'team'. */
+export const fetchAdminPermissions = async () =>
+  apiRequest('/api/admin/permissions', { fallback: 'Failed to load permissions' });
+
+export const fetchAdminRoles = async () => apiRequest('/api/admin/roles', { fallback: 'Failed to load roles' });
+
+export const createAdminRole = async (body) =>
+  apiRequest('/api/admin/roles', { method: 'POST', body, fallback: 'Failed to create role' });
+
+export const updateAdminRole = async (roleId, body) =>
+  apiRequest(`/api/admin/roles/${enc(roleId)}`, { method: 'PATCH', body, fallback: 'Failed to save role' });
+
+export const deleteAdminRole = async (roleId) =>
+  apiRequest(`/api/admin/roles/${enc(roleId)}`, { method: 'DELETE', fallback: 'Failed to delete role' });
 
 /**
  * Grounding record (written by the runtime from string matching): GET ?days= -> { days, turns,

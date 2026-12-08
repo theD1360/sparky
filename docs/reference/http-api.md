@@ -223,6 +223,7 @@ Server skills (folders in `SPARKY_SKILLS_DIR`) and the server-wide switches. `{s
 | `PUT /api/admin/users/{user_id}` | Change `username`, `email`, `password`, `is_active`, `is_verified`. |
 | `DELETE /api/admin/users/{user_id}` | Delete a user and purge their chat state, persona and private notes. |
 | `POST /api/admin/users/{user_id}/roles` | Add a role. Body `{role}`. `201`. |
+| `PUT /api/admin/users/{user_id}/roles` | Replace the user's site roles in one transaction. Body `{roles: [...]}`; returns `{user_id, roles}`. Every name must be an existing site role (`400`); the actor needs reach over the user and over every role added or removed (`403`); removing `admin` from the last active admin is a `409`. Nothing changes if any check fails. |
 | `DELETE /api/admin/users/{user_id}/roles/{role}` | Remove a role. |
 
 Role assignment needs an existing site role (`400` otherwise). Removing the `admin` role from, deactivating or deleting the last active admin is a `409`.
@@ -232,7 +233,7 @@ Role assignment needs an existing site role (`400` otherwise). Removing the `adm
 | Method and path | Purpose |
 |-----------------|---------|
 | `GET /api/admin/permissions` | The permission catalog: `{permissions: [{name, scope, description}]}`. |
-| `GET /api/admin/roles` | `{roles: [{id, name, description, scope, builtin, permissions, user_count}]}`; optional `?scope=site\|team`. |
+| `GET /api/admin/roles` | `{roles: [{id, name, description, scope, builtin, permissions, user_count}]}`; optional `?scope=site\|team`. Needs `roles.manage` or `users.view` (read-only for the latter). |
 | `POST /api/admin/roles` | `{name, description?, scope?, permissions}`. `201`; `400` for an unknown permission or one of the wrong scope; `409` for a duplicate name. |
 | `PATCH /api/admin/roles/{id}` | Change `name`, `description`, `permissions`. Built-in roles cannot be renamed, and `admin` always keeps every permission. |
 | `DELETE /api/admin/roles/{id}` | `409` for a built-in role or one that users still hold. |

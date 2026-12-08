@@ -55,14 +55,16 @@ Team roles (`owner`, `admin`, `member`) and their `team.*` permissions are defin
 
 ## Manage users in the web UI
 
-Admins open **Admin** from the account menu (your name at the bottom of the sidebar), or press **Ctrl+Shift+A**, then choose the **Users** tab. Each admin route needs the matching permission (see above); the built-in `admin` role has all of them.
+Open **Admin** from the account menu (your name at the bottom of the sidebar), or press **Ctrl+Shift+A**, then choose **Users**. The Admin item shows for anyone who holds at least one site permission, and the section menu lists only the sections your permissions allow (see [The admin page](#the-admin-page)).
 
-The table lists each user with email, roles, status (Active or Inactive) and creation date. You can:
+The table lists each user with email, roles (as chips), status (Active or Inactive) and creation date. Use **Search users** (username or email) and the **Status** and **Role** filters to narrow it. With `users.view` alone the list is read-only; the actions below need `users.manage`.
 
-- **Add user**: username, email, password, **Active**, **Verified**.
-- **Edit** a user: change username, email, active and verified, or set a **New password** (leave it empty to keep the current one).
-- **Add role** (the plus on a row) with a role name, and remove a role from its chip.
-- **Delete** a user. This removes the account, cancels their running turns and deletes their chats' saved state, their persona and their private notes.
+- **Create user**: username, email, password, **Roles**, **Active**, **Verified**.
+- **Edit** a user: change username, email, roles, active and verified, or set a **New password** (leave it empty to keep the current one). **Roles** is a select of the existing site roles; create or change roles in the Roles section.
+- **Deactivate** (asks first) stops the account from signing in and keeps its data; **Activate** reverses it.
+- **Delete** a user (asks first). This removes the account, cancels their running turns and deletes their chats' saved state, their persona and their private notes.
+
+If the server refuses a change, its message appears in the dialog or above the table: for example that you cannot grant a permission you do not have, or that the change would leave no active admin.
 
 ## Manage users on the command line
 
@@ -79,7 +81,18 @@ sparky user assign-role <username-or-email> admin   # the role must exist
 
 ## The admin page
 
-The admin page has six tabs. It is for administrators only.
+The admin page is a set of sections, each at its own address: `/admin/users`, `/admin/roles`, `/admin/mcp`, `/admin/skills`, `/admin/settings` and `/admin/system`. A menu on the left lists the sections (on a narrow screen it is a **Section** select above the content). Each section needs a permission, and the menu shows only the ones you have:
+
+| Section | Needs |
+|---------|-------|
+| Users | `users.view` (`users.manage` to change anything) |
+| Roles | `roles.manage` |
+| MCP servers | `mcp.manage` |
+| Skills | `skills.manage` |
+| Environment variables | `settings.manage` |
+| System (system info and tool cache) | `system.view` |
+
+`/admin` opens the first section you may use. Opening the address of a section you may not use shows "No access". The built-in `admin` role has every permission.
 
 ### MCP servers
 
@@ -92,17 +105,19 @@ The system catalog of tool servers. It lists each server's name, transport (stdi
 
 Both have **Name**, **Description** and **Enabled**. Changes are written to `agent/mcp.json` and applied by reloading the tools; the page announces "Tools reloaded". Remote server URLs go through the [URL guard](../operations/mcp-servers.md#the-outbound-url-guard). Secrets are shown masked.
 
+### Roles
+
+Lists the site roles and the team roles in two groups, each with a **Built-in** badge, a permission count and, for site roles, how many users hold it. **Create role** asks for a name, a description, a scope (**Site** or **Team**, fixed once created) and the permissions, shown as checkboxes grouped by area with a one-line description each. **Edit** changes the description and permissions, and the name of a custom role. The built-in `admin` role is shown with every permission checked and locked, and built-in roles cannot be renamed. **Delete** asks first and is unavailable (with the reason in a tooltip) for built-in roles and roles that users still hold. Refusals from the server, such as granting a permission you do not have, show in the dialog.
+
 ### Environment variables
 
 A list of the documented settings with their current values. Secrets show only the last four characters. You can edit a value; it applies to the running server process only and is lost on restart. Variables whose name contains `API_KEY`, `SECRET`, `PASSWORD` or `TOKEN`, and `GEMINI_API_KEY` and `DATABASE_URL`, cannot be changed here. For lasting changes edit `.env` and run `docker compose up -d server worker`.
 
-### System info
+### System
 
-Python version, platform, server uptime, memory and disk use, active sessions and connections.
+System info: Python version, platform, server uptime, memory and disk use, active sessions and connections.
 
-### Cache management
-
-The state of the per-user tool loading: whether it is initialized and the total number of servers. See [MCP servers and tool loading](../operations/mcp-servers.md).
+Tool chain cache: the state of the per-user tool loading: whether it is initialized and the total number of servers. See [MCP servers and tool loading](../operations/mcp-servers.md).
 
 ### Users
 

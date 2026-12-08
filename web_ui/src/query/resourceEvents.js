@@ -62,7 +62,7 @@ export function invalidationsFor(event, { userId } = {}) {
       else if (userId) keys.push(qk.userMcpServers(userId));
       break;
     case 'user':
-      if (admin) keys.push(qk.admin.users());
+      if (admin) keys.push(qk.admin.users(), qk.admin.roles());
       else keys.push(qk.me());
       break;
     case 'env':
