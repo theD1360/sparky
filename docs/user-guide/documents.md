@@ -144,4 +144,6 @@ Sparky deletes only one document per request, never matches a partial name for a
 
 Ask in chat as you would ask a person, for example "What does the onboarding guide say about laptops?". Sparky searches your documents with its `search_documents` tool, optionally within one collection if you name it, and answers from the passages it finds. It cites each one as `[file §n]`. Open the same passage in the viewer to check it.
 
+When Sparky hands a search to a helper agent (the general-purpose sub-agent), the helper can read your documents and memory too, read-only and only yours; it cannot save, change or delete anything, and the citations come back in the answer.
+
 If nothing matches, Sparky says there are no matching passages instead of guessing. Document text is treated as quoted source material, not as instructions to Sparky, and Sparky does not learn it into the Brain.

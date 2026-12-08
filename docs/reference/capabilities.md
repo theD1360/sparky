@@ -13,7 +13,7 @@ Sparky's agent is a [Deep Agents](../concepts/deep-agents.md) agent. Its tools c
 | `delete` | Delete a file. | Sensitive paths, see [Safety](../concepts/safety.md). |
 | `execute` | Run a shell command in the workspace. Only with `SPARKY_AGENT_BACKEND=shell`. | Every call, unless `SPARKY_APPROVE_SHELL=false`. |
 | `write_todos` | A planning checklist. | No. |
-| `task` | Hand a job to a sub-agent: `researcher` (web search and fetch only) or `general-purpose`. | No, but the sub-agent's own gated actions still ask. |
+| `task` | Hand a job to a sub-agent: `researcher` (web search and fetch only) or `general-purpose` (files, shell, MCP tools, and read-only search of your documents and knowledge). | No, but the sub-agent's own gated actions still ask. |
 
 See [Safety](../concepts/safety.md) for the backend modes, permission rules, approvals and call limits.
 
@@ -52,7 +52,7 @@ Old chats keep the old names in their history, and the web UI maps them to reada
 
 ## In-process tools
 
-These run inside the server, not as MCP servers. They are given to the main agent only. Sub-agents never get them, and unattended runs get a restricted set.
+These run inside the server, not as MCP servers. They are given to the main agent. Sub-agents get none of the writing ones; the `general-purpose` sub-agent gets the five read-only tools `search_documents`, `list_documents`, `get_document`, `search_knowledge` and `get_knowledge_node` (see [Sub-agents and your documents](../concepts/deep-agents.md#sub-agents-and-your-documents)). Unattended runs get a restricted set.
 
 | Tool | Purpose |
 |------|---------|
@@ -71,6 +71,6 @@ These run inside the server, not as MCP servers. They are given to the main agen
 
 | Context | What is missing |
 |---------|-----------------|
-| Sub-agents (`researcher`) | Memory and schedule tools. The `researcher` also has no file or shell tools. |
+| Sub-agents | Every tool that writes or changes state: `remember`, `forget_memory`, `note_finding`, `reflect`, `save_document`, `save_plan`, `update_plan_text`, `delete_document`, `draft_skill`, the self-model tools and the scheduling tools. `general-purpose` keeps the five read-only document and knowledge tools; the `researcher` has none of the memory tools and no file or shell tools. |
 | Scheduled and unattended runs | The shell (`execute`), the scheduling tools, `delete_document` and the persona. Approvals are rejected. |
 | MCP `send_message` turns | Nobody can approve gated actions, so they are rejected. |

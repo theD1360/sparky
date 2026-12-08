@@ -1421,7 +1421,7 @@ What makes a view pending or active, what each memory tool refuses, how the per-
 
 ## Tools
 
-The agent reads and edits memory through five in-process tools (`knowledge_graph/recall.py`). They are given to the main agent only, never to sub-agents.
+The agent reads and edits memory through five in-process tools (`knowledge_graph/recall.py`). They are given to the main agent. Sub-agents never get the writing tools; the `general-purpose` sub-agent gets `search_knowledge` and `get_knowledge_node` (read-only, same rules), the `researcher` none.
 
 | Tool | What it does |
 |------|--------------|
@@ -1455,7 +1455,7 @@ What makes a view pending or active, what each memory tool refuses, how the per-
 
 ## Tools
 
-The agent reads and edits memory through five in-process tools (`knowledge_graph/recall.py`). They are given to the main agent only, never to sub-agents.
+The agent reads and edits memory through five in-process tools (`knowledge_graph/recall.py`). They are given to the main agent. Sub-agents never get the writing tools; the `general-purpose` sub-agent gets `search_knowledge` and `get_knowledge_node` (read-only, same rules), the `researcher` none.
 
 | Tool | What it does |
 |------|--------------|
