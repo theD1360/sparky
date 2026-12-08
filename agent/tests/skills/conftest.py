@@ -88,11 +88,15 @@ class FakeStore:
             "files": dict(files),
         }
 
-    async def replace_skill(self, user_id, name, *, description, files) -> bool:
+    async def replace_skill(self, user_id, name, *, description, files, source_ref=None, disable=False) -> bool:
         r = self.rows.get((user_id, name))
         if r is None:
             return False
         r.update(description=description, files=dict(files), version=r["version"] + 1, updated_at=self._now())
+        if source_ref is not None:
+            r["source_ref"] = source_ref
+        if disable:
+            r["enabled"] = False
         return True
 
     async def set_flags(self, user_id, name, *, enabled=None, allow_unattended=None) -> bool:
@@ -119,6 +123,20 @@ class FakePrefs:
 
     async def set_disabled(self, user_id: str, keys: Set[str]) -> None:
         self.disabled[user_id] = set(keys)
+
+
+class FakeServerSettings:
+    """Same methods as ``sparky.skills.store.ServerSettings``."""
+
+    def __init__(self) -> None:
+        self.keys: Set[str] = set()
+        self.by = ""
+
+    async def get_disabled_skills(self) -> Set[str]:
+        return set(self.keys)
+
+    async def set_disabled_skills(self, keys: Set[str], updated_by: str = "") -> None:
+        self.keys, self.by = set(keys), updated_by
 
 
 def write_skill(directory, name: str, desc: str = "Built in. Use when asked.", extra: Optional[Dict[str, str]] = None):
@@ -153,5 +171,10 @@ def prefs():
 
 
 @pytest.fixture
-def service(store, prefs, dirs):
-    return SkillsService(store, prefs, dirs=dirs)
+def settings():
+    return FakeServerSettings()
+
+
+@pytest.fixture
+def service(store, prefs, dirs, settings):
+    return SkillsService(store, prefs, dirs=dirs, server_settings=settings)

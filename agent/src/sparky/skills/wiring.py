@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from deepagents.backends import FilesystemBackend
 
-from .backends import SourceSkillsBackend, UserSkillsBackend, current_user_id
+from .backends import SourceSkillsBackend, UserSkillsBackend, current_unattended, current_user_id
 from .service import BUILT_IN, SERVER, USER, builtin_skills_dir, get_service, server_skills_dir
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ SKILL_SOURCES: List[str] = [f"{SKILLS_ROOT}{BUILT_IN}/", f"{SKILLS_ROOT}{SERVER}
 def _hidden_getter(source: str):
     async def hidden() -> Set[str]:
         try:
-            return await get_service().hidden_names(source, current_user_id())
+            return await get_service().hidden_names(source, current_user_id(), current_unattended())
         except Exception:  # a failing lookup must never break a turn
             logger.warning("Could not look up the hidden %s skills", source, exc_info=True)
             return set()
@@ -52,7 +52,7 @@ def skill_routes() -> Dict[str, Any]:
     server_dir = server_skills_dir()
 
     async def excluded(user_id: str) -> Set[str]:
-        return await get_service().hidden_names(USER, user_id)
+        return await get_service().hidden_names(USER, user_id, current_unattended())
 
     return {
         f"{SKILLS_ROOT}{BUILT_IN}/": SourceSkillsBackend(

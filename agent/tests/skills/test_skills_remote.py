@@ -434,3 +434,39 @@ def test_json_body_is_still_the_editor_without_a_url(api):
     r = api.post("/api/skills/import", json={"name": "ed", "description": "Edit. Use it.", "body": "x"})
     assert r.status_code == 200 and r.json()["source"] == "editor"
     assert json.dumps(r.json()["pinned_url"]) == '""'
+
+
+def test_updating_a_skill_from_its_url_replaces_it_and_switches_it_off(api, monkeypatch, store):
+    fake_import(monkeypatch, lambda url, path: pkg_for())
+    api.post("/api/skills", json={"url": "https://github.com/a/b"})
+    api.patch("/api/skills/user/pdf", json={"enabled": True})
+    newer = "c" * 40
+    fake_import(monkeypatch, lambda url, path: pkg_for(ref=f"https://github.com/a/b@{newer}"))
+    r = api.put("/api/skills/user/pdf", json={"url": "https://github.com/a/b"})
+    assert r.status_code == 200
+    item = r.json()
+    assert item["enabled"] is False and item["version"] == 2 and item["source_ref"].endswith(newer)
+
+
+def test_updating_from_a_url_that_serves_another_skill_is_refused(api, monkeypatch):
+    fake_import(monkeypatch, lambda url, path: pkg_for())
+    api.post("/api/skills", json={"url": "https://github.com/a/b"})
+    fake_import(monkeypatch, lambda url, path: pkg_for(name="other"))
+    r = api.put("/api/skills/user/pdf", json={"url": "https://github.com/a/b"})
+    assert r.status_code == 422 and "not 'pdf'" in r.json()["detail"]
+
+
+def test_a_draft_from_sparky_is_listed_as_such(api, service, store):
+    import asyncio
+
+    from sparky.skills import drafts
+
+    out = asyncio.run(
+        drafts.draft_skill(
+            "from-chat", "Drafted. Use it.", "# x", None,
+            user_id="alice", thread_id="chat-42", user_text="make a skill", service=service,
+        )
+    )
+    assert out.startswith("Saved")
+    item = next(i for i in api.get("/api/skills").json() if i["name"] == "from-chat")
+    assert item["origin"] == "sparky" and item["source_ref"] == "chat-42" and item["enabled"] is False

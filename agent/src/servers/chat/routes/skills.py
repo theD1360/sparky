@@ -129,6 +129,10 @@ class EditBody(BaseModel):
     description: Optional[str] = None
     body: Optional[str] = None
     files: Optional[Dict[str, Optional[str]]] = None
+    # Update from the URL the skill came from (see EditorBody); the skill is switched off again.
+    url: str = ""
+    path: str = ""
+    expect_ref: str = ""
 
 
 class FlagsBody(BaseModel):
@@ -288,43 +292,68 @@ async def save_skill(request: Request, current_user: User = Depends(get_current_
 # -- changing ----------------------------------------------------------------------------
 
 
+def apply_edit(name: str, files: Dict[str, bytes], body: "EditBody") -> spec.SkillPackage:
+    """The package that results from applying an edit to a skill's files (``files`` is changed)."""
+    if body.skill_md is not None:
+        files[spec.SKILL_FILE] = body.skill_md.encode("utf-8")
+    elif body.description is not None or body.body is not None:
+        old = spec.split_frontmatter(files[spec.SKILL_FILE].decode("utf-8", errors="replace"))
+        description = body.description if body.description is not None else str(old[0].get("description", ""))
+        text = body.body if body.body is not None else old[1]
+        files[spec.SKILL_FILE] = spec.package_from_editor(name, description, text).files[spec.SKILL_FILE]
+    for path, content in (body.files or {}).items():
+        path = spec.clean_path(path)
+        if path == spec.SKILL_FILE:
+            raise spec.SkillError("Edit SKILL.md through skill_md, or description and body")
+        if content is None:
+            files.pop(path, None)
+        else:
+            files[path] = content.encode("utf-8")
+    pkg = spec.finish_package(files, source="upload")
+    if pkg.name != name:
+        raise spec.SkillError("The name cannot change; save a new skill instead")
+    return pkg
+
+
+async def package_from_url_body(body: "EditBody", name: str) -> spec.SkillPackage:
+    """The package an update from a URL describes (``SkillChoice`` when it holds several)."""
+    try:
+        pkg = await remote.import_from_url(body.url, path=body.path or None)
+    except spec.MultipleSkills as exc:
+        raise SkillChoice(exc.candidates) from None
+    if body.expect_ref and pkg.source_ref.rsplit("@", 1)[-1] != body.expect_ref.rsplit("@", 1)[-1]:
+        raise spec.SkillError("What the URL serves has changed since you reviewed it; review it again")
+    if pkg.name != name:
+        raise spec.SkillError(f"The skill at that URL is named '{pkg.name}', not '{name}'")
+    return pkg
+
+
 @router.put("/user/{name}")
-async def edit_skill(
-    name: str, body: EditBody, current_user: User = Depends(get_current_active_user)
-) -> Dict[str, Any]:
+async def edit_skill(name: str, body: EditBody, current_user: User = Depends(get_current_active_user)):
+    """Edit one of the caller's skills; with ``url`` it is updated from where it came from (the
+    skill is switched off again until it is reviewed)."""
     _check_name(name)
     svc = await _service()
     uid = _uid(current_user)
     current = await svc.store.list_files(uid, name)
     if current is None:
         raise HTTPException(status_code=404, detail="Skill not found")
+    update = bool(body.url.strip())
     try:
-        files: Dict[str, bytes] = {}
-        for f in current:
-            content = await svc.store.get_file(uid, name, f["path"])
-            if content is not None:
-                files[f["path"]] = content
-        if body.skill_md is not None:
-            files[spec.SKILL_FILE] = body.skill_md.encode("utf-8")
-        elif body.description is not None or body.body is not None:
-            old = spec.split_frontmatter(files[spec.SKILL_FILE].decode("utf-8", errors="replace"))
-            description = body.description if body.description is not None else str(old[0].get("description", ""))
-            text = body.body if body.body is not None else old[1]
-            files[spec.SKILL_FILE] = spec.package_from_editor(name, description, text).files[spec.SKILL_FILE]
-        for path, content in (body.files or {}).items():
-            path = spec.clean_path(path)
-            if path == spec.SKILL_FILE:
-                raise spec.SkillError("Edit SKILL.md through skill_md, or description and body")
-            if content is None:
-                files.pop(path, None)
-            else:
-                files[path] = content.encode("utf-8")
-        pkg = spec.finish_package(files, source="upload")
-        if pkg.name != name:
-            raise spec.SkillError("The name cannot change; save a new skill instead")
+        if update:
+            pkg = await package_from_url_body(body, name)
+        else:
+            files: Dict[str, bytes] = {}
+            for f in current:
+                content = await svc.store.get_file(uid, name, f["path"])
+                if content is not None:
+                    files[f["path"]] = content
+            pkg = apply_edit(name, files, body)
+    except SkillChoice as exc:
+        return choice_response(exc)
     except spec.SkillError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    if not await svc.replace(uid, name, pkg):
+    if not await svc.replace(uid, name, pkg, update_source=update):
         raise HTTPException(status_code=404, detail="Skill not found")
     found = await svc.get(uid, USER, name)
     return _item(found or {"name": name})

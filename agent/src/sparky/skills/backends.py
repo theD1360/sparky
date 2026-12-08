@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import base64
 import logging
+from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from deepagents.backends.protocol import (
     BackendProtocol,
@@ -58,11 +59,27 @@ UserIdGetter = Callable[[], Optional[str]]
 NamesGetter = Callable[[], Awaitable[Set[str]]]
 
 
+# Set for the duration of a SCHEDULED run owned by a user: ``(user_id, True)``. Such a run has no
+# ``CURRENT_USER_ID`` (nothing about the person is read or learned), but it may use the user's
+# skills marked "allow in scheduled tasks", so the skills backends need to know whose they are.
+SKILLS_SCOPE: ContextVar[Optional[Tuple[str, bool]]] = ContextVar("sparky_skills_scope", default=None)
+
+
 def current_user_id() -> Optional[str]:
-    """The user of the running turn (None for a scheduled run or outside a turn)."""
+    """The user whose skills the running turn may use: the turn's user, or the owner of a
+    scheduled run; None outside a turn and in other autonomous runs."""
+    scope = SKILLS_SCOPE.get()
+    if scope:
+        return scope[0]
     from knowledge_graph.recall import CURRENT_USER_ID
 
     return CURRENT_USER_ID.get()
+
+
+def current_unattended() -> bool:
+    """True in a scheduled run: only the user's skills marked ``allow_unattended`` apply."""
+    scope = SKILLS_SCOPE.get()
+    return bool(scope and scope[1])
 
 
 class _ReadOnlyBackend(BackendProtocol):
@@ -208,11 +225,13 @@ class UserSkillsBackend(_ReadOnlyBackend):
         user_id: Optional[str] = None,
         *,
         user_id_getter: UserIdGetter = current_user_id,
+        unattended_getter: Callable[[], bool] = current_unattended,
         excluded: Optional[Callable[[str], Awaitable[Set[str]]]] = None,
     ) -> None:
         self._store = store
         self._user_id = user_id
         self._getter = user_id_getter
+        self._unattended = unattended_getter
         self._excluded = excluded
 
     def _who(self) -> Optional[str]:
@@ -223,7 +242,7 @@ class UserSkillsBackend(_ReadOnlyBackend):
         user_id = self._who()
         if not user_id:
             return {}
-        skills = await self._store.load_enabled(user_id)
+        skills = await self._store.load_enabled(user_id, unattended=self._unattended())
         skip = await self._excluded(user_id) if self._excluded else set()
         files: Dict[str, FileData] = {}
         for name, entry in skills.items():

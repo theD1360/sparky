@@ -1003,6 +1003,15 @@ class AgentOrchestrator:
         question = question.strip()
         return template.replace("{question}", question)
 
+    def _skills_scope(self) -> Optional[tuple]:
+        """``(user_id, True)`` for a scheduled run owned by a real user, else None."""
+        if not getattr(getattr(self.provider, "config", None), "unattended", False):
+            return None
+        user_id = self._user_id
+        if not user_id or user_id in SYNTHETIC_USER_IDS:
+            return None
+        return (user_id, True)
+
     def _context_user_id(self) -> Optional[str]:
         """Real user id of this chat, None for synthetic users (no persona)."""
         if self._autonomous or not self._user_id or self._user_id in SYNTHETIC_USER_IDS:
@@ -1388,10 +1397,14 @@ class AgentOrchestrator:
             CURRENT_USER_ID,
             CURRENT_USER_TEXT,
         )
+        from .skills.backends import SKILLS_SCOPE
 
         # The memory tools read the asking user from this ContextVar (set for the
         # duration of the turn only; None for autonomous runs: domain-only search).
         user_token = CURRENT_USER_ID.set(self._context_user_id())
+        # A scheduled run has no user above, but may use that user's skills marked "allow in
+        # scheduled tasks": the skills backends read the owner from this (None otherwise).
+        skills_token = SKILLS_SCOPE.set(self._skills_scope())
         # What the user typed this turn (never attachments or tool output): the
         # `remember` tool only stores what this text supports.
         thread_token = CURRENT_THREAD_ID.set(self._thread_id)
@@ -1420,6 +1433,7 @@ class AgentOrchestrator:
             raise
         finally:
             CURRENT_USER_ID.reset(user_token)
+            SKILLS_SCOPE.reset(skills_token)
             CURRENT_USER_TEXT.reset(text_token)
             CURRENT_THREAD_ID.reset(thread_token)
             CURRENT_SELF_WRITES_OK.reset(self_token)
