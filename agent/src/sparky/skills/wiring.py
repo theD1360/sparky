@@ -79,6 +79,10 @@ def skill_write_deny_paths(workspace_root: Optional[str] = None) -> List[str]:
     """Virtual paths (``/`` = workspace) no file tool may write to."""
     paths = [f"{SKILLS_ROOT}**", "/skills"]
     paths.append("/**/agent/skills/**")
+    # The default layout (workspace = repository root), always listed so the rules (and the
+    # generated "How I work" sheet) do not depend on where this process runs; folders placed
+    # elsewhere are added below from the real paths.
+    paths += ["/agent/skills/**", "/agent/uploads/skills/server/**"]
     if workspace_root:
         import os
 
