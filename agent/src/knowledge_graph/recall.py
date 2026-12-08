@@ -127,7 +127,7 @@ KNOWLEDGE_TOOL_NAMES = ("search_knowledge", "get_knowledge_node")
 MEMORY_CONTROL_TOOL_NAMES = (
     "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views",
     "outside_view", "grounding_report", "search_documents", "save_document",
-    "save_plan",
+    "save_plan", "update_plan_text",
 )
 
 
@@ -2157,6 +2157,18 @@ SAVE_PLAN_DESCRIPTION = (
     "name and that /execute_plan <name> runs it once approved."
 )
 
+UPDATE_PLAN_DESCRIPTION = (
+    "Propose a change to one of the user's plans: use it when the user asks you to change, add to or "
+    "fix a plan, or when a plan has to change to go on. `plan` is the plan's name or id. Give only "
+    "the fields you want to change: `title`, `goal`, `steps` (the WHOLE new list, short, concrete, in "
+    "order, no numbering), `approach`, `risks`, `success_criteria`; an empty field stays as it is. "
+    "`note` says in a sentence why. A plan the user approved is never changed directly: the edit is "
+    "saved as a new DRAFT version, the chat shows it with Approve, Discard and Compare, and the "
+    "approved version stays the one that runs until the user approves the new one. Steps you keep "
+    "(even reworded) keep their progress; steps you add start pending; steps you leave out are dropped. "
+    "Do not carry the change out yourself and do not call write_todos for it."
+)
+
 NODE_DESCRIPTION = (
     "Read one memory item in full by its id (as returned by search_knowledge)."
 )
@@ -2342,6 +2354,33 @@ def build_memory_tools(
             delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
         )
 
+    async def update_plan_text(
+        plan: str,
+        title: str = "",
+        goal: str = "",
+        steps: Optional[List[str]] = None,
+        approach: str = "",
+        risks: str = "",
+        success_criteria: str = "",
+        note: str = "",
+    ) -> str:
+        from knowledge_graph import plans as _plans
+
+        user_id = CURRENT_USER_ID.get()
+        st = store or _default_store()
+        thread_id = CURRENT_THREAD_ID.get()
+        if embedder is not None:
+            embed_batch = lambda texts: [embedder(t) for t in texts]  # noqa: E731
+        else:
+            from database.embeddings import EmbeddingManager
+
+            embed_batch = EmbeddingManager.get_instance().embed_batch
+        return await _plans.update_plan_text(
+            plan, title, goal, steps, approach, risks, success_criteria, note,
+            user_id=user_id, thread_id=thread_id, store=st, embed_batch=embed_batch,
+            delegate=bool(user_id) and await _is_delegate_chat(st, thread_id),
+        )
+
     tools = [
         StructuredTool.from_function(
             coroutine=search_knowledge,
@@ -2376,6 +2415,10 @@ def build_memory_tools(
         # a draft plan in the caller's own store (same rules as save_document)
         StructuredTool.from_function(
             coroutine=save_plan, name="save_plan", description=SAVE_PLAN_DESCRIPTION
+        ),
+        # an edit of a plan is a new draft version the user approves
+        StructuredTool.from_function(
+            coroutine=update_plan_text, name="update_plan_text", description=UPDATE_PLAN_DESCRIPTION
         ),
     ]
     if reflect:

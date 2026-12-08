@@ -90,6 +90,7 @@ async def test_sparky_tools_run_next_to_the_builtins():
         "search_documents": "search_documents",
         "save_document": "save_document",
         "save_plan": "save_plan",
+        "update_plan_text": "update_plan_text",
     }
     bound = _ScriptedModel.bound_tool_names
     assert len(bound) == len(set(bound))

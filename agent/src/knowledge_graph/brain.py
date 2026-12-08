@@ -315,6 +315,8 @@ _DOC_SQL = """
     FROM kg_nodes
     WHERE namespace = CAST('domain' AS kg_namespace)
       AND user_id = :user_id AND node_type = 'document'
+      AND COALESCE(provenance->>'superseded_by', '') = ''
+      AND COALESCE(provenance->>'proposed_for', '') = ''
 """
 
 

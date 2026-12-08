@@ -42,7 +42,8 @@ class PlanSyncMiddleware(AgentMiddleware):
         from knowledge_graph import plans
         from knowledge_graph.recall import CURRENT_THREAD_ID, CURRENT_USER_ID, _default_store
 
-        user_id, thread_id = CURRENT_USER_ID.get(), CURRENT_THREAD_ID.get()
+        # an unattended run has no CURRENT_USER_ID (nothing is read or learned for it) but its plan is its owner's
+        user_id, thread_id = CURRENT_USER_ID.get() or plans.CURRENT_PLAN_USER.get(), CURRENT_THREAD_ID.get()
         todos = args.get("todos") if isinstance(args, dict) else None
         if not user_id or not thread_id or not todos:
             return

@@ -182,3 +182,72 @@ def test_execute_plan_message_has_the_exact_todos_and_fences_the_plan_text():
     assert '- content: "Create the repo", status: in_progress' in msg
     assert '- content: "Deploy", status: pending' in msg
     assert msg.index("BEFORE ANYTHING ELSE, call `write_todos`") > msg.index("</plan>")
+
+
+# -- versions: step matching, carry-over, parsing ------------------------------------------------------
+
+
+def items(*texts, ids=None):
+    return [{"id": (ids or {}).get(i), "text": t} for i, t in enumerate(texts)]
+
+
+def test_match_steps_keeps_ids_by_explicit_id_text_and_similar_position_and_never_reuses_numbers():
+    new, seq = P.match_steps(STEPS, items("Create the repo", "Write the config", "Deploy"), 3)
+    assert [s["id"] for s in new] == ["s1", "s2", "s3"] and seq == 3
+    # a reword at the same position keeps its id; a new step takes the next number
+    new, seq = P.match_steps(STEPS, items("Create the git repo", "Write the config", "Review", "Deploy"), 3)
+    assert [(s["id"], s["text"]) for s in new] == [
+        ("s1", "Create the git repo"), ("s2", "Write the config"), ("s4", "Review"), ("s3", "Deploy")] and seq == 4
+    # an entirely different text at that position is a new step, the old one is dropped
+    new, _ = P.match_steps(STEPS, items("Buy milk", "Write the config", "Deploy"), 3)
+    assert [s["id"] for s in new] == ["s4", "s2", "s3"]
+    # explicit ids from the editor win (a reorder with a reword keeps state); a bogus id is a new step
+    new, _ = P.match_steps(STEPS, items("Ship", "Create the repo", "Whatever", ids={0: "s3", 2: "zzz"}), 3)
+    assert [(s["id"], s["text"]) for s in new] == [("s3", "Ship"), ("s1", "Create the repo"), ("s4", "Whatever")]
+    # one id is used once
+    new, _ = P.match_steps(STEPS, items("A", "B", ids={0: "s1", 1: "s1"}), 3)
+    assert len({s["id"] for s in new}) == 2
+
+
+def test_carry_steps_keeps_status_and_note_and_remembers_earlier_wordings():
+    old = [dict(STEPS[0], status="completed", note="done", updated_at="t"), dict(STEPS[1], status="in_progress")]
+    out = P.carry_steps(old, [{"id": "s1", "text": "Create the git repo"}, {"id": "s2", "text": "Write the config"}, {"id": "s5", "text": "New"}])
+    assert (out[0]["status"], out[0]["note"], out[0]["updated_at"], out[0]["aliases"]) == ("completed", "done", "t", ["Create the repo"])
+    assert out[1]["status"] == "in_progress" and "aliases" not in out[1]
+    assert (out[2]["status"], out[2]["note"], out[2]["updated_at"]) == ("pending", "", None)
+    # a reword back drops the matching alias
+    again = P.carry_steps(out, [{"id": "s1", "text": "Create the repo"}])
+    assert "Create the repo" not in again[0].get("aliases", [])
+
+
+def test_match_todos_also_matches_an_earlier_wording_of_a_step():
+    steps = [dict(STEPS[0], text="Create the git repo", aliases=["Create the repo"])]
+    assert P.match_todos(steps, [{"content": "Create the repo", "status": "completed"}]) == {"s1": "completed"}
+    assert P.match_todos(steps, [{"content": "Create the git repo", "status": "completed"}]) == {"s1": "completed"}
+
+
+def test_carry_status():
+    done = [dict(STEPS[0], status="completed")]
+    open_ = [dict(STEPS[0], status="completed"), dict(STEPS[1])]
+    assert P.carry_status("draft", done) == "draft"
+    assert P.carry_status("approved", open_) == "approved" and P.carry_status("in_progress", open_) == "in_progress"
+    assert P.carry_status("in_progress", done) == "done" and P.carry_status("done", open_) == "approved"
+    assert P.carry_status("abandoned", done) == "abandoned" and P.carry_status(None, open_) == "draft"
+
+
+def test_plan_fields_come_from_the_state_or_else_from_the_markdown_of_older_plans():
+    md = P.render_plan_markdown(fields(approach="Do it.\n\n## Not a section", risks="- DNS", success_criteria="Live."))
+    parsed = P.parse_plan_markdown(md)
+    assert parsed["goal"] == "Move the blog" and parsed["risks"] == "- DNS" and parsed["success_criteria"] == "Live."
+    assert parsed["approach"].startswith("Do it.") and "## Not a section" in parsed["approach"]
+    old = P.plan_fields({"title": "T", "goal": "G"}, md)
+    assert old["risks"] == "- DNS" and old["title"] == "T"
+    new = P.plan_fields({"title": "T", "goal": "G", "approach": "", "risks": None}, md)
+    assert new["approach"] == "" and new["risks"] == "- DNS"  # an empty stored section is a cleared one
+
+
+def test_validate_accepts_editor_steps_with_ids_and_the_marker_keeps_bytes_distinct():
+    out, err = P.validate_plan_fields("T", "G", [{"id": "s2", "text": " 1. Do it "}, {"text": ""}, "Then that"])
+    assert err is None and out["steps"] == ["Do it", "Then that"] and out["step_ids"] == ["s2", None]
+    assert P.render_plan_markdown(out) != P.render_plan_markdown(out, 3)
+    assert P.render_plan_markdown(out, 3).rstrip().endswith("<!-- plan version 3 -->")
