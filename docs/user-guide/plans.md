@@ -61,7 +61,7 @@ What happens when a plan starts:
 
 1. This chat becomes the plan's active chat and the plan becomes **In progress**.
 2. Sparky receives the plan text and the list of steps still to do, with their ids. It is told to track the steps with `note_plan_step` only, not with `write_todos`. The **Progress** section of the rail shows the plan's steps and their saved statuses, under the plan's title. The title links to the plan.
-3. When Sparky starts a step it calls `note_plan_step(step, note, status="in_progress")`. The status of each step is saved: `pending`, `in_progress`, `completed` or `skipped`. The rail marks the latest step that is in progress as the current one.
+3. For a step that takes several turns, Sparky first calls `note_plan_step(step, note, status="in_progress")`; a step it starts and finishes in the same turn needs only the closing call. The status of each step is saved: `pending`, `in_progress`, `completed` or `skipped`. The rail marks the latest step that is in progress as the current one.
 4. When Sparky finishes a step it calls `note_plan_step` again with `completed` (or `skipped`) and a short note about what it found or changed. The note is kept with the plan. See [The run log](#the-run-log).
 5. When every step is completed or skipped, the plan becomes **Done**.
 
