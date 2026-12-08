@@ -132,8 +132,114 @@ def _clip(text: str, n: int = 100) -> str:
     return text if len(text) <= n else text[:n] + "..."
 
 
+def _ranges(nums: List[int]) -> str:
+    """1-based line numbers as ``1\u20132, 5``."""
+    out, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}\u2013{nums[j]}")
+        i = j + 1
+    return ", ".join(out)
+
+
+def _lines_word(spec: str) -> str:
+    return f"line {spec}" if spec.isdigit() else f"lines {spec}"
+
+
+def _lead(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _kind_of(lead: str) -> str:
+    if not lead:
+        return "none"
+    return "tabs" if set(lead) == {"\t"} else "spaces" if set(lead) == {" "} else "mixed"
+
+
+def _describe(lead: str) -> str:
+    kind = _kind_of(lead)
+    return "no indentation" if kind == "none" else f"{len(lead)} {kind}"
+
+
+def whitespace_differences(file_lines: List[str], old_lines: List[str], start: int,
+                           file_crlf: bool = False, old_crlf: bool = False) -> List[str]:
+    """What differs between matched file lines and old_string lines (at most three short lines)."""
+    notes: List[str] = []
+    if file_crlf and not old_crlf:
+        notes.append("line endings: the file has CRLF (\\r\\n), old_string has LF.")
+    elif old_crlf and not file_crlf:
+        notes.append("line endings: old_string has CRLF (\\r\\n), the file uses LF.")
+    groups: dict = {}
+    trailing_file: List[int] = []
+    trailing_old: List[int] = []
+    inner: List[int] = []
+    for k, (fl, ol) in enumerate(zip(file_lines, old_lines)):
+        n = start + k + 1
+        if _lead(fl) != _lead(ol):
+            groups.setdefault((_lead(fl), _lead(ol)), []).append(n)
+        if fl != fl.rstrip(" \t") and ol == ol.rstrip(" \t"):
+            trailing_file.append(n)
+        elif ol != ol.rstrip(" \t") and fl == fl.rstrip(" \t"):
+            trailing_old.append(n)
+        if fl.strip() != ol.strip() and _norm_line(fl) == _norm_line(ol):
+            inner.append(n)
+    for (fl, ol), nums in list(groups.items())[:2]:
+        fk, ok = _kind_of(fl), _kind_of(ol)
+        if fk != ok and {fk, ok} == {"tabs", "spaces"}:
+            notes.append(f"indentation: the file uses {fk}, old_string uses {ok} ({_lines_word(_ranges(nums))}).")
+        else:
+            notes.append(
+                f"indentation: file has {_describe(fl)} on {_lines_word(_ranges(nums))}, old_string has {_describe(ol)}."
+            )
+    if trailing_file:
+        notes.append(f"trailing spaces in the file on {_lines_word(_ranges(trailing_file))}.")
+    if trailing_old:
+        notes.append(f"old_string has trailing spaces on {_lines_word(_ranges(trailing_old))}.")
+    if inner:
+        notes.append(f"spacing inside the line differs on {_lines_word(_ranges(inner))}.")
+    return notes[:3]
+
+
+def _fence(text: str) -> str:
+    longest = max((len(r) for r in re.findall(r"`+", text)), default=0)
+    mark = "`" * max(3, longest + 1)
+    return f"{mark}\n{text}\n{mark}"
+
+
+COPY_LABEL = "Exact text in the file (copy as old_string):"
+CLIP_MARK = "\n... [clipped]"
+
+
+def _assemble(head: str, notes: List[str], numbered: str, exact: str, tail: str = "") -> str:
+    """head + notes + numbered view + copyable block, within MAX_HINT_CHARS (the numbered view goes first)."""
+    top = "\n".join([head, *notes]) if notes else head
+
+    def build(num: str, ex: str) -> str:
+        parts = [top]
+        if num:
+            parts.append(num)
+        parts.append(f"{COPY_LABEL}\n{_fence(ex)}")
+        if tail:
+            parts.append(tail)
+        return "\n".join(parts)
+
+    out = build(numbered, exact)
+    if len(out) <= MAX_HINT_CHARS:
+        return out
+    out = build("", exact)
+    while len(out) > MAX_HINT_CHARS and len(exact) > 40:
+        over = len(out) - MAX_HINT_CHARS
+        exact = exact[: max(20, len(exact) - over - len(CLIP_MARK))].rstrip("\n")
+        out = build("", exact + CLIP_MARK)
+    return out
+
+
 def diagnose_not_found(content: str, old_string: str) -> str:
     """The hint for an ``old_string`` that matched nowhere ("" when there is nothing to say)."""
+    file_crlf = "\r\n" in content
+    old_crlf = "\r\n" in old_string
     lines = _split(content)
     old = _old_lines(old_string)
     if not old:
@@ -145,9 +251,11 @@ def diagnose_not_found(content: str, old_string: str) -> str:
     if len(hits) == 1:
         a = hits[0]
         b = a + m - 1
-        return (
-            f"A match ignoring whitespace was found at lines {a + 1}–{b + 1} "
-            f"(spaces, tabs or line endings differ from old_string):\n{_fmt(lines, a, min(m, SHOW_LINES))}"
+        notes = whitespace_differences(lines[a : a + m], old, a, file_crlf, old_crlf)
+        exact = "\n".join(lines[a : a + m])
+        return _assemble(
+            f"A match ignoring whitespace was found at lines {a + 1}\u2013{b + 1}:",
+            notes, _fmt(lines, a, min(m, SHOW_LINES)), exact,
         )
     if len(hits) > 1:
         shown = ", ".join(str(h + 1) for h in hits[:MAX_MATCHES])
@@ -160,18 +268,18 @@ def diagnose_not_found(content: str, old_string: str) -> str:
         return "No region of the file is similar to old_string; read_file to see the current content."
     i, ratio = found
     n = min(m, len(lines) - i)
-    text = (
-        f"Closest region: lines {i + 1}–{i + n}, {round(ratio * 100)}% similar:\n"
-        f"{_fmt(lines, i, min(n, SHOW_LINES))}"
-    )
+    tail = ""
     for k in range(min(m, n)):
         if lines[i + k] != old[k]:
-            text += (
-                f"\nFirst differing line {i + k + 1}: file has `{_clip(lines[i + k])}`, "
-                f"old_string has `{_clip(old[k])}`."
+            tail = (
+                f"First differing line {i + k + 1}: file has `{_clip(lines[i + k], 60)}`, "
+                f"old_string has `{_clip(old[k], 60)}`."
             )
             break
-    return text
+    return _assemble(
+        f"Closest region: lines {i + 1}\u2013{i + n}, {round(ratio * 100)}% similar:",
+        [], _fmt(lines, i, min(n, SHOW_LINES)), "\n".join(lines[i : i + n]), tail,
+    )
 
 
 def diagnose_multiple(content: str, old_string: str) -> str:

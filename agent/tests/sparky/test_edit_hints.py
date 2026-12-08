@@ -55,6 +55,30 @@ def test_whitespace_drift_is_found_with_numbered_lines():
     assert out.status == "error" and out.content.startswith(NOT_FOUND)
     assert "ignoring whitespace was found at lines 1–3" in out.content
     assert "     2\t    a = 1" in out.content
+    assert "Exact text in the file (copy as old_string):\n```\ndef f():\n    a = 1\n    b = 2\n```" in out.content
+
+
+def test_callouts_name_what_differs():
+    f = lambda c, o: build_hint(c, o, "not_found")
+    assert "indentation: file has 4 spaces on lines 2\u20133, old_string has 2 spaces" in f("x\n    a\n    b\n", "x\n  a\n  b\n")
+    assert "the file uses tabs, old_string uses spaces (lines 2\u20133)" in f("x\n\ta\n\tb\n", "x\n    a\n    b\n")
+    assert "trailing spaces in the file on line 2." in f("x\ny  \n", "x\ny\n")
+    assert "old_string has trailing spaces on line 2." in f("x\ny\n", "x\ny  \n")
+    assert "the file has CRLF" in f("x\r\ny\r\n", "x  \ny\n")
+    assert "old_string has CRLF" in f("x\ny\n", "x\r\ny  \r\n")
+    assert "spacing inside the line differs on line 2" in f("x\na  =  1\n", "x\na = 1\n")
+    notes = [l for l in build_hint("x\n    a\n    b  \n", "x\n  a\n  b\n", "not_found").splitlines()
+             if l.startswith(("indentation", "trailing", "old_string", "spacing"))]
+    assert 1 <= len(notes) <= 3
+
+
+def test_the_copy_block_fence_survives_backticks_and_is_capped():
+    out = build_hint("x = 1\n```py\n  y = 2\n```\n", "x = 1\n```py\ny = 2\n```\n", "not_found")
+    assert "````\nx = 1\n```py\n  y = 2\n```\n````" in out
+    big = "".join(f"    line{i} = '{'w' * 60}'\n" for i in range(30))
+    long = build_hint(big, big.replace("    ", "  "), "not_found")
+    assert len(long) <= edit_hints.MAX_HINT_CHARS
+    assert "[clipped]" in long and long.rstrip().endswith("```") and "     1\t" not in long
 
 
 def test_changed_line_reports_closest_region_and_first_difference():
@@ -62,6 +86,7 @@ def test_changed_line_reports_closest_region_and_first_difference():
     out = _run(mw, "def f():\n    a = 1\n    b = 3\n    return a + b\n", _err())
     assert "Closest region: lines 1–4" in out.content and "% similar" in out.content
     assert "First differing line 3" in out.content and "`b = 2`" in out.content
+    assert "Exact text in the file (copy as old_string):\n```\ndef f():\n    a = 1\n    b = 2\n    return a + b\n```" in out.content
 
 
 def test_nothing_similar():
