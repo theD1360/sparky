@@ -269,6 +269,51 @@ describe('scheduling', () => {
   });
 });
 
+describe('the run log', () => {
+  const log = [
+    { step_id: 's2', step: 'Write the config', note: 'Config is in <b>site.toml</b> # not bold', status: '', chat_id: 'chat-9', at: '2026-12-02T09:30:00Z' },
+    { step_id: 's1', step: 'Create the repo', note: 'Repo is blog-static', status: 'completed', chat_id: 'chat-9', at: '2026-12-02T09:00:00Z' },
+  ];
+
+  test('step notes show in the step list and the log is collapsed until opened', async () => {
+    api.fetchPlan.mockResolvedValue(
+      plan({ status: 'in_progress', steps: steps.map((s) => (s.id === 's1' ? { ...s, note: 'Repo is blog-static' } : s)), log })
+    );
+    renderPanel();
+    const list = await screen.findByRole('list', { name: 'Steps' });
+    expect(within(list).getByText('Repo is blog-static')).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: 'Run log (2)' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('list', { name: 'Run log' })).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const entries = within(screen.getByRole('list', { name: 'Run log' })).getAllByRole('listitem');
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toHaveTextContent('s2: Write the config');
+    expect(entries[1]).toHaveTextContent('s1: Create the repo · completed');
+    expect(within(entries[1]).getByText('Repo is blog-static')).toBeInTheDocument();
+    expect(within(entries[0]).getByRole('link')).toHaveAttribute('href', '/chat/chat-9');
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('list', { name: 'Run log' })).toBeNull();
+  });
+
+  test('a note is plain text: markup in it is shown, never rendered', async () => {
+    api.fetchPlan.mockResolvedValue(plan({ status: 'in_progress', log }));
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Run log (2)' }));
+    const entry = within(screen.getByRole('list', { name: 'Run log' })).getAllByRole('listitem')[0];
+    expect(within(entry).getByText('Config is in <b>site.toml</b> # not bold')).toBeInTheDocument();
+    expect(within(entry).queryByRole('heading')).toBeNull();
+  });
+
+  test('a plan without a log shows no Run log section', async () => {
+    api.fetchPlan.mockResolvedValue(plan({ log: [] }));
+    renderPanel();
+    await screen.findByRole('list', { name: 'Steps' });
+    expect(screen.queryByRole('button', { name: /^Run log/ })).toBeNull();
+  });
+});
+
 describe('diffPlans', () => {
   test('lists changed fields and matches steps by id', () => {
     const before = plan({ goal: 'Old', steps: steps.map((s) => ({ ...s })) });

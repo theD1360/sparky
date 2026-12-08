@@ -6,6 +6,7 @@ import { announce } from '../chat/announce';
 import { PlanSteps, PlanStatusChip, isRunnable } from './PlanParts';
 import PlanEditor from './PlanEditor';
 import PlanVersions from './PlanVersions';
+import PlanRunLog from './PlanRunLog';
 import { PlanCompareDialog } from './PlanCompare';
 import { useAbandonPlan, useApprovePlan, usePlan } from '../../query/hooks/usePlans';
 import { useDeleteDocument } from '../../query/hooks/useDocuments';
@@ -19,7 +20,7 @@ export const scheduleState = (plan) => ({
 const SCHEDULABLE = ['approved', 'in_progress', 'done'];
 
 /**
- * The Plan tab of the document viewer: status, goal, every step with its status and note, the chats that worked on
+ * The Plan tab of the document viewer: status, goal, every step with its status and note, the run log (collapsible), the chats that worked on
  * the plan, and the buttons that change it (Approve a draft, Run in a new chat, Edit, Schedule, Abandon). Edit opens
  * the editor; saving makes a new version. A version that is not the latest opens read-only, and a change Sparky
  * proposed (or the proposal waiting on this plan) can be compared, approved or discarded. All text is model output
@@ -189,6 +190,7 @@ function PlanPanel({ docId }) {
         </Typography>
         <PlanSteps steps={plan.steps} showNotes label="Steps" />
       </Box>
+      <PlanRunLog log={plan.log} />
       {chats.length > 0 && (
         <Box>
           <Typography component="h2" sx={{ fontSize: 14, fontWeight: 600, mb: 0.75 }}>
