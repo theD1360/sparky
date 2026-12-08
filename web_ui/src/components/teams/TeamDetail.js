@@ -33,7 +33,7 @@ import {
 import { ActionMessage, EmptyRow, LoadError, Loading, errorText, tableSx } from '../admin/adminUi';
 import CreateInviteDialog from './CreateInviteDialog';
 import { InvitesTable } from './inviteUi';
-import { TeamDocumentsTab, TeamMcpTab, TeamSkillsTab } from './TeamSharingTabs';
+import { TeamDocumentsTab, TeamKnowledgeTab, TeamMcpTab, TeamSkillsTab } from './TeamSharingTabs';
 import { useTeamSharing } from '../../query/hooks/useTeamSharing';
 
 const Heading = ({ children, action }) => (
@@ -78,7 +78,7 @@ export default function TeamDetail({ teamId, onBack, onGone, onOpenDocuments }) 
   const [message, setMessage] = useState(null);
   const [confirm, setConfirm] = useState(null); // { kind: 'remove' | 'leave' | 'delete', member? }
   const [inviting, setInviting] = useState(false);
-  const [tab, setTab] = useState('overview'); // overview | documents | skills | mcp
+  const [tab, setTab] = useState('overview'); // overview | documents | knowledge | skills | mcp
   // What deleting the team removes (loaded only while the delete confirmation is open).
   const sharing = useTeamSharing(teamId, { enabled: Boolean(confirm && confirm.kind === 'delete') });
 
@@ -199,6 +199,7 @@ export default function TeamDetail({ teamId, onBack, onGone, onOpenDocuments }) 
       <Tabs value={tab} onChange={(_, v) => setTab(v)} aria-label="Team sections" sx={{ mt: 2, borderBottom: 1, borderColor: 'border.default' }}>
         <Tab value="overview" label="Overview" id="team-tab-overview" aria-controls="team-panel" />
         <Tab value="documents" label="Documents" id="team-tab-documents" aria-controls="team-panel" />
+        {isMember ? <Tab value="knowledge" label="Knowledge" id="team-tab-knowledge" aria-controls="team-panel" /> : null}
         <Tab value="skills" label="Skills" id="team-tab-skills" aria-controls="team-panel" />
         <Tab value="mcp" label="MCP servers" id="team-tab-mcp" aria-controls="team-panel" />
       </Tabs>
@@ -206,6 +207,8 @@ export default function TeamDetail({ teamId, onBack, onGone, onOpenDocuments }) 
         {tab === 'documents' ? (
           <TeamDocumentsTab teamId={teamId} teamName={team.name} canWrite={can('team.documents.write')} onOpenDocuments={onOpenDocuments} />
         ) : null}
+        {/* canWrite comes from the notes response itself: only the member's own role counts here, not a site-wide permission */}
+        {tab === 'knowledge' && isMember ? <TeamKnowledgeTab teamId={teamId} teamName={team.name} /> : null}
         {tab === 'skills' ? <TeamSkillsTab teamId={teamId} teamName={team.name} canManage={can('team.skills.manage')} /> : null}
         {tab === 'mcp' ? <TeamMcpTab teamId={teamId} teamName={team.name} canManage={can('team.mcp.manage')} /> : null}
         {tab === 'overview' ? (

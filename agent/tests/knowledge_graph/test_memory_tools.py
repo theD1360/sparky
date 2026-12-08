@@ -71,6 +71,7 @@ def test_the_memory_tools_are_exposed_and_recognised():
         "search_documents", "save_document",
         "save_plan", "update_plan_text",
         "list_documents", "get_document", "delete_document",
+        "note_team_knowledge", "update_team_knowledge", "delete_team_knowledge",
     }
     assert all(is_knowledge_tool_name(n) for n in tools)
     assert is_knowledge_tool_name("knowledge_search_knowledge")

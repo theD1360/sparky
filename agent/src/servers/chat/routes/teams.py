@@ -305,6 +305,15 @@ async def update_team(
     team.updated_at = datetime.utcnow()
     await db.commit()
     await db.refresh(team)
+    if request.name is not None:  # cached Brain maps show the team name on its notes
+        try:
+            import asyncio
+
+            from knowledge_graph.brain import invalidate_brain_cache
+
+            await asyncio.to_thread(invalidate_brain_cache)
+        except Exception:
+            logger.debug("brain cache not invalidated", exc_info=True)
     await _announce("team", "updated", team.id, await ts.team_member_ids(db, team.id))
     return await _team_view(db, team, user.id)
 

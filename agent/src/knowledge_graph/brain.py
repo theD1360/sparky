@@ -169,12 +169,15 @@ def _version_part(raw: Any) -> str:
 
 def _cache_key(
     client: Any, user_id: str, admin: bool, namespaces: Sequence[str], limit: int,
-    include_episodes: bool = False,
+    include_episodes: bool = False, teams: Sequence[str] = (),
 ) -> str:
     g, u = client.mget(GLOBAL_VERSION_KEY, f"{VERSION_PREFIX}user:{user_id}")
+    # The caller's CURRENT teams are part of the key: team notes are cached per team set, so a
+    # removed member's next request misses the cache that held them.
+    team_part = hashlib.sha1(",".join(sorted(teams)).encode()).hexdigest()[:12] if teams else "-"
     return (
         f"{CACHE_PREFIX}{user_id}:{int(admin)}:{','.join(namespaces)}:{limit}:"
-        f"{int(include_episodes)}:"
+        f"{int(include_episodes)}:{team_part}:"
         f"{_version_part(g)}.{_version_part(u)}"
     )
 
@@ -251,7 +254,10 @@ def _scope_predicate(
     if "domain" in namespaces:
         parts.append(
             f"({p}namespace = CAST('domain' AS kg_namespace) "
-            f"AND ({p}user_id IS NULL OR {p}user_id = :user_id) "
+            # A team note is a SEPARATE clause on team_id (current membership): it is never
+            # reached through user_id, which is the fixed owner 'team:<id>' for team notes.
+            f"AND ({p}user_id IS NULL OR {p}user_id = :user_id OR {p}team_id IN "
+            f"(SELECT tm.team_id FROM team_members tm WHERE tm.user_id = :user_id)) "
             # uploaded documents and their chunks are searched with search_documents
             # only: never drawn on the map (a file is thousands of rows)
             f"AND {p}node_type NOT IN ('document', 'doc_chunk'))"
@@ -280,7 +286,9 @@ def _scored_cte(namespaces: Sequence[str], include_episodes: bool = False) -> Op
                              AND user_id IS NOT NULL
                         THEN provenance->>'origin' END AS origin,
                    CASE WHEN node_type = 'entity'
-                        THEN provenance->'entity'->>'kind' END AS kind
+                        THEN provenance->'entity'->>'kind' END AS kind,
+                   team_id,
+                   (SELECT t.name FROM teams t WHERE t.id = kg_nodes.team_id) AS team_name
             FROM kg_nodes WHERE {pred}
         ), pairs AS (
             SELECT e.source_id, e.target_id, e.evidence_count
@@ -458,7 +466,7 @@ async def load_visible(
             cte
             + f"""
             SELECT v.id, v.namespace, v.node_type, v.label, v.summary, v.created_at,
-                   v.updated_at, v.subject_name, v.origin, v.kind,
+                   v.updated_at, v.subject_name, v.origin, v.kind, v.team_id, v.team_name,
                    coalesce(d.degree, 0) AS degree,
                    coalesce(d.evidence, 0) AS evidence,
                    count(*) OVER () AS total,
@@ -493,6 +501,9 @@ async def load_visible(
                 nodes[str(r["id"])]["origin"] = r["origin"]
             if r["node_type"] == ENTITY_NODE_TYPE:
                 nodes[str(r["id"])]["kind"] = r["kind"] or "other"
+            if r["team_id"]:
+                nodes[str(r["id"])]["team_id"] = r["team_id"]
+                nodes[str(r["id"])]["team_name"] = r["team_name"] or ""
     if include_documents and "domain" in namespaces:
         # outside the scored SQL limit (no evidence or degree to rank by); capped per user
         for r, coll in await _load_documents(store, user_id):
@@ -810,6 +821,9 @@ def _public_node(n: Dict[str, Any], pos: Optional[List[float]]) -> Dict[str, Any
         out["origin"] = n["origin"]  # private: learned from a chat / found with tools
     if n.get("kind"):
         out["kind"] = n["kind"]  # entities: person, project, organisation, ...
+    if n.get("team_id"):
+        out["team_id"] = n["team_id"]  # a note shared by a team the caller belongs to
+        out["team_name"] = n.get("team_name") or ""
     if n.get("retired"):
         out["retired"] = True  # a self view Sparky retired (shown like a pending one)
     return out
@@ -901,6 +915,14 @@ async def build_graph(
     }
 
 
+async def _team_ids(store: Any, user_id: str) -> List[str]:
+    async with store.session() as s:
+        rows = await s.execute(
+            text("SELECT team_id FROM team_members WHERE user_id = :u"), {"u": user_id}
+        )
+        return [str(r[0]) for r in rows]
+
+
 async def get_graph(
     store: Any,
     user_id: str,
@@ -920,7 +942,9 @@ async def get_graph(
     if ttl > 0 and not include_documents:  # uploads do not bump the cache version
         try:
             client = redis_client or _redis()
-            key = await asyncio.to_thread(_cache_key, client, user_id, admin, namespaces, limit, include_episodes
+            teams = await _team_ids(store, user_id)
+            key = await asyncio.to_thread(
+                _cache_key, client, user_id, admin, namespaces, limit, include_episodes, teams
             )
             raw = await asyncio.to_thread(client.get, key)
             if raw:
@@ -1013,7 +1037,8 @@ async def get_node_detail(
                 await s.execute(
                     text(
                         "SELECT n.id, CAST(n.namespace AS text) AS namespace, n.node_type, "
-                        "n.label, n.summary, n.created_at, n.updated_at, n.provenance "
+                        "n.label, n.summary, n.created_at, n.updated_at, n.provenance, n.team_id, "
+                        "(SELECT t.name FROM teams t WHERE t.id = n.team_id) AS team_name "
                         f"FROM kg_nodes n WHERE n.id = :id AND ({scope})"
                     ),
                     {"id": parsed, "user_id": user_id},
@@ -1052,6 +1077,9 @@ async def get_node_detail(
                 and prov.get("origin") == ORIGIN_TOOL_FINDING
             ):
                 node["origin"] = ORIGIN_TOOL_FINDING
+            if r["team_id"]:
+                node["team_id"] = r["team_id"]
+                node["team_name"] = r["team_name"] or ""
             if r["node_type"] == ENTITY_NODE_TYPE and isinstance(prov, dict):
                 ent = prov.get("entity") if isinstance(prov.get("entity"), dict) else {}
                 node["kind"] = ent.get("kind") or "other"
@@ -1192,6 +1220,10 @@ async def get_node_detail(
     if node.get("kind"):
         public["kind"] = node["kind"]
         public["aliases"] = node.get("aliases") or []
+    if node.get("team_id"):
+        public["team_id"] = node["team_id"]
+        public["team_name"] = node.get("team_name") or ""
+        public["sources"] = _sources(prov)
     return {"node": public, "neighbors": out, "can_forget": can_forget(node, admin)}
 
 

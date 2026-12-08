@@ -67,6 +67,7 @@ export const isCommand = (action) =>
   !!action && action.name === 'execute' && typeof ((action && action.args) || {}).command === 'string';
 
 const FILE_TOOLS = new Set(['write_file', 'edit_file', 'delete']);
+const TEAM_NOTE_TOOLS = new Set(['note_team_knowledge', 'update_team_knowledge', 'delete_team_knowledge']);
 
 /** The kind of action, from the real tool name only: 'shell', 'file', 'document', 'git' or 'other'. */
 export function kindOf(action) {
@@ -74,6 +75,7 @@ export function kindOf(action) {
   if (isCommand(action)) return 'shell';
   if (FILE_TOOLS.has(name)) return 'file';
   if (name === 'delete_document') return 'document';
+  if (TEAM_NOTE_TOOLS.has(name)) return 'team_note';
   if (/(^|_)git_/.test(name)) return 'git';
   return 'other';
 }
@@ -81,7 +83,7 @@ export function kindOf(action) {
 /** The target from structured arguments (file path, repository path or document name), '' when there is none. */
 export function targetOf(action) {
   const args = (action && action.args) || {};
-  for (const key of ['file_path', 'path', 'repo_path', 'document']) {
+  for (const key of ['file_path', 'path', 'repo_path', 'document', 'team']) {
     if (typeof args[key] === 'string' && args[key]) return args[key];
   }
   return '';

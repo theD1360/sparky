@@ -274,7 +274,19 @@ Any member can read; changes need the permission shown. A non-member gets `404`.
 | `GET /api/teams/{id}/mcp/servers` | member | `{servers: [...]}`; tokens and header values are always `***` (`has_bearer_token` says one exists). |
 | `POST /api/teams/{id}/mcp/servers`, `PUT`/`DELETE /mcp/servers/{name}` | `team.mcp.manage` | `{name, url, description?, bearerToken?, headers?}`. Remote `https` URLs only, through the same outbound URL guard as personal servers. On update, `***` keeps the stored secret and `""` removes the token. Members get the tools as `team:<team-slug>:<name>`. |
 
-Deleting a team (`DELETE /api/teams/{id}`) also deletes its collections, documents (and original files), skills and MCP servers. `GET /api/user/mcp/servers` adds a read-only `team` array.
+#### Team knowledge `/api/teams/{id}/knowledge`
+
+Notes a team shares with its members. Unlike the rest of the team routes, **only members** may use them: a non-member, a site admin included, gets `404`. Reading needs membership; changing needs `team.knowledge.write` in that team (`403`). The text is screened like other learned text (`422` for instruction-shaped text, an empty or too long title, up to 200 characters, or text, up to 2000), and a team holds at most 500 notes (`409`). Every change tells the team's members (resource event `team_knowledge`).
+
+| Method and path | Needs | Purpose |
+|-----------------|-------|---------|
+| `GET /api/teams/{id}/knowledge?q=&limit=&offset=` | member | `{notes: [{id, team_id, team_name, title, text, sources, author_id, author, created_at, updated_at}], can_write}`, newest first; `q` matches title and text. `author` is `deleted user` once the author's account is gone. |
+| `GET /api/teams/{id}/knowledge/{note_id}` | member | One note; `404` under another team. |
+| `POST /api/teams/{id}/knowledge` | `team.knowledge.write` | `{title, text, sources?}`. `201` with the note. |
+| `PUT /api/teams/{id}/knowledge/{note_id}` | `team.knowledge.write` | `{title?, text?, sources?}`. Returns the note. |
+| `DELETE /api/teams/{id}/knowledge/{note_id}` | `team.knowledge.write` | `204`. |
+
+Deleting a team (`DELETE /api/teams/{id}`) also deletes its collections, documents (and original files), skills MCP servers and knowledge notes. `GET /api/user/mcp/servers` adds a read-only `team` array.
 
 ### Invitations `/api/invites`
 

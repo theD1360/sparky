@@ -926,6 +926,19 @@ export const updateTeamMcpServer = async (id, name, body) =>
 export const deleteTeamMcpServer = async (id, name) =>
   apiRequest(`${teamPath(id)}/mcp/servers/${enc(name)}`, { method: 'DELETE', fallback: 'Failed to remove the MCP server' });
 
+/** Team knowledge: notes a team shares with its members. Members read; team.knowledge.write changes them. Non-members get a 404. */
+export const fetchTeamKnowledge = async (id, q = '') =>
+  apiRequest(`${teamPath(id)}/knowledge${q ? `?q=${enc(q)}` : ''}`, { fallback: 'Failed to load the team knowledge' });
+
+export const createTeamNote = async (id, body) =>
+  apiRequest(`${teamPath(id)}/knowledge`, { method: 'POST', body, fallback: 'Failed to save the note' });
+
+export const updateTeamNote = async (id, noteId, body) =>
+  apiRequest(`${teamPath(id)}/knowledge/${enc(noteId)}`, { method: 'PUT', body, fallback: 'Failed to save the note' });
+
+export const deleteTeamNote = async (id, noteId) =>
+  apiRequest(`${teamPath(id)}/knowledge/${enc(noteId)}`, { method: 'DELETE', fallback: 'Failed to delete the note' });
+
 /** Admin: every team, server settings and site invitations. */
 export const fetchAdminTeams = async () => apiRequest('/api/admin/teams', { fallback: 'Failed to load teams' });
 

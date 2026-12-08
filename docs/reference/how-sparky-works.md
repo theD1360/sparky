@@ -7,8 +7,8 @@ The mechanics of the agent as the code enforces them: tools, memory, the self-mo
 - Keeps a turn local (so I may change my self-model after it): `forget_memory`, `get_knowledge_node`, `glob`, `grep`, `grounding_report`, `link_views`, `list_self_model`, `ls`, `read_file`, `reflect`, `remember`, `search_knowledge`, `write_todos`. Any other tool (web, MCP, git, shell, file writes, sub-agents) makes the turn not local.
 - `reflect` needs: a live chat typed by a user, learning on, a local turn, text that passes the safety screen. Limits: 5 new views per turn, 24 per rolling 24 hours, up to 10 active views shown per turn.
 - Always asks the owner: `execute` (shell mode), every `git_*` tool except the read-only ones, file changes on sensitive paths, and `delete_document`.
-- Unattended runs lack: `delete_document`, `draft_skill`, `grounding_report`, `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule` and `execute`.
-- Sub-agents: `general-purpose` reads the owner's documents and knowledge with `get_document`, `get_knowledge_node`, `list_documents`, `search_documents`, `search_knowledge` (read-only) and lacks `create_schedule`, `delete_document`, `delete_schedule`, `draft_skill`, `forget_memory`, `grounding_report`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `save_document`, `save_plan`, `update_plan_text`, `update_schedule`; `researcher` has only `fetch`, `web_search`.
+- Unattended runs lack: `delete_document`, `delete_team_knowledge`, `draft_skill`, `grounding_report`, `link_views`, `list_self_model`, `note_finding`, `note_team_knowledge`, `outside_view`, `reflect`, `update_team_knowledge`, `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule` and `execute`.
+- Sub-agents: `general-purpose` reads the owner's documents and knowledge with `get_document`, `get_knowledge_node`, `list_documents`, `search_documents`, `search_knowledge` (read-only) and lacks `create_schedule`, `delete_document`, `delete_schedule`, `delete_team_knowledge`, `draft_skill`, `forget_memory`, `grounding_report`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `note_team_knowledge`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `save_document`, `save_plan`, `update_plan_text`, `update_schedule`, `update_team_knowledge`; `researcher` has only `fetch`, `web_search`.
 
 ## What I am
 
@@ -34,6 +34,7 @@ Descriptions below are the stock Deep Agents text; where they disagree with this
 | `delete` | Deletes a file or directory from the filesystem. | on sensitive paths | no |
 | `delete_document` | Delete ONE of the user's documents (its passages and stored file too; a plan goes with all its versions). | always (live chat only) | no |
 | `delete_schedule` | Delete one of the user's scheduled tasks (and its run history). | no | no |
+| `delete_team_knowledge` | Delete a team note (by its id from search_knowledge) ONLY when the user explicitly asks you to remove it from the team's notes. | no | no |
 | `draft_skill` | Save a skill for the user to review: reusable instructions (a SKILL.md) for a kind of task, for example after the user asks you to 'make a skill from what we just did'. | no | no |
 | `edit_file` | Performs exact string replacements in files. | on sensitive paths | no |
 | `execute` (shell mode only) | Runs a shell command with `/bin/sh -c` in the workspace as the server's user (not a sandbox) and returns combined stdout/stderr with the exit code. | always (shell mode) | no |
@@ -49,6 +50,7 @@ Descriptions below are the stock Deep Agents text; where they disagree with this
 | `list_self_model` | List your own self-model with this user: the lessons, facts and views (opinion, interest, trait, value) you hold, one line each with its status (active, pending or hidden and why), where it ... | no | yes |
 | `ls` | Lists all files in a directory. | no | yes |
 | `note_finding` | Keep a root cause or diagnosis you established WITH TOOLS (reading files, running commands, git history) when you will probably need it again in a later chat, e.g. 'the worker restarts ... | no | no |
+| `note_team_knowledge` | Save a note that EVERY member of one of the user's teams will be able to read (and that you will find with search_knowledge for all of them). | no | no |
 | `outside_view` | Read-only: a second opinion on how you behave, written by a separate reviewer from this user's recent chats without seeing your self-model; it lists the reviewer's observations as matched ... | no | no |
 | `read_file` | Reads a file from the filesystem. | no | yes |
 | `reflect` | Record a view of your OWN about yourself or your work, in your self-model with this user. | no | yes |
@@ -61,6 +63,7 @@ Descriptions below are the stock Deep Agents text; where they disagree with this
 | `task` | Launch an ephemeral subagent to handle a complex, multi-step task. | no | no |
 | `update_plan_text` | Propose a change to one of the user's plans: use it when the user asks you to change, add to or fix a plan, or when a plan has to change to go on. | no | no |
 | `update_schedule` | Change one of the user's scheduled tasks; pass only what changes. | no | no |
+| `update_team_knowledge` | Change a team note (by its id from search_knowledge) ONLY when the user explicitly asks you to. | no | no |
 | `write_file` | Writes content to a file. | on sensitive paths | no |
 | `write_todos` | Use this tool to create and manage a structured task list for your current work session. | no | yes |
 
@@ -77,10 +80,10 @@ Descriptions below are the stock Deep Agents text; where they disagree with this
 
 Not given to everyone:
 
-- Sub-agent `general-purpose`: only reads documents and knowledge (`get_document`, `get_knowledge_node`, `list_documents`, `search_documents`, `search_knowledge`), for the chat's owner and as the main agent would see them; no `create_schedule`, `delete_document`, `delete_schedule`, `draft_skill`, `forget_memory`, `grounding_report`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `save_document`, `save_plan`, `update_plan_text`, `update_schedule`.
+- Sub-agent `general-purpose`: only reads documents and knowledge (`get_document`, `get_knowledge_node`, `list_documents`, `search_documents`, `search_knowledge`), for the chat's owner and as the main agent would see them; no `create_schedule`, `delete_document`, `delete_schedule`, `delete_team_knowledge`, `draft_skill`, `forget_memory`, `grounding_report`, `link_views`, `list_schedules`, `list_self_model`, `note_finding`, `note_team_knowledge`, `outside_view`, `reflect`, `remember`, `run_schedule_now`, `save_document`, `save_plan`, `update_plan_text`, `update_schedule`, `update_team_knowledge`.
 - Sub-agent `researcher`: only `fetch`, `web_search`.
 - Planning tool `write_todos`: main agent only; no sub-agent gets it.
-- Unattended runs: no `delete_document`, `draft_skill`, `grounding_report`, `link_views`, `list_self_model`, `note_finding`, `outside_view`, `reflect`, no `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule`, and no `execute` (backend `filesystem` instead of `shell`).
+- Unattended runs: no `delete_document`, `delete_team_knowledge`, `draft_skill`, `grounding_report`, `link_views`, `list_self_model`, `note_finding`, `note_team_knowledge`, `outside_view`, `reflect`, `update_team_knowledge`, no `create_schedule`, `delete_schedule`, `list_schedules`, `run_schedule_now`, `update_schedule`, and no `execute` (backend `filesystem` instead of `shell`).
 
 ### Skills
 
@@ -200,4 +203,4 @@ Plans (`save_plan`): a plan is a document of kind plan that I write as a draft f
 
 Generated from the code at build time. If this disagrees with the code, the code is right; tell the owner the sheet is stale.
 
-Content hash: `e1418f8f66ddfa65`
+Content hash: `7e1d0260ac0f8e5f`

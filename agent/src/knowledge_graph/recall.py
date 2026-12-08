@@ -28,6 +28,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from knowledge_graph import document_tools as _document_tools
 from knowledge_graph import documents as _documents
 from knowledge_graph import findings as _findings
+from knowledge_graph import team_tools as _team_tools
 from knowledge_graph.schema import (
     DELEGATE_GENERIC_NAME,
     SAID_BY_KEY,
@@ -129,6 +130,7 @@ MEMORY_CONTROL_TOOL_NAMES = (
     "remember", "forget_memory", "note_finding", "reflect", "list_self_model", "link_views",
     "outside_view", "grounding_report", "search_documents", "save_document",
     "save_plan", "update_plan_text", "list_documents", "get_document", "delete_document",
+    "note_team_knowledge", "update_team_knowledge", "delete_team_knowledge",
 )
 # The only memory/document tools a sub-agent (``general-purpose``) is given: read-only, exact
 # names. They act for the chat's owner through the same ContextVars as the main agent's
@@ -478,6 +480,7 @@ async def search_memory(
     store: Any = None,
     embedder: Optional[Callable[[str], List[float]]] = None,
     include_findings: bool = True,
+    include_team: bool = True,
 ) -> str:
     """Search memory and return readable text. Never raises.
 
@@ -592,6 +595,9 @@ async def search_memory(
             )
         if embedding is not None and user_id and include_findings:
             lines.extend(await _finding_lines(store, user_id, embedding, top_k, min_sim, seen))
+        if embedding is not None and user_id and include_team:
+            # Team notes of the teams the caller belongs to RIGHT NOW (own labelled section)
+            lines.extend(await _team_tools.team_lines(store, user_id, embedding, top_k, min_sim, seen))
         lines.extend(entity_block)
         if embedding is not None and user_id:
             lines.extend(await _self_lines(store, user_id, embedding, top_k, min_sim, seen))
@@ -648,6 +654,8 @@ async def get_memory_node(
             return f"Error: node '{node_id}' not found."
         ns = str(node.get("namespace"))
         owner = node.get("user_id")
+        if node.get("team_id"):  # a team note: members of its team only, never anyone else
+            return await _team_tools.team_node_text(store, node, user_id)
         if ns in ("persona", "self") and (not user_id or owner != user_id):
             return f"Error: node '{node_id}' not found."  # another user's (or no user's)
         conversation = ns == "domain" and is_conversation_provenance(
@@ -2354,6 +2362,33 @@ def build_memory_tools(
             embedder=embedder or _default_embedder(),
         )
 
+    async def _team_gate_args() -> Dict[str, Any]:
+        user_id = CURRENT_USER_ID.get()
+        thread_id = CURRENT_THREAD_ID.get()
+        st = store or _default_store()
+        return {
+            "user_id": user_id, "thread_id": thread_id, "store": st,
+            "allowed": bool(CURRENT_SELF_WRITES_OK.get()) and not CURRENT_RESEARCH_TURN.get(),
+            "delegate": bool(user_id) and await _is_delegate_chat(st, thread_id),
+        }
+
+    async def note_team_knowledge(team: str, title: str, text: str, sources: str = "") -> str:
+        return await _team_tools.note_team_knowledge_memory(
+            team, title, text, sources, embedder=embedder or _default_embedder(),
+            **await _team_gate_args(),
+        )
+
+    async def update_team_knowledge(
+        note_id: str, title: str = "", text: str = "", sources: str = ""
+    ) -> str:
+        return await _team_tools.update_team_knowledge_memory(
+            note_id, title, text, sources, embedder=embedder or _default_embedder(),
+            **await _team_gate_args(),
+        )
+
+    async def delete_team_knowledge(note_id: str) -> str:
+        return await _team_tools.delete_team_knowledge_memory(note_id, **await _team_gate_args())
+
     async def search_documents(
         query: str, top_k: int = 6, collection: str = "", include_generated: bool = False
     ) -> str:
@@ -2586,6 +2621,13 @@ def build_memory_tools(
                 description=NOTE_FINDING_DESCRIPTION,
             )
         )
+        # Team knowledge is written only on the user's explicit request, in attended runs.
+        for fn, name, desc in (
+            (note_team_knowledge, "note_team_knowledge", _team_tools.NOTE_TEAM_KNOWLEDGE_DESCRIPTION),
+            (update_team_knowledge, "update_team_knowledge", _team_tools.UPDATE_TEAM_KNOWLEDGE_DESCRIPTION),
+            (delete_team_knowledge, "delete_team_knowledge", _team_tools.DELETE_TEAM_KNOWLEDGE_DESCRIPTION),
+        ):
+            tools.append(StructuredTool.from_function(coroutine=fn, name=name, description=desc))
     if reflect:
         # a draft needs a user to review it: never in an unattended run
         from sparky.skills.drafts import DRAFT_SKILL_DESCRIPTION

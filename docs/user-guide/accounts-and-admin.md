@@ -51,7 +51,7 @@ A role is a named set of permissions. Two built-in site roles exist: `admin` (ev
 | `system.view` | See system information, logs and the tool cache |
 | `audit.view` | See the audit log |
 
-Team roles (`owner`, `admin`, `member`) and their `team.*` permissions are defined but not enforced yet. Built-in roles cannot be deleted or renamed, and a role that users still hold cannot be deleted. The server refuses any change that would leave no active `admin`: removing the role from, deactivating or deleting the last one. The role API is `GET /api/admin/permissions` and `GET/POST/PATCH/DELETE /api/admin/roles`; `GET /api/auth/me` returns your `permissions`. Nobody, an admin included, can see or edit another user's self-model: it is private to each user (see [Brain: Forget](brain.md#forget)). A user's data is private to them: other users, admins included, cannot read their chats through the API.
+Team roles (`owner`, `admin`, `member`) and their `team.*` permissions apply inside each team (see [Teams](#teams)). Built-in roles cannot be deleted or renamed, and a role that users still hold cannot be deleted. The server refuses any change that would leave no active `admin`: removing the role from, deactivating or deleting the last one. The role API is `GET /api/admin/permissions` and `GET/POST/PATCH/DELETE /api/admin/roles`; `GET /api/auth/me` returns your `permissions`. Nobody, an admin included, can see or edit another user's self-model: it is private to each user (see [Brain: Forget](brain.md#forget)). A user's data is private to them: other users, admins included, cannot read their chats through the API.
 
 ## Teams
 
@@ -75,7 +75,9 @@ Who may create teams is a server setting: **Everyone** (the default) or **Admins
 
 ### What a team shares
 
-On a team's page, the **Documents**, **Skills** and **MCP servers** tabs show what the team shares. Every member can read them. Changing them needs **team.documents.write**, **team.skills.manage** or **team.mcp.manage**. What you can see follows your membership, so joining, leaving, being removed or the team being deleted changes your documents, skills and tools straight away. Deleting a team deletes everything it shares. See [Documents](documents.md#team-documents), [Skills](skills.md#team-skills) and [Settings](settings.md#tools).
+On a team's page, the **Documents**, **Skills**, **MCP servers** and **Knowledge** tabs show what the team shares. Every member can read them. Changing them needs **team.documents.write**, **team.skills.manage** or **team.mcp.manage**. What you can see follows your membership, so joining, leaving, being removed or the team being deleted changes your documents, skills and tools straight away. Deleting a team deletes everything it shares. See [Documents](documents.md#team-documents), [Skills](skills.md#team-skills) and [Settings](settings.md#tools).
+
+**Knowledge** holds short notes for the team. Every member can read and search them, Sparky uses them as background in members' chats (naming the team and the author), and **team.knowledge.write** adds, edits and deletes them. A note is only ever added on purpose: from this tab, or when someone with that permission asks Sparky in a live chat to "save this for the team". Sparky never adds one by itself and never copies what it privately remembers about you into one; your own private memory is not visible to your teammates. Someone who is not a member, a server admin included, cannot read the notes. If the author's account is deleted, the note stays and shows "deleted user".
 
 ## Invitations
 

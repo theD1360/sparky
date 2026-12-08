@@ -3,6 +3,10 @@ import {
   createDocumentCollection,
   deleteDocumentCollection,
   createTeamMcpServer,
+  createTeamNote,
+  deleteTeamNote,
+  fetchTeamKnowledge,
+  updateTeamNote,
   deleteTeamMcpServer,
   deleteTeamSkill,
   fetchTeamCollections,
@@ -60,6 +64,16 @@ export function useTeamMcpServers(teamId, options) {
   return { ...query, servers: (query.data && query.data.servers) || EMPTY };
 }
 
+/** `{ notes, canWrite }`: the team's notes (search with `q`). Members only: anyone else gets an error. */
+export function useTeamKnowledge(teamId, q = '', options) {
+  const query = useShared(teamId, `knowledge:${q}`, () => fetchTeamKnowledge(teamId, q), options);
+  return {
+    ...query,
+    notes: (query.data && Array.isArray(query.data.notes) && query.data.notes) || EMPTY,
+    canWrite: Boolean(query.data && query.data.can_write),
+  };
+}
+
 /** Every change refetches what the team shares, the user's own skills / tools / documents (a team's content reaches them too). */
 function useSharedMutation(mutationFn) {
   const queryClient = useQueryClient();
@@ -113,3 +127,22 @@ export const useDeleteTeamCollection = () => {
       ]),
   });
 };
+
+/** Notes change what members see on the brain map too, so it is refetched with the team's data. */
+function useNoteMutation(mutationFn) {
+  const queryClient = useQueryClient();
+  const { userId } = useUserId();
+  return useMutation({
+    mutationFn,
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.teams(userId) }),
+        queryClient.invalidateQueries({ queryKey: qk.brain(userId) }),
+      ]),
+  });
+}
+
+/** mutateAsync({ teamId, body: { title, text, sources? } }) */
+export const useCreateTeamNote = () => useNoteMutation(({ teamId, body }) => createTeamNote(teamId, body));
+export const useUpdateTeamNote = () => useNoteMutation(({ teamId, noteId, body }) => updateTeamNote(teamId, noteId, body));
+export const useDeleteTeamNote = () => useNoteMutation(({ teamId, noteId }) => deleteTeamNote(teamId, noteId));

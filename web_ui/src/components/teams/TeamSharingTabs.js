@@ -17,10 +17,15 @@ import {
 } from '@mui/material';
 import { Add as AddIcon, Delete as DeleteIcon, ExpandMore as ExpandMoreIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../common';
+import { safeHttpUrl } from '../../utils/brain';
 import { announce } from '../chat/announce';
 import {
   useCreateTeamCollection,
   useCreateTeamMcpServer,
+  useCreateTeamNote,
+  useDeleteTeamNote,
+  useTeamKnowledge,
+  useUpdateTeamNote,
   useDeleteTeamCollection,
   useDeleteTeamMcpServer,
   useDeleteTeamSkill,
@@ -512,6 +517,154 @@ export function TeamMcpTab({ teamId, teamName, canManage }) {
         title={toDelete ? `Remove ${toDelete.name}?` : 'Remove server?'}
         message={`Its tools disappear for everyone in ${teamName}.`}
         confirmLabel="Remove"
+        destructive
+        busy={remove.isPending}
+        onConfirm={handleDelete}
+        onClose={() => setToDelete(null)}
+      />
+    </Box>
+  );
+}
+
+// -- knowledge -------------------------------------------------------------------------------
+
+const noteDate = (iso) => (iso ? new Date(iso).toLocaleDateString() : '');
+
+/** Add or edit one team note. */
+export function TeamNoteDialog({ open, note, teamId, teamName, onClose }) {
+  const create = useCreateTeamNote();
+  const update = useUpdateTeamNote();
+  const [form, setForm] = useState({ title: '', text: '' });
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (open) {
+      setForm({ title: note ? note.title : '', text: note ? note.text : '' });
+      setError('');
+    }
+  }, [open, note]);
+  const busy = create.isPending || update.isPending;
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const handleSave = async () => {
+    setError('');
+    const body = { title: form.title.trim(), text: form.text.trim() };
+    try {
+      if (note) await update.mutateAsync({ teamId, noteId: note.id, body });
+      else await create.mutateAsync({ teamId, body });
+      announce(note ? 'Note saved' : 'Note added');
+      onClose();
+    } catch (e) {
+      setError(errorText(e, 'Could not save the note'));
+    }
+  };
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
+      <DialogTitle>{note ? 'Edit note' : 'Add a note for the team'}</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2} sx={{ pt: 1 }}>
+          <Typography sx={{ fontSize: 13, color: 'text.muted' }}>
+            {`Every member of ${teamName} can read this, and Sparky can use it in their chats. Do not put private details or secrets here.`}
+          </Typography>
+          <TextField label="Title" required value={form.title} onChange={set('title')} inputProps={{ maxLength: 200 }} fullWidth />
+          <TextField label="Note" required multiline minRows={4} value={form.text} onChange={set('text')} inputProps={{ maxLength: 2000 }} fullWidth />
+          {error ? <Alert severity="error">{error}</Alert> : null}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button variant="contained" onClick={handleSave} disabled={busy || !form.title.trim() || !form.text.trim()}>
+          Save
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+/** The team's knowledge: notes every member can read and Sparky can use; team.knowledge.write adds, edits and deletes them. */
+export function TeamKnowledgeTab({ teamId, teamName, canWrite: canWriteProp }) {
+  const [search, setSearch] = useState('');
+  const query = useTeamKnowledge(teamId, search.trim());
+  const remove = useDeleteTeamNote();
+  const [dialog, setDialog] = useState({ open: false, note: null });
+  const [toDelete, setToDelete] = useState(null);
+  const [message, setMessage] = useState(null);
+  const canWrite = canWriteProp !== undefined ? canWriteProp : query.canWrite;
+
+  const handleDelete = async () => {
+    const n = toDelete;
+    setMessage(null);
+    try {
+      await remove.mutateAsync({ teamId, noteId: n.id });
+      announce(`${n.title} deleted`);
+    } catch (e) {
+      setMessage(errorText(e, 'Could not delete the note'));
+    }
+    setToDelete(null);
+  };
+
+  return (
+    <Box>
+      <Intro>
+        Notes the team keeps for itself. Every member can read and search them, and Sparky uses them as background in members&apos; chats, with the team and the
+        author named. They never include anyone&apos;s private memory. Sparky only adds a note when someone with the permission asks it to.
+      </Intro>
+      {!canWrite ? <ReadOnlyNote what="the team's notes" permission="team.knowledge.write" /> : null}
+      {message ? (
+        <Alert severity="error" sx={{ mb: 1 }} onClose={() => setMessage(null)}>
+          {message}
+        </Alert>
+      ) : null}
+      <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2, alignItems: 'center' }}>
+        <TextField size="small" label="Search notes" value={search} onChange={(e) => setSearch(e.target.value)} />
+        {canWrite ? (
+          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setDialog({ open: true, note: null })}>
+            Add note
+          </Button>
+        ) : null}
+      </Box>
+      {query.isError && query.data === undefined ? (
+        <LoadError error={query.error} fallback="Failed to load the team knowledge" onRetry={() => query.refetch()} />
+      ) : query.isLoading ? (
+        <Loading label="Loading team knowledge" />
+      ) : query.notes.length === 0 ? (
+        <Typography sx={{ fontSize: 14, color: 'text.muted', py: 2 }}>
+          {search.trim() ? 'No notes match your search.' : 'This team has no notes yet.'}
+        </Typography>
+      ) : (
+        <List label="Team notes">
+          {query.notes.map((n, i) => (
+            <Row key={n.id} last={i === query.notes.length - 1}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography sx={{ fontSize: 15, fontWeight: 500 }}>{n.title}</Typography>
+                <Typography sx={{ fontSize: 14, whiteSpace: 'pre-wrap' }}>{n.text}</Typography>
+                <Typography sx={{ fontSize: 12, color: 'text.muted' }}>{`By ${n.author} · ${noteDate(n.updated_at)}`}</Typography>
+                {(n.sources || []).map((u) => ({ u, href: safeHttpUrl(u) })).filter((x) => x.href).map((x) => (
+                  <Typography key={x.href} component="a" href={x.href} target="_blank" rel="noopener noreferrer" sx={{ display: 'block', fontSize: 12, overflowWrap: 'anywhere' }}>
+                    {x.href}
+                  </Typography>
+                ))}
+              </Box>
+              {canWrite ? (
+                <>
+                  <Button size="small" onClick={() => setDialog({ open: true, note: n })} aria-label={`Edit ${n.title}`}>
+                    Edit
+                  </Button>
+                  <IconButton size="small" aria-label={`Delete ${n.title}`} onClick={() => setToDelete(n)}>
+                    <DeleteIcon fontSize="small" />
+                  </IconButton>
+                </>
+              ) : null}
+            </Row>
+          ))}
+        </List>
+      )}
+      <TeamNoteDialog open={dialog.open} note={dialog.note} teamId={teamId} teamName={teamName} onClose={() => setDialog((d) => ({ ...d, open: false }))} />
+      <ConfirmDialog
+        open={Boolean(toDelete)}
+        title={toDelete ? `Delete ${toDelete.title}?` : 'Delete note?'}
+        message={`The note is removed for everyone in ${teamName}. This can't be undone.`}
+        confirmLabel="Delete"
         destructive
         busy={remove.isPending}
         onConfirm={handleDelete}

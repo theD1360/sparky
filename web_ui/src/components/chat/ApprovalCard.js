@@ -21,6 +21,7 @@ const KIND = {
   shell: { one: 'a command', many: 'commands', label: 'Shell command' },
   file: { one: 'a file change', many: 'file changes', label: 'File change' },
   document: { one: 'a document deletion', many: 'document deletions', label: 'Delete document' },
+  team_note: { one: 'a change to the team notes', many: 'changes to the team notes', label: 'Team note' },
   git: { one: 'a git action', many: 'git actions', label: 'Git action' },
   other: { one: 'an action', many: 'actions', label: 'Action' },
 };

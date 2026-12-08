@@ -9,7 +9,7 @@ import { qk } from './keys';
  * invalidates everything after each WebSocket reconnect (see App.js).
  */
 
-export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run', 'team', 'team_member', 'invite', 'team_collection', 'team_skill', 'team_mcp_server'];
+export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run', 'team', 'team_member', 'invite', 'team_collection', 'team_skill', 'team_mcp_server', 'team_knowledge'];
 export const ACTIONS = ['created', 'updated', 'deleted', 'archived', 'unarchived', 'reloaded'];
 
 /** A burst of `knowledge` events (one chat can write many facts) refetches the brain map once. */
@@ -85,6 +85,10 @@ export function invalidationsFor(event, { userId } = {}) {
       break;
     case 'team_mcp_server':
       if (userId) keys.push(qk.userMcpServers(userId), qk.teams(userId));
+      break;
+    case 'team_knowledge':
+      // A team's notes: its Knowledge tab, and the brain map and search that show them.
+      if (userId) keys.push(qk.teams(userId), qk.brain(userId));
       break;
     case 'env':
       keys.push(qk.admin.env());

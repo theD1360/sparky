@@ -23,6 +23,7 @@ from knowledge_graph import claims as _claims
 from knowledge_graph import document_catalog as _document_catalog
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph import relevance as _relevance
+from knowledge_graph.team_notes import TeamNotesMixin
 from knowledge_graph.summaries import adds_information
 from knowledge_graph.schema import (
     ABOUT_RELATION,
@@ -373,7 +374,7 @@ class CollectionNameTaken(ValueError):
     """The user already has a document collection with this name."""
 
 
-class KGStore:
+class KGStore(TeamNotesMixin):
     """Persistence operations for kg_nodes and kg_edges."""
 
     def __init__(self, db_manager: Any, redis_client: Any = None):
@@ -477,6 +478,7 @@ class KGStore:
             FROM kg_nodes
             WHERE namespace = CAST(:namespace AS kg_namespace)
               AND embedding IS NOT NULL
+              AND team_id IS NULL
               AND {scope}
               {type_filter}
               AND 1 - (embedding <=> CAST(:embedding AS vector)) > :threshold
@@ -1301,6 +1303,7 @@ class KGStore:
             FROM kg_nodes n
             WHERE n.namespace = CAST(:namespace AS kg_namespace)
               AND n.embedding IS NOT NULL AND {scope}
+              AND n.team_id IS NULL
               AND n.node_type = ANY(:types)
               AND NOT (n.id::text = ANY(:exclude))
               {link}
@@ -1523,7 +1526,7 @@ class KGStore:
     ) -> Optional[Dict[str, Any]]:
         sql = text(
             """
-            SELECT id, namespace, node_type, label, summary, provenance, user_id,
+            SELECT id, namespace, node_type, label, summary, provenance, user_id, team_id,
                    created_at, updated_at, embedding IS NOT NULL AS has_embedding
             FROM kg_nodes WHERE id = :id
             """
@@ -1540,7 +1543,7 @@ class KGStore:
             """
             SELECT id, namespace, node_type, label, summary
             FROM kg_nodes
-            WHERE embedding IS NULL AND node_type <> 'user'
+            WHERE embedding IS NULL AND node_type <> 'user' AND team_id IS NULL
             ORDER BY created_at
             LIMIT :limit
             """
@@ -1553,7 +1556,7 @@ class KGStore:
         """Number of embeddable nodes (not user anchors) with a NULL embedding."""
         sql = text(
             "SELECT count(*) FROM kg_nodes "
-            "WHERE embedding IS NULL AND node_type <> 'user'"
+            "WHERE embedding IS NULL AND node_type <> 'user' AND team_id IS NULL"
         )
         async with self.session(session) as s:
             return int((await s.execute(sql)).scalar() or 0)
@@ -2032,7 +2035,7 @@ class KGStore:
                         text(
                             "SELECT id, CAST(namespace AS text) AS namespace, node_type, "
                             "label, summary, provenance FROM kg_nodes "
-                            "WHERE id = ANY(:ids)"
+                            "WHERE id = ANY(:ids) AND team_id IS NULL"
                         ),
                         {"ids": [keep["id"], dup["id"]]},
                     )
@@ -2113,6 +2116,16 @@ class KGStore:
     async def _merge_group(
         self, session: Any, anchor: Dict[str, Any], dups: List[Dict[str, Any]]
     ) -> None:
+        # A team note is never merged into anything, nor anything into it (whatever the
+        # caller, judge or maintenance job decided).
+        in_team = (
+            await session.execute(
+                text("SELECT count(*) FROM kg_nodes WHERE id = ANY(:ids) AND team_id IS NOT NULL"),
+                {"ids": [anchor["id"]] + [d["id"] for d in dups]},
+            )
+        ).scalar_one()
+        if int(in_team):
+            raise ValueError("team notes are never merged")
         prov = dict(anchor.get("provenance") or {})
         summary = anchor.get("summary") or ""
         for dup in dups:
@@ -3923,6 +3936,9 @@ class KGStore:
             "sources_cap": SOURCES_CAP,
         }
         async with self.session(session) as s:
+            # A team note is only ever linked to notes of its own team (the DB trigger is the
+            # backstop; this check gives the readable error first).
+            await self.check_edge_teams(source_id, target_id, session=s)
             row = (await s.execute(sql, params)).mappings().one()
         return {
             "id": row["id"],

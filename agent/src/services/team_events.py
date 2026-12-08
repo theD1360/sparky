@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 TEAM_COLLECTION = "team_collection"
 TEAM_SKILL = "team_skill"
 TEAM_MCP_SERVER = "team_mcp_server"
+TEAM_KNOWLEDGE = "team_knowledge"
 
 
 async def member_ids(team_id: str) -> list:

@@ -69,6 +69,7 @@ from servers.chat.routes import (
     brain_router,
     roles_router,
     teams_router,
+    team_knowledge_router,
     team_sharing_router,
     admin_teams_router,
     invites_router,
@@ -1332,6 +1333,7 @@ app.include_router(user_management_router)
 app.include_router(roles_router)
 app.include_router(teams_router)
 app.include_router(team_sharing_router)
+app.include_router(team_knowledge_router)
 app.include_router(admin_teams_router)
 app.include_router(invites_router)
 app.include_router(oauth_apps_router)

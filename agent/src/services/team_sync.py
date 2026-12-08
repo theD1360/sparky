@@ -61,6 +61,13 @@ async def membership_changed(
 
         for uid in ids:
             await asyncio.to_thread(document_catalog.invalidate_catalog, uid)
+        try:  # team notes shown on the cached brain map and the per-turn knowledge
+            from knowledge_graph.brain import invalidate_brain_cache
+
+            for uid in ids:
+                await asyncio.to_thread(invalidate_brain_cache, uid)
+        except Exception:
+            logger.debug("brain cache not invalidated", exc_info=True)
         try:
             from sparky.skills.service import get_service
 
