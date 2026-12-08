@@ -201,12 +201,20 @@ def assign_role(
         user_obj = await _resolve_user(service, username_or_email)
         if not user_obj:
             return None, False
-        success = await service.assign_role(user_obj.id, role)
+        from services.permissions import find_site_role
+
+        site_role = await find_site_role(service.db, role)
+        if site_role is None:
+            return user_obj, "no_role"
+        success = await service.assign_role(user_obj.id, site_role.name)
         return user_obj, success
 
     user_obj, success = run_async(_with_user_service(_assign))
     if not user_obj:
         logger.error(f"User not found: {username_or_email}")
+        raise typer.Exit(1)
+    if success == "no_role":
+        logger.error(f"Role '{role}' does not exist (create it in Admin > Roles first)")
         raise typer.Exit(1)
     if not success:
         logger.error(f"Failed to assign role '{role}' to {user_obj.username}")

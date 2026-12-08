@@ -212,7 +212,12 @@ def admin_client():
     app.dependency_overrides[get_db] = _db
     app.dependency_overrides[get_current_user] = lambda: MagicMock(id="root", is_active=True)
     svc = MagicMock(get_user_roles=AsyncMock(return_value=["admin"]))
-    with patch("services.user_management_service.UserManagementService", return_value=svc):
+    from services.permissions import ALL_SITE_PERMISSIONS
+
+    with patch("services.user_management_service.UserManagementService", return_value=svc), patch(
+        "services.permissions.resolve_site_permissions",
+        new=AsyncMock(return_value=set(ALL_SITE_PERMISSIONS)),
+    ):
         yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -327,7 +332,16 @@ def um_client(admin_client):
     svc.delete_user = AsyncMock(return_value=True)
     svc.assign_role = AsyncMock(return_value=True)
     svc.remove_role = AsyncMock(return_value=True)
+    svc.is_active_admin = AsyncMock(return_value=False)
+    svc.count_other_active_admins = AsyncMock(return_value=1)
     with patch("servers.chat.routes.user_management.UserManagementService", return_value=svc), patch(
+        "servers.chat.routes.user_management.ensure_can_grant", new=AsyncMock()
+    ), patch(
+        "servers.chat.routes.user_management.ensure_can_manage", new=AsyncMock()
+    ), patch(
+        "servers.chat.routes.user_management._canonical_site_roles",
+        new=AsyncMock(side_effect=lambda db, names: list(names)),
+    ), patch(
         "servers.chat.routes.user_management._list_chat_ids", new=AsyncMock(return_value=[])
     ), patch("servers.chat.routes.user_management._purge_deleted_user", new=AsyncMock()), patch(
         "services.user_management_service.UserManagementService", return_value=svc

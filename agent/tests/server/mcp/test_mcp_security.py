@@ -23,7 +23,7 @@ from servers.chat.mcp.tooling import mcp_tool
 pytestmark = pytest.mark.integration
 
 
-@mcp_tool(scope="admin", admin=True, name="test_admin_ping", read_only=True)
+@mcp_tool(scope="admin", permission="mcp.manage", name="test_admin_ping", read_only=True)
 async def _test_admin_ping() -> dict[str, Any]:
     return {"pong": True}
 

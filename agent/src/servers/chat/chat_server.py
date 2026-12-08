@@ -67,6 +67,7 @@ from servers.chat.routes import (
     skills_router,
     attachments_router,
     brain_router,
+    roles_router,
     user_management_router,
     user_router,
 )
@@ -1299,6 +1300,7 @@ app.include_router(user_router)
 app.include_router(chats_router)
 app.include_router(admin_router)
 app.include_router(user_management_router)
+app.include_router(roles_router)
 app.include_router(oauth_apps_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(self_model_router)

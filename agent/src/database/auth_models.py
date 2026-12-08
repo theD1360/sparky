@@ -178,6 +178,26 @@ class UserRole(Base):
         }
 
 
+class Role(Base):
+    """A named bundle of permissions. ``user_roles.role`` holds the *name* of a site role."""
+
+    __tablename__ = "roles"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String, nullable=False)
+    description = Column(String, nullable=False, default="", server_default="")
+    scope = Column(String, nullable=False)  # 'site' | 'team'
+    builtin = Column(Boolean, nullable=False, default=False, server_default="false")
+    permissions = Column(JSON, nullable=False, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    def __repr__(self) -> str:
+        return f"<Role(scope='{self.scope}', name='{self.name}')>"
+
+
 class UserSession(Base):
     """User session model for tracking active sessions and token revocation.
 

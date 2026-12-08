@@ -10,6 +10,7 @@ from .health import router as health_router
 from .models import router as models_router
 from .oauth_apps import router as oauth_apps_router
 from .prompts import router as prompts_router
+from .roles import router as roles_router
 from .resources import router as resources_router
 from .scheduled_tasks import router as scheduled_tasks_router
 from .self_model import router as self_model_router
@@ -26,6 +27,7 @@ __all__ = [
     "admin_router",
     "auth_router",
     "user_management_router",
+    "roles_router",
     "models_router",
     "oauth_apps_router",
     "scheduled_tasks_router",

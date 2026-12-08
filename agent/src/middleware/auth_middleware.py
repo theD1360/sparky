@@ -4,7 +4,7 @@ import logging
 from functools import wraps
 from typing import AsyncGenerator, Callable, List, Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -147,8 +147,33 @@ def require_roles(*required_roles: str):
     return decorator
 
 
+def require_permission(*permissions: str):
+    """Dependency factory: the user must hold every one of the site ``permissions``.
+
+    Returns the current active user. Permissions are resolved once per request.
+    """
+    from services.permissions import request_permissions
+
+    async def dependency(
+        request: Request,
+        current_user: "User" = Depends(get_current_active_user),  # type: ignore
+        db: AsyncSession = Depends(get_db),
+    ) -> "User":  # type: ignore
+        granted = await request_permissions(request, db, current_user.id)
+        missing = [p for p in permissions if p not in granted]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient permissions. Required: {', '.join(permissions)}",
+            )
+        return current_user
+
+    dependency.required_permissions = tuple(permissions)  # type: ignore[attr-defined]
+    return dependency
+
+
 def require_admin(func: Callable) -> Callable:
-    """Decorator to require admin role for a route.
+    """Decorator to require the built-in admin role for a route.
 
     Args:
         func: Route function to protect

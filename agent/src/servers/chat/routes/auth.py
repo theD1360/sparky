@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
 
 from database.auth_models import User
@@ -87,11 +87,17 @@ class UserResponse(BaseModel):
     is_active: bool
     is_verified: bool
     roles: list[str]
+    permissions: list[str] = []  # effective site permissions
     created_at: Optional[str] = None  # ISO 8601, null when unknown
     last_login: Optional[str] = None  # ISO 8601, null if the user never logged in
 
     @classmethod
-    async def from_user(cls, user: User, user_service: UserManagementService) -> "UserResponse":
+    async def from_user(
+        cls,
+        user: User,
+        user_service: UserManagementService,
+        permissions: Optional[list[str]] = None,
+    ) -> "UserResponse":
         """Create UserResponse from User model."""
         roles = await user_service.get_user_roles(user.id)
         return cls(
@@ -101,6 +107,7 @@ class UserResponse(BaseModel):
             is_active=user.is_active,
             is_verified=user.is_verified,
             roles=roles,
+            permissions=sorted(permissions or []),
             created_at=_iso_utc(user.created_at),
             last_login=_iso_utc(user.last_login),
         )
@@ -304,6 +311,7 @@ async def logout(
 
 @router.get("/me", response_model=UserResponse)
 async def get_current_user_info(
+    request: Request,
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -316,8 +324,11 @@ async def get_current_user_info(
     Returns:
         Current user information
     """
+    from services.permissions import request_permissions
+
     user_service = UserManagementService(db)
-    return await UserResponse.from_user(current_user, user_service)
+    permissions = await request_permissions(request, db, current_user.id)
+    return await UserResponse.from_user(current_user, user_service, permissions)
 
 
 @router.post("/change-password")

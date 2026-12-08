@@ -114,6 +114,7 @@ class Principal:
     scopes: List[str]
     client_id: str
     client_name: Optional[str] = None
+    permissions: List[str] = field(default_factory=list)
 
     @property
     def is_admin(self) -> bool:
@@ -164,7 +165,7 @@ async def _client_name(client_id: str) -> Optional[str]:
 def mcp_tool(
     *,
     scope: str,
-    admin: bool = False,
+    permission: Optional[str] = None,
     name: Optional[str] = None,
     title: Optional[str] = None,
     description: Optional[str] = None,
@@ -174,7 +175,7 @@ def mcp_tool(
     open_world: bool = False,
     send_rate: bool = False,
 ):
-    """Register an audited MCP tool that needs ``scope`` (and the admin role if ``admin``)."""
+    """Register an audited MCP tool that needs ``scope`` (and the site ``permission``, if given)."""
     if scope not in config.SCOPES:
         raise ValueError(f"unknown scope {scope!r}")
 
@@ -198,23 +199,26 @@ def mcp_tool(
                 if state is None or not state.is_active:
                     denied_reason = "account inactive"
                 else:
-                    # Role re-check on every call: a demoted user loses scopes at once.
-                    effective = set(token.scopes) & config.allowed_scopes_for_roles(
-                        state.roles
+                    # Permission re-check on every call: a demoted user loses scopes at once.
+                    effective = set(token.scopes) & config.allowed_scopes_for_permissions(
+                        state.permissions
                     )
                     if scope not in effective:
                         denied_reason = f"missing scope {scope}"
-                    elif admin and not (
-                        "admin" in state.roles
+                    elif permission and not (
+                        permission in state.permissions
                         and config.ADMIN_SCOPE in effective
                         and config.admin_tools_enabled()
                     ):
-                        denied_reason = "admin role, admin scope and admin tools enabled required"
+                        denied_reason = (
+                            f"permission {permission}, admin scope and admin tools enabled required"
+                        )
                     else:
                         principal_obj = Principal(
                             user_id=state.user_id,
                             username=state.username,
                             roles=state.roles,
+                            permissions=state.permissions,
                             scopes=sorted(effective),
                             client_id=token.client_id,
                             client_name=await _client_name(token.client_id),
@@ -282,7 +286,7 @@ def mcp_tool(
                 title=title,
                 description=description,
                 scope=scope,
-                admin=admin,
+                admin=permission is not None,
                 annotations=ToolAnnotations(
                     title=title,
                     readOnlyHint=read_only,

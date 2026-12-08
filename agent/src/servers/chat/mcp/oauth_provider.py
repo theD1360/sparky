@@ -180,7 +180,7 @@ class OAuthProvider:
         scopes = [
             s
             for s in authorization_code.scopes
-            if s in config.allowed_scopes_for_roles(state.roles)
+            if s in config.allowed_scopes_for_permissions(state.permissions)
         ]
         issued = await store.issue_tokens(
             client_id=client.client_id,
@@ -239,7 +239,7 @@ class OAuthProvider:
         if state is None or not state.is_active:
             await store.revoke_family(row.family_id)
             raise TokenError("invalid_grant", "user is not active")
-        allowed = config.allowed_scopes_for_roles(state.roles)
+        allowed = config.allowed_scopes_for_permissions(state.permissions)
         granted = [s for s in scopes if s in row.scopes and s in allowed]
         issued = await store.issue_tokens(
             client_id=client.client_id,
@@ -290,12 +290,12 @@ class ConsentError(Exception):
         self.message = message
 
 
-async def describe_pending(pending_id: str, roles: list[str]) -> dict:
+async def describe_pending(pending_id: str, permissions: list[str]) -> dict:
     pending = await store.get_pending(pending_id)
     if pending is None:
         raise ConsentError(404, "Authorization request not found or expired")
     client = await store.load_client(pending.client_id)
-    allowed = config.allowed_scopes_for_roles(roles)
+    allowed = config.allowed_scopes_for_permissions(permissions)
     scopes = []
     for name in pending.scopes:
         info = config.SCOPES.get(name)
@@ -322,12 +322,12 @@ async def describe_pending(pending_id: str, roles: list[str]) -> dict:
 
 
 async def approve_pending(
-    pending_id: str, user_id: str, roles: list[str], scopes: list[str]
+    pending_id: str, user_id: str, permissions: list[str], scopes: list[str]
 ) -> str:
     pending = await store.get_pending(pending_id)
     if pending is None:
         raise ConsentError(404, "Authorization request not found or expired")
-    allowed = config.allowed_scopes_for_roles(roles)
+    allowed = config.allowed_scopes_for_permissions(permissions)
     chosen = list(dict.fromkeys(scopes))
     for name in chosen:
         if name not in pending.scopes:

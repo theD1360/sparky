@@ -9,7 +9,7 @@ The server is FastAPI, so it also serves its own interactive description at `/do
 ## Conventions
 
 - **Base address:** `http://localhost:8000` with Docker Compose.
-- **Authentication:** send `Authorization: Bearer <access token>`. Get a token from `POST /api/auth/login`. Routes marked *none* need no token. Routes marked *admin* need a token of a user with the `admin` role.
+- **Authentication:** send `Authorization: Bearer <access token>`. Get a token from `POST /api/auth/login`. Routes marked *none* need no token. Routes marked *admin* need a token of a user whose roles grant the matching site permission (the `admin` role has all of them).
 - **Errors:** a JSON body `{"detail": "..."}` with a status code. A resource that belongs to someone else is a `404`, not a `403`, for chats, scheduled tasks, Brain items and self-model items. A route that takes `{user_id}` returns `403` if it is not your own id.
 - **IDs:** chat ids and node ids are strings (UUIDs).
 
@@ -183,7 +183,7 @@ See [Remote MCP server](mcp-server.md).
 
 ## Admin `/api/admin`
 
-All need the `admin` role.
+Each route needs a site permission: MCP routes `mcp.manage`; env `settings.manage`; system and tool cache `system.view`; skills `skills.manage`; users `users.view` (reads) or `users.manage` (writes); roles `roles.manage`. A missing permission is `403`.
 
 | Method and path | Purpose |
 |-----------------|---------|
@@ -224,6 +224,18 @@ Server skills (folders in `SPARKY_SKILLS_DIR`) and the server-wide switches. `{s
 | `DELETE /api/admin/users/{user_id}` | Delete a user and purge their chat state, persona and private notes. |
 | `POST /api/admin/users/{user_id}/roles` | Add a role. Body `{role}`. `201`. |
 | `DELETE /api/admin/users/{user_id}/roles/{role}` | Remove a role. |
+
+Role assignment needs an existing site role (`400` otherwise). Removing the `admin` role from, deactivating or deleting the last active admin is a `409`.
+
+### Roles `/api/admin/roles`
+
+| Method and path | Purpose |
+|-----------------|---------|
+| `GET /api/admin/permissions` | The permission catalog: `{permissions: [{name, scope, description}]}`. |
+| `GET /api/admin/roles` | `{roles: [{id, name, description, scope, builtin, permissions, user_count}]}`; optional `?scope=site\|team`. |
+| `POST /api/admin/roles` | `{name, description?, scope?, permissions}`. `201`; `400` for an unknown permission or one of the wrong scope; `409` for a duplicate name. |
+| `PATCH /api/admin/roles/{id}` | Change `name`, `description`, `permissions`. Built-in roles cannot be renamed, and `admin` always keeps every permission. |
+| `DELETE /api/admin/roles/{id}` | `409` for a built-in role or one that users still hold. |
 
 ## WebSocket and the web UI
 

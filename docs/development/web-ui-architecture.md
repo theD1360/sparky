@@ -51,7 +51,7 @@ Barrel files (`index.js`) in `components/*`, `pages/`, `hooks/` and `query/` re-
 | `/tasks` | Scheduled tasks | signed in |
 | `/brain` | Brain | signed in |
 | `/oauth/consent` | OAuth consent | signed in |
-| `/admin`, `/admin/*` | Admin | signed in and `admin` role |
+| `/admin`, `/admin/*` | Admin | signed in and a site permission (`admin` role has all) |
 
 ## State
 

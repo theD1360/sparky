@@ -36,9 +36,12 @@ def api(monkeypatch, service):
     app.dependency_overrides[get_db] = _db
     client = TestClient(app)
     client.roles = ["admin"]
-    roles = MagicMock()
-    roles.get_user_roles = AsyncMock(side_effect=lambda _id: client.roles)
-    with patch("services.user_management_service.UserManagementService", return_value=roles):
+    from services.permissions import ALL_SITE_PERMISSIONS
+
+    async def _permissions(_db, _id):
+        return set(ALL_SITE_PERMISSIONS) if "admin" in client.roles else set()
+
+    with patch("services.permissions.resolve_site_permissions", new=_permissions):
         yield client
     app.dependency_overrides.clear()
 
@@ -87,16 +90,19 @@ def test_signed_out_callers_are_rejected(service, monkeypatch, method, path, bod
 
 
 def test_every_skills_admin_route_is_admin_gated():
-    """Each route is wrapped by ``@require_admin`` (the generic guard test in tests/server checks
-    the whole router too); the CALLS above exercise all of them."""
-    import inspect
-
+    """Each route depends on ``require_permission("skills.manage")`` (the generic guard test in
+    tests/server checks the whole router too); the CALLS above exercise all of them."""
     from servers.chat.routes import admin as admin_routes
 
     routes = [r for r in admin_routes.router.routes if r.path.startswith(ROOT)]
     assert len(routes) == len({(tuple(r.methods), r.path) for r in routes}) >= 8
     for r in routes:
-        assert inspect.unwrap(r.endpoint) is not r.endpoint, f"{r.path} is missing @require_admin"
+        required = [
+            d.call.required_permissions
+            for d in r.dependant.dependencies
+            if hasattr(d.call, "required_permissions")
+        ]
+        assert required == [("skills.manage",)], f"{r.path} is not gated by skills.manage"
 
 
 # -- listing and reading ------------------------------------------------------------------------

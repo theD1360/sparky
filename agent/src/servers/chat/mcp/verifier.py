@@ -33,7 +33,7 @@ async def verify_access_token(token: str) -> Optional[AccessToken]:
     if state is None or not state.is_active:
         return None
     effective = [
-        s for s in row.scopes if s in config.allowed_scopes_for_roles(state.roles)
+        s for s in row.scopes if s in config.allowed_scopes_for_permissions(state.permissions)
     ]
     try:
         await store.touch_token(row.id)

@@ -120,10 +120,11 @@ def offered_scopes() -> list[str]:
     ]
 
 
-def allowed_scopes_for_roles(roles: Iterable[str]) -> set[str]:
-    """Scopes a user with these roles can hold (granted scopes are intersected with it)."""
+def allowed_scopes_for_permissions(permissions: Iterable[str]) -> set[str]:
+    """Scopes a user with these site permissions can hold (granted scopes are intersected
+    with it). The admin scope needs at least one site permission."""
     allowed = set(offered_scopes())
-    if "admin" not in set(roles):
+    if not set(permissions):
         allowed.discard(ADMIN_SCOPE)
     return allowed
 

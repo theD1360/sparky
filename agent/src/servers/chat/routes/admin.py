@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from database.auth_models import User
 from events.resource_events import emit_resource_event
-from middleware.auth_middleware import get_current_active_user, get_db, require_admin
+from middleware.auth_middleware import get_current_active_user, get_db, require_permission
 from sqlalchemy.ext.asyncio import AsyncSession
 
 try:
@@ -196,9 +196,8 @@ async def list_mcp_servers_impl() -> Dict[str, Any]:
 
 
 @router.get("/mcp/servers")
-@require_admin
 async def list_mcp_servers(
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """List MCP servers from mcp.json (Claude Desktop format)."""
@@ -249,10 +248,9 @@ async def create_mcp_server_impl(definition_in: Dict[str, Any]) -> Dict[str, Any
 
 
 @router.post("/mcp/servers", status_code=201)
-@require_admin
 async def create_mcp_server(
     body: MCPServerDefinition,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Add a new MCP server to mcp.json and reload active toolchains."""
@@ -286,11 +284,10 @@ async def update_mcp_server_impl(
 
 
 @router.put("/mcp/servers/{server_name}")
-@require_admin
 async def update_mcp_server(
     server_name: str,
     body: MCPServerDefinition,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Update an existing MCP server definition."""
@@ -317,11 +314,10 @@ async def set_mcp_server_disabled_impl(server_name: str, disabled: bool) -> Dict
 
 
 @router.patch("/mcp/servers/{server_name}/disabled")
-@require_admin
 async def set_mcp_server_disabled(
     server_name: str,
     body: MCPServerDisableUpdate,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Enable or disable an MCP server."""
@@ -345,10 +341,9 @@ async def delete_mcp_server_impl(server_name: str) -> Dict[str, Any]:
 
 
 @router.delete("/mcp/servers/{server_name}")
-@require_admin
 async def delete_mcp_server(
     server_name: str,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Remove an MCP server from mcp.json."""
@@ -367,9 +362,8 @@ async def reload_mcp_toolchains_impl() -> Dict[str, Any]:
 
 
 @router.post("/mcp/reload")
-@require_admin
 async def reload_mcp_toolchains(
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Reload all active toolchains from the current mcp.json."""
@@ -377,9 +371,8 @@ async def reload_mcp_toolchains(
 
 
 @router.get("/tool_cache_status", response_model=CacheStatusResponse)
-@require_admin
 async def get_tool_cache_status(
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("system.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """Get status of toolchains (per-websocket)."""
@@ -419,10 +412,9 @@ async def get_tool_cache_status(
 
 
 @router.post("/servers/{server_name}/reload")
-@require_admin
 async def reload_server(
     server_name: str,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("mcp.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> ServerReloadResponse:
     """Force reload MCP toolchains for all active connections."""
@@ -473,9 +465,8 @@ def list_env_vars_impl() -> List[EnvVarInfo]:
 
 
 @router.get("/env", response_model=List[EnvVarInfo])
-@require_admin
 async def list_env_vars(
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("settings.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """List environment variables (filtered for relevant ones)."""
@@ -509,11 +500,10 @@ async def update_env_var_impl(key: str, value: str) -> Dict[str, Any]:
 
 
 @router.put("/env/{key}")
-@require_admin
 async def update_env_var(
     key: str,
     update: EnvVarUpdate,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("settings.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Update an environment variable (runtime only, not persistent)."""
@@ -526,9 +516,8 @@ async def update_env_var(
 
 
 @router.get("/system", response_model=SystemInfoResponse)
-@require_admin
 async def get_system_info(
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("system.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """Get system information and metrics."""
@@ -638,9 +627,8 @@ def _skill_write_error(exc: OSError) -> HTTPException:
 
 
 @router.get("/skills")
-@require_admin
 async def list_skills_admin(
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> list:
     svc = await _skills_service()
@@ -648,11 +636,10 @@ async def list_skills_admin(
 
 
 @router.get("/skills/{source}/{name}")
-@require_admin
 async def get_skill_admin(
     source: str,
     name: str,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     _admin_skill_source(source), _admin_skill_name(name)
@@ -664,12 +651,11 @@ async def get_skill_admin(
 
 
 @router.get("/skills/{source}/{name}/files/{path:path}")
-@require_admin
 async def get_skill_file_admin(
     source: str,
     name: str,
     path: str,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     import posixpath
@@ -691,10 +677,9 @@ async def get_skill_file_admin(
 
 
 @router.post("/skills/import")
-@require_admin
 async def import_skill_admin(
     request: Request,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     from servers.chat.routes import skills as skills_routes
@@ -720,10 +705,9 @@ async def import_skill_admin(
 
 
 @router.post("/skills", status_code=201)
-@require_admin
 async def create_skill_admin(
     request: Request,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     from servers.chat.routes import skills as skills_routes
@@ -745,11 +729,10 @@ async def create_skill_admin(
 
 
 @router.put("/skills/server/{name}")
-@require_admin
 async def update_skill_admin(
     name: str,
     body: Dict[str, Any],
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     from servers.chat.routes import skills as skills_routes
@@ -779,12 +762,11 @@ async def update_skill_admin(
 
 
 @router.patch("/skills/{source}/{name}")
-@require_admin
 async def set_skill_enabled_admin(
     source: str,
     name: str,
     body: SkillEnabledBody,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     _admin_skill_source(source), _admin_skill_name(name)
@@ -799,11 +781,10 @@ async def set_skill_enabled_admin(
 
 
 @router.delete("/skills/{source}/{name}")
-@require_admin
 async def delete_skill_admin(
     source: str,
     name: str,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("skills.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     _admin_skill_source(source), _admin_skill_name(name)

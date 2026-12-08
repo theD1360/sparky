@@ -34,13 +34,28 @@ Logging out removes the tokens from your browser. The server does not keep a rev
 - **Forgot password** is a stub. `POST /api/auth/forgot-password` always answers "If the email exists, a password reset link has been sent" and sends nothing.
 - **An admin can reset any password** from the admin page (Users, Edit) or the command line (below).
 
-### Roles
+### Roles and permissions
 
-Two roles are used: `admin` and `user`. An admin can use the admin page, manage users, and change the system MCP servers. Nobody, an admin included, can see or edit another user's self-model: it is private to each user (see [Brain: Forget](brain.md#forget)). A user can use everything else. A user's data is private to them: other users, admins included, cannot read their chats through the API.
+A role is a named set of permissions. Two built-in site roles exist: `admin` (every permission, and it cannot be edited to have fewer) and `user` (none). Admins can create more site roles with any mix of the permissions below, and give them to users. A user's permissions are the union of the permissions of all their roles.
+
+| Permission | Lets the holder |
+|---|---|
+| `users.view` | See users and their details |
+| `users.manage` | Create, edit, deactivate and delete users, and assign roles |
+| `roles.manage` | Create, edit and delete roles |
+| `teams.manage` | Manage every team |
+| `invites.manage` | Create and revoke invitations |
+| `mcp.manage` | Manage the system MCP servers |
+| `skills.manage` | Manage server skills |
+| `settings.manage` | Change environment variables and server settings |
+| `system.view` | See system information, logs and the tool cache |
+| `audit.view` | See the audit log |
+
+Team roles (`owner`, `admin`, `member`) and their `team.*` permissions are defined but not enforced yet. Built-in roles cannot be deleted or renamed, and a role that users still hold cannot be deleted. The server refuses any change that would leave no active `admin`: removing the role from, deactivating or deleting the last one. The role API is `GET /api/admin/permissions` and `GET/POST/PATCH/DELETE /api/admin/roles`; `GET /api/auth/me` returns your `permissions`. Nobody, an admin included, can see or edit another user's self-model: it is private to each user (see [Brain: Forget](brain.md#forget)). A user's data is private to them: other users, admins included, cannot read their chats through the API.
 
 ## Manage users in the web UI
 
-Admins open **Admin** from the account menu (your name at the bottom of the sidebar), or press **Ctrl+Shift+A**, then choose the **Users** tab. Admin pages need the `admin` role; a non-admin who opens them is sent away.
+Admins open **Admin** from the account menu (your name at the bottom of the sidebar), or press **Ctrl+Shift+A**, then choose the **Users** tab. Each admin route needs the matching permission (see above); the built-in `admin` role has all of them.
 
 The table lists each user with email, roles, status (Active or Inactive) and creation date. You can:
 
@@ -57,7 +72,7 @@ These commands talk to the database directly and need `SPARKY_DB_URL`. Inside Do
 sparky user list                      # --limit/-n N, --active-only
 sparky user info <username-or-email>
 sparky user set-password <username-or-email>   # prompts; or --password/-p (min 8 characters)
-sparky user assign-role <username-or-email> admin
+sparky user assign-role <username-or-email> admin   # the role must exist
 ```
 
 `set-password` does not ask for the old password. Use it to recover an account.

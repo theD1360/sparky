@@ -11,6 +11,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from middleware.auth_middleware import get_current_user, get_db
 from pydantic import BaseModel
+from services.permissions import resolve_site_permissions
 from services.user_management_service import UserManagementService
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,8 +68,8 @@ def _raise(exc: oauth_provider.ConsentError):
     raise HTTPException(status_code=exc.status, detail=exc.message)
 
 
-async def _roles(db: AsyncSession, user_id: str) -> list[str]:
-    return await UserManagementService(db).get_user_roles(user_id)
+async def _permissions(db: AsyncSession, user_id: str) -> list[str]:
+    return sorted(await resolve_site_permissions(db, user_id))
 
 
 @router.get("/pending/{pending_id}", response_model=PendingResponse)
@@ -80,7 +81,7 @@ async def get_pending(
     """Describe an authorization request so the consent page can show it."""
     try:
         return await oauth_provider.describe_pending(
-            pending_id, await _roles(db, current_user.id)
+            pending_id, await _permissions(db, current_user.id)
         )
     except oauth_provider.ConsentError as exc:
         _raise(exc)
@@ -96,7 +97,7 @@ async def approve_pending(
     """Grant the chosen scopes; returns the redirect back to the client (code + state)."""
     try:
         url = await oauth_provider.approve_pending(
-            pending_id, current_user.id, await _roles(db, current_user.id), body.scopes
+            pending_id, current_user.id, await _permissions(db, current_user.id), body.scopes
         )
     except oauth_provider.ConsentError as exc:
         _raise(exc)

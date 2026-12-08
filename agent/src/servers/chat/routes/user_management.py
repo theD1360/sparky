@@ -8,7 +8,8 @@ from pydantic import BaseModel, EmailStr
 
 from database.auth_models import User
 from events.resource_events import emit_resource_event
-from middleware.auth_middleware import get_current_active_user, get_db, require_admin
+from middleware.auth_middleware import get_current_active_user, get_db, require_permission
+from services.permissions import ensure_can_grant, ensure_can_manage
 from services.user_management_service import UserManagementService
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,6 +69,37 @@ class UserResponse(BaseModel):
         )
 
 
+LAST_ADMIN_DETAIL = (
+    "This would leave the server without an active admin. "
+    "Make another user an admin first."
+)
+
+
+async def _refuse_if_last_admin(user_service: UserManagementService, user_id: str) -> None:
+    """409 when ``user_id`` is the only active holder of the built-in admin role."""
+    if await user_service.is_active_admin(user_id) and not await (
+        user_service.count_other_active_admins(user_id)
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LAST_ADMIN_DETAIL)
+
+
+async def _canonical_site_roles(db: AsyncSession, names: List[str]) -> List[str]:
+    """Existing site role names for ``names`` (400 for one that does not exist)."""
+    from services.permissions import find_site_role
+
+    out: List[str] = []
+    for name in names:
+        role = await find_site_role(db, name)
+        if role is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Role '{name}' does not exist",
+            )
+        if role.name not in out:
+            out.append(role.name)
+    return out
+
+
 class AssignRoleRequest(BaseModel):
     """Assign role request model."""
 
@@ -75,12 +107,11 @@ class AssignRoleRequest(BaseModel):
 
 
 @router.get("", response_model=List[UserResponse])
-@require_admin
 async def list_users(
     limit: int = 100,
     offset: int = 0,
     is_active: Optional[bool] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("users.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """List all users (admin only).
@@ -101,10 +132,9 @@ async def list_users(
 
 
 @router.get("/{user_id}", response_model=UserResponse)
-@require_admin
 async def get_user(
     user_id: str,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("users.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """Get user by ID (admin only).
@@ -133,10 +163,9 @@ async def get_user(
 
 
 @router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-@require_admin
 async def create_user(
     request: CreateUserRequest,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new user (admin only).
@@ -153,13 +182,15 @@ async def create_user(
         HTTPException: If creation fails
     """
     user_service = UserManagementService(db)
+    roles = await _canonical_site_roles(db, request.roles)
+    await ensure_can_grant(db, current_user.id, roles)
     user = await user_service.create_user(
         username=request.username,
         email=request.email,
         password=request.password,
         is_active=request.is_active,
         is_verified=request.is_verified,
-        roles=request.roles,
+        roles=roles,
     )
 
     if not user:
@@ -173,11 +204,10 @@ async def create_user(
 
 
 @router.put("/{user_id}", response_model=UserResponse)
-@require_admin
 async def update_user(
     user_id: str,
     request: UpdateUserRequest,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Update user information (admin only).
@@ -195,6 +225,9 @@ async def update_user(
         HTTPException: If user not found or update fails
     """
     user_service = UserManagementService(db)
+    await ensure_can_manage(db, current_user.id, user_id)
+    if request.is_active is False:
+        await _refuse_if_last_admin(user_service, user_id)
 
     # Build update kwargs
     update_kwargs = {}
@@ -293,10 +326,9 @@ async def _purge_deleted_user(user_id: str, chat_ids: List[str]) -> None:
 
 
 @router.delete("/{user_id}")
-@require_admin
 async def delete_user(
     user_id: str,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete a user (admin only).
@@ -313,6 +345,8 @@ async def delete_user(
         HTTPException: If user not found
     """
     user_service = UserManagementService(db)
+    await ensure_can_manage(db, current_user.id, user_id)
+    await _refuse_if_last_admin(user_service, user_id)
     chat_ids = await _list_chat_ids(user_id)
     await _cancel_user_turns(user_id)
     success = await user_service.delete_user(user_id)
@@ -330,11 +364,10 @@ async def delete_user(
 
 
 @router.post("/{user_id}/roles", status_code=status.HTTP_201_CREATED)
-@require_admin
 async def assign_role(
     user_id: str,
     request: AssignRoleRequest,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Assign a role to a user (admin only).
@@ -352,7 +385,10 @@ async def assign_role(
         HTTPException: If user not found or assignment fails
     """
     user_service = UserManagementService(db)
-    success = await user_service.assign_role(user_id, request.role)
+    (role_name,) = await _canonical_site_roles(db, [request.role])
+    await ensure_can_grant(db, current_user.id, [role_name])
+    await ensure_can_manage(db, current_user.id, user_id)
+    success = await user_service.assign_role(user_id, role_name)
 
     if not success:
         raise HTTPException(
@@ -363,15 +399,14 @@ async def assign_role(
     await _refresh_cached_roles(user_id, user_service)
     await emit_resource_event("user", "updated", id=user_id, scope="admin")
     await emit_resource_event("user", "updated", id=user_id, user_id=user_id)
-    return {"message": f"Role '{request.role}' assigned successfully", "user_id": user_id}
+    return {"message": f"Role '{role_name}' assigned successfully", "user_id": user_id}
 
 
 @router.delete("/{user_id}/roles/{role}")
-@require_admin
 async def remove_role(
     user_id: str,
     role: str,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_permission("users.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Remove a role from a user (admin only).
@@ -389,6 +424,12 @@ async def remove_role(
         HTTPException: If user not found or role removal fails
     """
     user_service = UserManagementService(db)
+    from services.permissions import ADMIN_ROLE
+
+    await ensure_can_grant(db, current_user.id, [role])
+    await ensure_can_manage(db, current_user.id, user_id)
+    if role == ADMIN_ROLE:
+        await _refuse_if_last_admin(user_service, user_id)
     success = await user_service.remove_role(user_id, role)
 
     if not success:

@@ -423,3 +423,27 @@ class UserManagementService:
         user_roles = result.scalar_one_or_none()
         return user_roles is not None
 
+
+    async def count_other_active_admins(self, user_id: str) -> int:
+        """Active users other than ``user_id`` who hold the built-in admin role."""
+        from sqlalchemy import func
+
+        from services.permissions import ADMIN_ROLE
+
+        stmt = (
+            select(func.count(func.distinct(User.id)))
+            .join(UserRole, UserRole.user_id == User.id)
+            .filter(
+                UserRole.role == ADMIN_ROLE,
+                User.is_active.is_(True),
+                User.id != user_id,
+            )
+        )
+        return int((await self.db.execute(stmt)).scalar_one())
+
+    async def is_active_admin(self, user_id: str) -> bool:
+        """True if the user is active and holds the built-in admin role."""
+        from services.permissions import ADMIN_ROLE
+
+        user = await self.get_user_by_id(user_id)
+        return bool(user and user.is_active and await self.has_role(user_id, ADMIN_ROLE))
