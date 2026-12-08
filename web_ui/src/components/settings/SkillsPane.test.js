@@ -55,12 +55,12 @@ const preview = (over = {}) => ({
   ...over,
 });
 
-const renderPane = () => {
+const renderPane = (props = {}) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <ThemeProvider theme={createAppTheme({ mode: 'dark', accent: 'spark' })}>
       <QueryClientProvider client={client}>
-        <SkillsPane />
+        <SkillsPane {...props} />
       </QueryClientProvider>
     </ThemeProvider>
   );
@@ -229,4 +229,166 @@ test('a skill that is replaced or left out says so', async () => {
   expect(await screen.findByText('Replaced by your own skill of the same name')).toBeInTheDocument();
   expect(screen.getByText('Replaces the built-in skill of the same name for you')).toBeInTheDocument();
   expect(screen.getByText(/Left out of Sparky/)).toBeInTheDocument();
+});
+
+test('your own skill has an "allow in scheduled tasks" switch', async () => {
+  api.fetchSkill.mockResolvedValue(detail({ name: 'my-skill', source: 'user' }));
+  api.patchSkill.mockImplementation(async () => {
+    api.fetchSkills.mockResolvedValue(listing().map((s) => (s.name === 'my-skill' ? { ...s, allow_unattended: true } : s)));
+    return {};
+  });
+  renderPane();
+  await screen.findByText('my-skill');
+  fireEvent.click(screen.getByRole('button', { name: /^my-skill, show instructions/ }));
+  const toggle = await screen.findByRole('switch', { name: 'Allow in scheduled tasks' });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(api.patchSkill).toHaveBeenCalledWith('user', 'my-skill', { allow_unattended: true }));
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Allow in scheduled tasks' })).toBeChecked());
+});
+
+test('built-in skills have no scheduled-task switch', async () => {
+  renderPane();
+  await screen.findByText('deep-dive');
+  fireEvent.click(screen.getByRole('button', { name: /^deep-dive, show instructions/ }));
+  await screen.findByRole('heading', { name: 'Deep dive' });
+  expect(screen.queryByRole('switch', { name: 'Allow in scheduled tasks' })).toBeNull();
+});
+
+test('a skill Sparky drafted says which chat it came from and links to it', async () => {
+  api.fetchUserChats.mockResolvedValue({ chats: [{ id: 'chat-1', name: 'Release notes' }] });
+  api.fetchSkills.mockResolvedValue([skill({ name: 'drafted', source: 'user', enabled: false, origin: 'sparky', source_ref: 'chat-1' })]);
+  api.fetchSkill.mockResolvedValue(detail({ name: 'drafted', source: 'user' }));
+  const onOpenChat = jest.fn();
+  renderPane({ onOpenChat });
+  expect(await screen.findByText('Drafted by Sparky in Release notes')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /^drafted, show instructions/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open the chat' }));
+  expect(onOpenChat).toHaveBeenCalledWith('chat-1');
+});
+
+test('a draft whose chat is gone still says it came from Sparky', async () => {
+  api.fetchSkills.mockResolvedValue([skill({ name: 'drafted', source: 'user', enabled: false, origin: 'sparky', source_ref: 'gone' })]);
+  renderPane();
+  expect(await screen.findByText('Drafted by Sparky')).toBeInTheDocument();
+});
+
+test('from URL: fetch, read the review, save pinned to what was reviewed', async () => {
+  api.previewSkill.mockResolvedValue(
+    preview({ source: 'url', source_ref: `https://github.com/o/r@${'a'.repeat(40)}`, pinned_url: `https://github.com/o/r/tree/${'a'.repeat(40)}` })
+  );
+  api.saveSkill.mockResolvedValue({ name: 'new-skill' });
+  renderPane();
+  await screen.findByText('my-skill');
+  fireEvent.click(screen.getAllByRole('button', { name: /Add skill/ })[0]);
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('tab', { name: 'From URL' }));
+  const fetchButton = within(dialog).getByRole('button', { name: 'Fetch and review' });
+  expect(fetchButton).toBeDisabled();
+  fireEvent.change(within(dialog).getByRole('textbox', { name: 'URL' }), { target: { value: ' https://github.com/o/r ' } });
+  fireEvent.click(fetchButton);
+  expect(await within(dialog).findByText('Review new-skill')).toBeInTheDocument();
+  expect(api.previewSkill).toHaveBeenCalledWith({ url: 'https://github.com/o/r' });
+  expect(within(dialog).getByText(/Fetched from https:\/\/github.com\/o\/r@/)).toBeInTheDocument();
+  expect(api.saveSkill).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save, switched off' }));
+  await waitFor(() =>
+    expect(api.saveSkill).toHaveBeenCalledWith({
+      url: `https://github.com/o/r/tree/${'a'.repeat(40)}`,
+      expect_ref: `https://github.com/o/r@${'a'.repeat(40)}`,
+    })
+  );
+});
+
+test('from URL: several skills in one repository ask which one', async () => {
+  api.previewSkill
+    .mockRejectedValueOnce(
+      Object.assign(new Error('x'), { detail: 'This contains more than one skill (skills/a, skills/b). Choose one.', data: { candidates: ['skills/a', 'skills/b'] } })
+    )
+    .mockResolvedValueOnce(preview({ source: 'url', source_ref: `https://e.com/x.zip@sha256:abc`, pinned_url: 'https://e.com/x.zip' }));
+  api.saveSkill.mockResolvedValue({});
+  renderPane();
+  await screen.findByText('my-skill');
+  fireEvent.click(screen.getAllByRole('button', { name: /Add skill/ })[0]);
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('tab', { name: 'From URL' }));
+  fireEvent.change(within(dialog).getByRole('textbox', { name: 'URL' }), { target: { value: 'https://e.com/x.zip' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Fetch and review' }));
+  expect(await within(dialog).findByText(/more than one skill/)).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole('radio', { name: 'skills/b' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Review this skill' }));
+  await waitFor(() => expect(api.previewSkill).toHaveBeenLastCalledWith({ url: 'https://e.com/x.zip', path: 'skills/b' }));
+  fireEvent.click(await within(dialog).findByRole('button', { name: 'Save, switched off' }));
+  await waitFor(() =>
+    expect(api.saveSkill).toHaveBeenCalledWith({ url: 'https://e.com/x.zip', path: 'skills/b', expect_ref: 'https://e.com/x.zip@sha256:abc' })
+  );
+});
+
+test('from URL: a refused address shows the reason', async () => {
+  api.previewSkill.mockRejectedValue(Object.assign(new Error('x'), { detail: 'URL is not allowed: the host must be a publicly reachable http(s) address' }));
+  renderPane();
+  await screen.findByText('my-skill');
+  fireEvent.click(screen.getAllByRole('button', { name: /Add skill/ })[0]);
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('tab', { name: 'From URL' }));
+  fireEvent.change(within(dialog).getByRole('textbox', { name: 'URL' }), { target: { value: 'https://127.0.0.1/x.zip' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Fetch and review' }));
+  expect(await within(dialog).findByText(/URL is not allowed/)).toBeInTheDocument();
+  expect(within(dialog).queryByRole('button', { name: 'Save, switched off' })).toBeNull();
+});
+
+describe('check for update', () => {
+  const sha = (c) => c.repeat(40);
+  const imported = skill({ name: 'my-skill', source: 'user', enabled: true, origin: 'url', source_ref: `https://github.com/o/r@${sha('a')}` });
+
+  const openCheck = async () => {
+    api.fetchSkills.mockResolvedValue([imported]);
+    api.fetchSkill.mockResolvedValue(detail({ name: 'my-skill', source: 'user' }));
+    renderPane();
+    await screen.findByText('my-skill');
+    expect(screen.getByText(`Imported from https://github.com/o/r (aaaaaaa)`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^my-skill, show instructions/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+    return screen.findByRole('dialog');
+  };
+
+  test('says so when you already have the latest version', async () => {
+    api.previewSkill.mockResolvedValue(preview({ name: 'my-skill', source_ref: `https://github.com/o/r@${sha('a')}` }));
+    const dialog = await openCheck();
+    expect(await within(dialog).findByText(/You have the latest version/)).toBeInTheDocument();
+    expect(api.previewSkill).toHaveBeenCalledWith({ url: 'https://github.com/o/r' });
+    expect(within(dialog).queryByRole('button', { name: /Replace/ })).toBeNull();
+  });
+
+  test('shows the new version for review and replaces it, switched off', async () => {
+    api.previewSkill.mockResolvedValue(
+      preview({ name: 'my-skill', source_ref: `https://github.com/o/r@${sha('b')}`, pinned_url: `https://github.com/o/r/tree/${sha('b')}` })
+    );
+    api.updateSkill.mockResolvedValue({});
+    const dialog = await openCheck();
+    expect(await within(dialog).findByText(/A different version is available \(bbbbbbb\)/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('heading', { name: 'New skill' })).toBeInTheDocument();
+    expect(api.updateSkill).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replace, switched off' }));
+    await waitFor(() =>
+      expect(api.updateSkill).toHaveBeenCalledWith('my-skill', {
+        url: `https://github.com/o/r/tree/${sha('b')}`,
+        expect_ref: `https://github.com/o/r@${sha('b')}`,
+      })
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  test('refuses to replace when the address now serves another skill', async () => {
+    api.previewSkill.mockResolvedValue(preview({ name: 'other', source_ref: `https://github.com/o/r@${sha('b')}` }));
+    const dialog = await openCheck();
+    expect(await within(dialog).findByText(/now serves a skill named other/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Replace/ })).toBeNull();
+  });
+
+  test('a failed check shows the reason', async () => {
+    api.previewSkill.mockRejectedValue(Object.assign(new Error('x'), { detail: 'GitHub could not find that repository or branch' }));
+    const dialog = await openCheck();
+    expect(await within(dialog).findByText(/could not find that repository/)).toBeInTheDocument();
+  });
 });

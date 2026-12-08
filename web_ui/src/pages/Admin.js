@@ -53,6 +53,7 @@ import {
   useAssignAdminRole,
   useRemoveAdminRole,
 } from '../query/hooks/useAdmin';
+import AdminSkillsPane from '../components/admin/AdminSkillsPane';
 import { ConfirmDialog } from '../components/common';
 
 /** Human-readable text for admin API failures; 401/403 get an explicit permission message. */
@@ -507,6 +508,7 @@ function Admin() {
             <Tab label="System info" />
             <Tab label="Cache management" />
             <Tab label="Users" />
+            <Tab label="Skills" />
           </Tabs>
         </Box>
       </Box>
@@ -955,6 +957,9 @@ function Admin() {
             )}
           </Box>
         )}
+
+        {/* Skills tab */}
+        {currentTab === 5 && <AdminSkillsPane />}
 
         {/* Users tab */}
         {currentTab === 4 && (

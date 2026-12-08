@@ -1,4 +1,4 @@
-import { splitSkillMd, formatBytes, originLabel, skillNote, buildSlashItems } from './skills';
+import { splitSkillMd, formatBytes, originLabel, splitSourceRef, skillNote, buildSlashItems } from './skills';
 
 describe('splitSkillMd', () => {
   test('separates the frontmatter from the body', () => {
@@ -33,6 +33,11 @@ test('originLabel names where a skill came from', () => {
   expect(originLabel({ source: 'user', origin: 'upload', source_ref: 'x.zip' })).toBe('Uploaded from x.zip');
   expect(originLabel({ source: 'user', origin: 'editor' })).toBe('Written here');
   expect(originLabel({ source: 'user', origin: 'sparky' })).toBe('Drafted by Sparky');
+  expect(originLabel({ source: 'user', origin: 'sparky', source_ref: 'c1' }, { c1: 'Release notes' })).toBe('Drafted by Sparky in Release notes');
+  expect(originLabel({ source: 'user', origin: 'sparky', source_ref: 'gone' }, { c1: 'x' })).toBe('Drafted by Sparky');
+  expect(originLabel({ source: 'user', origin: 'url', source_ref: `https://github.com/o/r@${'a'.repeat(40)}` })).toBe(
+    'Imported from https://github.com/o/r (aaaaaaa)'
+  );
 });
 
 describe('skillNote', () => {
@@ -77,4 +82,11 @@ describe('buildSlashItems', () => {
     expect(buildSlashItems(prompts, [])).toEqual(prompts);
     expect(buildSlashItems(undefined, undefined)).toEqual([]);
   });
+});
+
+test('splitSourceRef separates the URL from the commit or digest', () => {
+  expect(splitSourceRef(`https://github.com/o/r/tree/main/x@${'b'.repeat(40)}`)).toEqual({ url: 'https://github.com/o/r/tree/main/x', version: 'bbbbbbb' });
+  expect(splitSourceRef('https://e.com/a.zip@sha256:0123456789ab')).toEqual({ url: 'https://e.com/a.zip', version: '0123456' });
+  expect(splitSourceRef('https://e.com/a.zip')).toEqual({ url: 'https://e.com/a.zip', version: '' });
+  expect(splitSourceRef(undefined)).toEqual({ url: '', version: '' });
 });

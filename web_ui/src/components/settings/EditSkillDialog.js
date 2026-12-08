@@ -14,14 +14,24 @@ import {
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useSkill, useUpdateSkill } from '../../query/hooks/useSkills';
+import { useAdminSkill, useUpdateAdminSkill } from '../../query/hooks/useAdminSkills';
 
-/** Edit one of your skills: the whole SKILL.md (frontmatter and instructions). The name cannot change. */
-export default function EditSkillDialog({ skill, onClose }) {
+/**
+ * Edit one of your skills (`scope="user"`) or a server skill (`scope="server"`, admin page): the whole
+ * SKILL.md (frontmatter and instructions). The name cannot change.
+ */
+export default function EditSkillDialog({ skill, onClose, scope = 'user' }) {
   const theme = useTheme();
   const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
   const open = Boolean(skill);
-  const detail = useSkill('user', skill ? skill.name : '', { enabled: open });
-  const update = useUpdateSkill();
+  const forServer = scope === 'server';
+  const name = skill ? skill.name : '';
+  const userDetail = useSkill('user', name, { enabled: open && !forServer });
+  const adminDetail = useAdminSkill('server', name, { enabled: open && forServer });
+  const detail = forServer ? adminDetail : userDetail;
+  const userUpdate = useUpdateSkill();
+  const adminUpdate = useUpdateAdminSkill();
+  const update = forServer ? adminUpdate : userUpdate;
   const [text, setText] = useState('');
   const [error, setError] = useState('');
 

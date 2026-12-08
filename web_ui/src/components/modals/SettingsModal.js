@@ -39,6 +39,7 @@ import { ConfirmDialog } from '../common';
 import ConnectedAppsPane from './ConnectedAppsPane';
 import ToolsPane from '../settings/ToolsPane';
 import SkillsPane from '../settings/SkillsPane';
+import { useNavigate } from 'react-router-dom';
 
 const SECTIONS = ['General', 'Appearance', 'Tools', 'Skills', 'Connected apps', 'Privacy'];
 const SKILLS_TAB = 3;
@@ -112,6 +113,7 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
   const [currentTab, setCurrentTab] = useState(0);
   const { settings, updateSetting, updateSettings } = useSettings();
   const { user } = useAuth();
+  const navigate = useNavigate();
 
   // Voice management state
   const [availableVoices, setAvailableVoices] = useState({});
@@ -558,7 +560,15 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
 
   const renderTools = () => <ToolsPane enabled={isOpen && currentTab === 2} />;
 
-  const renderSkills = () => <SkillsPane enabled={isOpen && currentTab === SKILLS_TAB} />;
+  const renderSkills = () => (
+    <SkillsPane
+      enabled={isOpen && currentTab === SKILLS_TAB}
+      onOpenChat={(chatId) => {
+        onClose();
+        navigate(`/chat/${encodeURIComponent(chatId)}`);
+      }}
+    />
+  );
 
   const renderPrivacy = () => (
     <Box>

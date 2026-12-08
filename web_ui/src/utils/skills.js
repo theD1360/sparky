@@ -21,14 +21,34 @@ export function formatBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** "Built-in" / "Server" / "Uploaded from x.zip" / "Written in Sparky" ... for a skill list item. */
-export function originLabel(skill) {
+/** `https://github.com/o/r@<40 hex>` -> { url, version: '1a2b3c4' }; a ref without a version has none. */
+export function splitSourceRef(ref) {
+  const text = typeof ref === 'string' ? ref : '';
+  const at = text.lastIndexOf('@');
+  if (at <= 0) return { url: text, version: '' };
+  const tail = text.slice(at + 1);
+  const version = tail.startsWith('sha256:') ? tail.slice(7, 14) : tail.slice(0, 7);
+  return { url: text.slice(0, at), version };
+}
+
+/**
+ * "Built-in" / "Server" / "Uploaded from x.zip" / "Imported from <url> (<commit>)" / "Drafted by Sparky in <chat>"
+ * ... for a skill list item. `chatNames` maps a chat id to its title, for the chats a draft came from.
+ */
+export function originLabel(skill, chatNames = {}) {
   if (!skill) return '';
   if (skill.source !== 'user') return SOURCE_LABELS[skill.source] || skill.source;
   if (skill.origin === 'upload') return skill.source_ref ? `Uploaded from ${skill.source_ref}` : 'Uploaded';
   if (skill.origin === 'editor') return 'Written here';
-  if (skill.origin === 'sparky') return 'Drafted by Sparky';
-  if (skill.origin === 'url') return skill.source_ref ? `Imported from ${skill.source_ref}` : 'Imported';
+  if (skill.origin === 'sparky') {
+    const title = skill.source_ref ? chatNames[skill.source_ref] : '';
+    return title ? `Drafted by Sparky in ${title}` : 'Drafted by Sparky';
+  }
+  if (skill.origin === 'url') {
+    const { url, version } = splitSourceRef(skill.source_ref);
+    if (!url) return 'Imported';
+    return version ? `Imported from ${url} (${version})` : `Imported from ${url}`;
+  }
   return 'Yours';
 }
 

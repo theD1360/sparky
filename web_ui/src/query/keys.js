@@ -64,6 +64,8 @@ export const qk = {
     env: () => ['admin', 'env'],
     system: () => ['admin', 'system'],
     toolCache: () => ['admin', 'tool-cache'],
+    skills: () => ['admin', 'skills'],
+    skill: (source, name) => ['admin', 'skills', 'item', source, name],
   },
 };
 
