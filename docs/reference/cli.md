@@ -6,7 +6,7 @@ The command is installed with the backend (`poetry install` in `agent/`). In Doc
 
 Run `sparky --help` or `sparky <group> --help` to see the options your version offers. The `sparky` command loads your `.env` file and logs to `sparky.log` like the server.
 
-Groups: `chat`, `client`, `agent`, `db`, `user`, `docs`. Single commands: `generate`, `list-models`, `test`, `version`, `mcp`. The package also installs `sparky-postinstall`, which runs the database migrations.
+Groups: `chat`, `client`, `agent`, `db`, `user`, `docs`, `documents`. Single commands: `generate`, `list-models`, `test`, `version`, `mcp`. The package also installs `sparky-postinstall`, which runs the database migrations.
 
 ## `sparky chat`
 
@@ -139,6 +139,18 @@ Generated documentation. Needs no database or network.
 | Command | Options | Purpose |
 |---------|---------|---------|
 | `docs self-sheet` | `--write`, `--check` | The ["How Sparky works"](how-sparky-works.md) sheet, built from the live code. With no option it prints the sheet. `--write` regenerates `docs/reference/how-sparky-works.md`; `--check` exits 1 with the command to run when the committed file no longer matches the code (a unit test runs the same check in CI). Run `cd agent && sparky docs self-sheet --write` after you change a limit, a tool or its description, and commit the result. |
+
+## `sparky documents`
+
+| Command | Options | What it does |
+|---|---|---|
+| `documents reextract` | `--user ID`, `--ext .pdf`, `--dry-run` | Rebuilds the passages of stored documents from their original files (after text extraction improves). The document keeps its id, so collections, team sharing and Brain links stay. Prints one line per document with the old and new passage count. Skips documents without a stored original, plans, generated documents and images. `--dry-run` parses and counts but writes nothing. |
+
+## `sparky chats`
+
+| Command | Options | What it does |
+|---|---|---|
+| `chats reindex` | `--user ID`, `--chat ID`, `--dry-run` | Rebuilds the passages `search_chats` and `read_chat` read from the stored chats (new turns are indexed when a chat is compiled, so this is for backfilling older chats or after changing the embedding model). Prints one line per chat with its turns and passages. Skips delegate chats and chats with learning turned off. `--dry-run` counts but writes nothing. |
 
 ## Single commands
 

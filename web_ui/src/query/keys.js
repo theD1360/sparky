@@ -59,13 +59,32 @@ export const qk = {
   outsideView: (userId) => ['outside-view', userId],
   /** The runtime's per-turn grounding record of the assistant's replies. */
   grounding: (userId, days) => ['grounding', userId, days],
+  /** Teams of the user; `team` entries (detail, members, invites) live under the same prefix. */
+  teams: (userId) => ['teams', userId],
+  team: (userId, id) => ['teams', userId, 'item', id],
+  teamMembers: (userId, id) => ['teams', userId, 'members', id],
+  teamInvites: (userId, id) => ['teams', userId, 'invites', id],
+  /** What one team shares (under the teams prefix, so a team event refreshes it): `kind` is sharing | collections | skills | mcp. */
+  teamShared: (userId, id, kind, name) => ['teams', userId, 'shared', id, kind, name || null],
+  teamRoles: () => ['team-roles'],
+  /** A team's audit events (under the teams prefix). */
+  teamAudit: (userId, id, params) => ['teams', userId, 'audit', id, params],
+  /** Public pre-login data: the invitation behind /invite/:token and the sign-up mode. */
+  invitePreview: (token) => ['invite-preview', token],
+  registration: () => ['registration'],
   admin: {
+    teams: () => ['admin', 'teams'],
+    invites: () => ['admin', 'invites'],
+    settings: () => ['admin', 'settings'],
     mcpServers: () => ['admin', 'mcp-servers'],
     users: () => ['admin', 'users'],
+    roles: () => ['admin', 'roles'],
+    permissions: () => ['admin', 'permissions'],
     env: () => ['admin', 'env'],
     system: () => ['admin', 'system'],
     toolCache: () => ['admin', 'tool-cache'],
     skills: () => ['admin', 'skills'],
+    audit: (kind, params) => ['admin', 'audit', kind, params],
     skill: (source, name) => ['admin', 'skills', 'item', source, name],
   },
 };

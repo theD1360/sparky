@@ -243,7 +243,7 @@ def build_backend(mode: Optional[str] = None) -> Optional[Any]:
     # The catch-all "/" route is also what lets FilesystemPermission rules be
     # used together with `execute` (see build_permissions).
     routes: dict[str, Any] = {prefix: StateBackend() for prefix in _ARTIFACT_ROUTES}
-    routes.update(_skill_routes())  # /skills/built-in|server|user/: read-only
+    routes.update(_skill_routes())  # /skills/built-in|server|team|user/: read-only
     routes["/"] = default
     return CompositeBackend(default=default, routes=routes)
 
@@ -631,6 +631,23 @@ def _document_gates() -> dict:
     }
 
 
+def _team_knowledge_gates() -> dict:
+    """Approval gates of the team-knowledge write tools. A note is readable by the whole team,
+    so every write is shown to the user first (the team, the note and, for an update, the change).
+    Asked only where the user can answer, exactly like ``delete_document``."""
+    from knowledge_graph.recall import document_delete_allowed
+    from knowledge_graph.team_tools import TEAM_WRITE_TOOLS, approval_description
+
+    return {
+        name: InterruptOnConfig(
+            allowed_decisions=["approve", "reject"],
+            description=approval_description,
+            when=lambda req: document_delete_allowed(),
+        )
+        for name in TEAM_WRITE_TOOLS
+    }
+
+
 def build_approval_gates(
     mode: Optional[str] = None,
     tool_names: Iterable[str] = (),
@@ -659,6 +676,10 @@ def build_approval_gates(
         )
     if _document_gate_name() in names:
         gates.update(_document_gates())
+    from knowledge_graph.team_tools import TEAM_WRITE_TOOLS
+
+    if any(n in names for n in TEAM_WRITE_TOOLS):
+        gates.update({k: v for k, v in _team_knowledge_gates().items() if k in names})
     return gates
 
 

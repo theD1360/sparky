@@ -67,6 +67,14 @@ from servers.chat.routes import (
     skills_router,
     attachments_router,
     brain_router,
+    roles_router,
+    audit_router,
+    team_audit_router,
+    teams_router,
+    team_knowledge_router,
+    team_sharing_router,
+    admin_teams_router,
+    invites_router,
     user_management_router,
     user_router,
 )
@@ -131,6 +139,10 @@ class ConnectionManager:
         # user_id -> role names, recorded at connect time (no DB query per resource event);
         # cleared when the user's last socket goes away.
         self.user_roles: Dict[str, Set[str]] = {}
+        # user_id -> effective site permissions, and team_id -> team permissions; refreshed by
+        # services.live_permissions whenever roles, role definitions or memberships change.
+        self.user_permissions: Dict[str, Set[str]] = {}
+        self.user_team_permissions: Dict[str, Dict[str, Set[str]]] = {}
         # id(websocket) of sockets that connected with a verified token; only these
         # receive resource_event frames.
         self.authenticated_sockets: Set[int] = set()
@@ -320,18 +332,37 @@ class ConnectionManager:
             extras = await user_service.get_user_preference(user_id, "mcp.extra", [])
             if not isinstance(extras, list):
                 return {}
+            from services import team_mcp
+
             out: Dict[str, Any] = {}
             for entry in extras:
                 if not isinstance(entry, dict):
                     continue
                 name = (entry.get("name") or "").strip()
-                if not name:
-                    continue
+                if not name or team_mcp.is_team_server(name):
+                    continue  # the team namespace is not the user's to use
                 out[name] = {k: v for k, v in entry.items() if k != "name"}
+            # servers shared by the user's CURRENT teams, namespaced "team:<slug>:<name>"
+            try:
+                out.update(await team_mcp.servers_for_user(user_id))
+            except Exception as e:
+                logger.warning(f"[{user_id}] Failed to load team MCP servers: {e}")
             return out
         except Exception as e:
             logger.warning(f"[{user_id}] Failed to load user MCP extras: {e}")
             return {}
+
+    async def reload_tools_if_loaded(self, user_ids) -> None:
+        """Rebuild the toolchain of those of ``user_ids`` who have one loaded (a team's servers
+        came, went or changed). Users who are not connected pick the change up when they connect.
+        Errors are logged, never raised."""
+        for uid in {u for u in user_ids or [] if u}:
+            if uid not in self.langchain_toolchains and uid not in self.tools_initialized:
+                continue
+            try:
+                await self.reload_tools_for_user(uid)
+            except Exception as e:
+                logger.warning(f"[{uid}] Reloading tools after a team change failed: {e}")
 
     async def reload_tools_for_user(self, user_id: str) -> Tuple[int, Optional[str]]:
         """Recreate this user's toolchain (system + extras) and refresh active bots.
@@ -845,6 +876,8 @@ class ConnectionManager:
             if not sockets:
                 del self.active_connections[user_id]
                 self.user_roles.pop(user_id, None)
+                self.user_permissions.pop(user_id, None)
+                self.user_team_permissions.pop(user_id, None)
                 if user_id in self.langchain_toolchains:
                     logger.info(
                         f"[{user_id}] Last WebSocket disconnected "
@@ -1064,6 +1097,17 @@ async def _periodic_cleanup():
             logger.debug("Running periodic session cleanup")
             await _connection_manager.acleanup_expired_sessions()
         await _sweep_approvals()
+        await _sweep_audit()
+
+
+async def _sweep_audit():
+    """Delete audit events older than the retention setting (at most hourly)."""
+    try:
+        from services.audit import purge_audit_events
+
+        await purge_audit_events()
+    except Exception as exc:
+        logger.warning(f"Audit retention sweep failed: {exc}")
 
 
 async def _sweep_approvals():
@@ -1299,6 +1343,14 @@ app.include_router(user_router)
 app.include_router(chats_router)
 app.include_router(admin_router)
 app.include_router(user_management_router)
+app.include_router(roles_router)
+app.include_router(audit_router)
+app.include_router(team_audit_router)
+app.include_router(teams_router)
+app.include_router(team_sharing_router)
+app.include_router(team_knowledge_router)
+app.include_router(admin_teams_router)
+app.include_router(invites_router)
 app.include_router(oauth_apps_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(self_model_router)
@@ -1616,6 +1668,10 @@ async def websocket_endpoint(
             roles=user_roles,
             authenticated=authenticated_user is not None,
         )
+        if authenticated_user is not None:
+            from services.live_permissions import refresh_cached_permissions
+
+            await refresh_cached_permissions([user_id])
 
         # Initialize tools with progress updates (lazy loading on first connection)
         logger.info(f"[{user_id}] Initializing tools...")

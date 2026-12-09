@@ -217,14 +217,14 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const register = async (username, email, password) => {
+  const register = async (username, email, password, inviteToken) => {
     try {
       const response = await fetch(apiUrl('/api/auth/register'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ username, email, password }),
+        body: JSON.stringify({ username, email, password, ...(inviteToken ? { invite_token: inviteToken } : {}) }),
       });
 
       if (response.ok) {

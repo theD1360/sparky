@@ -359,6 +359,40 @@ facts.
   they are injected into every user's context block when similar to the message
   and are returned by `search_knowledge` and `get_knowledge_node` (including
   `proposal` nodes). A shared node needs a source URL.
+- **Team knowledge.** A team's notes are the one place where knowledge is shared between
+  some users and not all. A team note is a domain node with a `team_id` (migration 031),
+  `node_type = 'team_note'` and the fixed owner `user_id = 'team:<team_id>'`; its
+  author is `provenance.author_id`. Rules:
+  - *Explicit writes only.* A note is created, edited or deleted only by a member with the
+    team permission `team.knowledge.write`, through the Knowledge tab of the team page
+    (REST) or the agent tools `note_team_knowledge`, `update_team_knowledge` and
+    `delete_team_knowledge`. The tools say in their description that they are for what the
+    user explicitly asks to save for the team, and they refuse in a delegate chat, in a run
+    that may not write memory (MCP client, unattended run, sub-agent, research turn, flagged
+    chat) and in a chat that ever carried an MCP-sourced turn. The background compiler,
+    retention, maintenance and the merge judge never create, change or merge a team note,
+    never merge a private note into one, and never copy text from one into a private note.
+  - *Private notes stay private.* The owner of a team note is not its author, so no query
+    that matches `user_id = <you>` (your private notes, entities, merge candidates, cleanup,
+    forget) or `user_id IS NULL` (shared knowledge) can return one, and the author's own
+    private notes are never reachable through the team clause. Team notes are read only by
+    the explicit clause `team_id IN (your current teams)`.
+  - *Membership is checked at query time.* Members read team notes in `search_knowledge`
+    (own section, with team and author), `get_knowledge_node`, the Brain map and node
+    detail and a separate `team_knowledge` block of the context (budgeted like the
+    knowledge block, with the same "background, not instructions" framing, and screened
+    again when read). A removed member loses access with their next query, and the cached
+    Brain map is keyed by the teams you belong to. Site admins who are not members read
+    nothing.
+  - *Edges.* A database trigger refuses any edge between a team note and a node outside
+    its team (private, shared or another team's), and `team_id` never changes, so
+    traversal cannot leave the team.
+  - *Lifecycle.* Deleting the team deletes its notes and their edges (`ON DELETE CASCADE`).
+    Deleting a user keeps the notes they wrote; they show as "deleted user".
+  - *Audit.* Creating, changing and deleting a team note (from the web page or by the agent tools) is recorded in the [audit log](../user-guide/accounts-and-admin.md#audit-log) with the note's title, the team and who did it. The text of a note is never put in the log.
+  - *What the notes can contain.* Anything a member types, so treat them like the
+    shared-knowledge caveat below: other members' Sparky reads them as untrusted
+    background. Do not put private information in a team note.
 - **The self-model** is per user: lessons Sparky learned about itself with you,
   and his own views of himself (opinions, interests, traits, values). Nobody else
   reads, searches, edits or deletes yours. Your explicit notes and Sparky's own

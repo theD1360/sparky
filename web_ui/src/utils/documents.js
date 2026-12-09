@@ -1,5 +1,5 @@
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
-export const DOCUMENT_EXTENSIONS = ['txt', 'md', 'markdown', 'rst', 'csv', 'pdf', 'docx'];
+export const DOCUMENT_EXTENSIONS = ['txt', 'md', 'markdown', 'rst', 'csv', 'pdf', 'docx', 'pptx', 'xlsx', 'epub'];
 
 const extensionOf = (name) => {
   const i = String(name || '').lastIndexOf('.');

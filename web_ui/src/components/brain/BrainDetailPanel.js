@@ -142,6 +142,7 @@ function BrainDetailPanel({ id, includeEpisodes = false, includeDocuments = fals
               />
               <Chip size="small" variant="outlined" label={isEntity ? `Entity: ${node.kind || 'other'}` : typeLabel(doc ? 'document' : node.type)} />
               {node.active === false && <Chip size="small" variant="outlined" label="Pending" />}
+              {node.team_name ? <Chip size="small" variant="outlined" label={`${node.type === 'document' ? 'Team document' : 'Team note'}: ${node.team_name}`} /> : null}
             </Box>
             {doc && <DocumentSection doc={doc} />}
             {!doc && node.summary && <Typography sx={{ fontSize: 14, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{node.summary}</Typography>}

@@ -1,4 +1,4 @@
-"""Every /api/admin route requires authentication AND the admin role."""
+"""Every /api/admin route requires authentication AND the matching site permission."""
 
 from __future__ import annotations
 
@@ -36,15 +36,26 @@ def client():
         yield object()
 
     app.dependency_overrides[get_db] = _db
-    yield TestClient(app)
+    # these tests check permissions only: the skills routes must not reach a database
+    skills = MagicMock(admin_list=AsyncMock(return_value=[]))
+    with patch("servers.chat.routes.admin._skills_service", new=AsyncMock(return_value=skills)):
+        yield TestClient(app)
     app.dependency_overrides.clear()
 
 
 def _as_user(roles):
+    """Sign in as a user whose roles are ``roles`` (admin: every permission, else none)."""
+    from services.permissions import ALL_SITE_PERMISSIONS
+
     app.dependency_overrides[get_current_user] = lambda: _user()
-    svc = MagicMock(get_user_roles=AsyncMock(return_value=roles))
+    granted = set(ALL_SITE_PERMISSIONS) if "admin" in roles else set()
+    return _with_permissions(granted)
+
+
+def _with_permissions(granted):
+    app.dependency_overrides[get_current_user] = lambda: _user()
     return patch(
-        "services.user_management_service.UserManagementService", return_value=svc
+        "services.permissions.resolve_site_permissions", new=AsyncMock(return_value=set(granted))
     )
 
 
@@ -86,27 +97,51 @@ def test_admin_reaches_other_handlers(client):
             assert client.get("/api/admin/system").status_code in (200, 503)
 
 
-def test_every_admin_route_is_guarded():
-    """Guard test: a new admin route without auth + admin role fails here."""
-    import inspect
+EXPECTED = {
+    "/api/admin/env": "settings.manage",
+    "/api/admin/system": "system.view",
+    "/api/admin/tool_cache_status": "system.view",
+    "/api/admin/servers/foo/reload": "mcp.manage",
+    "/api/admin/mcp/servers": "mcp.manage",
+    "/api/admin/mcp/reload": "mcp.manage",
+    "/api/admin/skills": "skills.manage",
+}
 
-    routes = [r for r in admin_routes.router.routes if hasattr(r, "endpoint")]
+
+@pytest.mark.parametrize("path,perm", EXPECTED.items())
+def test_a_matching_permission_is_enough_and_a_different_one_is_not(client, path, perm):
+    other = "audit.view"
+    method = "POST" if path.endswith("reload") else "GET"
+    with _with_permissions({other}):
+        assert client.request(method, path).status_code == 403
+    with _with_permissions({perm}):
+        assert client.request(method, path).status_code != 403
+
+
+def test_permission_is_resolved_once_per_request(client):
+    calls = AsyncMock(return_value={"settings.manage"})
+    app.dependency_overrides[get_current_user] = lambda: _user()
+    with patch("services.permissions.resolve_site_permissions", new=calls):
+        assert client.get("/api/admin/env").status_code == 200
+    assert calls.await_count == 1
+
+
+def test_every_admin_route_is_guarded():
+    """Guard test: a new admin route without auth + a site permission fails here."""
+    from servers.chat.routes import roles as roles_routes
+    from servers.chat.routes import user_management as um_routes
+
+    routes = [
+        r
+        for module in (admin_routes, roles_routes, um_routes)
+        for r in module.router.routes
+        if hasattr(r, "endpoint")
+    ]
     assert len(routes) >= len(ROUTES)
     for route in routes:
-        deps = {d.call for d in route.dependant.dependencies}
-        assert get_current_user in deps or any(
-            getattr(c, "__name__", "") == "get_current_active_user" for c in deps
-        ), f"{route.path} has no auth dependency"
-        # require_admin wraps the handler with functools.wraps -> __wrapped__ set
-        wrapped = inspect.unwrap(route.endpoint)
-        assert wrapped is not route.endpoint, f"{route.path} is missing @require_admin"
-        assert "admin" in str(
-            [c.cell_contents for c in (route.endpoint.__closure__ or []) if _is_str(c)]
-        ), f"{route.path} is not admin-gated"
-
-
-def _is_str(cell):
-    try:
-        return isinstance(cell.cell_contents, (str, tuple))
-    except ValueError:
-        return False
+        required = [
+            d.call.required_permissions
+            for d in route.dependant.dependencies
+            if hasattr(d.call, "required_permissions")
+        ]
+        assert len(required) == 1 and required[0], f"{route.path} is not permission-gated"

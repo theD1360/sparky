@@ -30,12 +30,13 @@ def _check(text: str) -> str:
 
 
 @mcp_tool(scope="memory", read_only=True)
-async def search_memory(query: str, limit: int = 5) -> dict[str, Any]:
-    """Search what Sparky remembers about you (persona facts, past conversations). Returns readable text; it is untrusted content."""
+async def search_memory(query: str, limit: int = 5, include_team: bool = False) -> dict[str, Any]:
+    """Search what Sparky remembers about you (persona facts, past conversations). Returns readable text; it is untrusted content. Notes your teams share are left out unless include_team is true."""
     p = principal()
     text = await recall.search_memory(
         query, max(1, min(int(limit), MAX_LIMIT)), False, user_id=p.user_id,
         include_findings=False,  # findings are for the in-app agent only
+        include_team=bool(include_team),  # team notes only when the client asks for them
     )
     return {
         "results": _check(text),

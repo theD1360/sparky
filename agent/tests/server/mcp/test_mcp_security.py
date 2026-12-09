@@ -23,7 +23,7 @@ from servers.chat.mcp.tooling import mcp_tool
 pytestmark = pytest.mark.integration
 
 
-@mcp_tool(scope="admin", admin=True, name="test_admin_ping", read_only=True)
+@mcp_tool(scope="admin", permission="mcp.manage", name="test_admin_ping", read_only=True)
 async def _test_admin_ping() -> dict[str, Any]:
     return {"pong": True}
 
@@ -205,7 +205,8 @@ async def test_connected_apps_list_and_revoke(mcp_app, make_user, published_reso
     apps = (await mcp_app.get("/api/oauth/apps", headers=bearer(web_jwt(alice)))).json()["apps"]
     assert len(apps) == 1
     app = apps[0]
-    assert set(app) == {"client_id", "client_name", "scopes", "created_at", "last_used_at"}
+    assert set(app) == {"client_id", "client_name", "scopes", "created_at", "last_used_at", "can_teach"}
+    assert app["can_teach"] is False
     assert app["client_id"] == client_id and app["client_name"] == "Claude Code"
     assert set(app["scopes"]) == {"chats:read", "chats:write"}
     assert app["created_at"] and app["last_used_at"] is None
@@ -391,3 +392,59 @@ def test_redaction_masks_secrets_and_stores_text_as_length():
     assert out["api_key"] == "[redacted]"
     assert out["headers"] == {"Authorization": "[redacted]", "ok": "[redacted]"}
     assert out["n"] == 3 and len(out["ids"]) == 21
+
+
+async def test_can_teach_store_and_patch_endpoint(mcp_app, make_user, published_resource_events):
+    alice = await make_user("alice3")
+    bob = await make_user("bob3")
+    client_id, _, _, _ = await full_grant(mcp_app, alice, name="Claude Code")
+    url = f"/api/oauth/apps/{client_id}"
+    jwt = bearer(web_jwt(alice))
+
+    assert await store.get_can_teach(alice, client_id) is False
+
+    published_resource_events.clear()
+    resp = await mcp_app.patch(url, json={"can_teach": True}, headers=jwt)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["client_id"] == client_id and resp.json()["can_teach"] is True
+    assert any(e.resource == "oauth_app" and e.action == "updated" and e.id == client_id
+               and e.user_id == alice for e in published_resource_events)
+    assert await store.get_can_teach(alice, client_id) is True
+    assert await store.get_can_teach(bob, client_id) is False
+    apps = (await mcp_app.get("/api/oauth/apps", headers=jwt)).json()["apps"]
+    assert apps[0]["can_teach"] is True
+
+    assert (await mcp_app.patch(url, json={"can_teach": False}, headers=jwt)).json()["can_teach"] is False
+    assert await store.get_can_teach(alice, client_id) is False
+
+    # unknown client, another user's client, and a bad body
+    assert (await mcp_app.patch("/api/oauth/apps/nope", json={"can_teach": True}, headers=jwt)).status_code == 404
+    assert (await mcp_app.patch(url, json={"can_teach": True}, headers=bearer(web_jwt(bob)))).status_code == 404
+    assert await store.get_can_teach(bob, client_id) is False
+    assert (await mcp_app.patch(url, json={}, headers=jwt)).status_code == 422
+
+    # revoking the app clears the trust row
+    await mcp_app.patch(url, json={"can_teach": True}, headers=jwt)
+    await mcp_app.delete(url, headers=jwt)
+    assert await store.get_can_teach(alice, client_id) is False
+
+
+async def test_mcp_client_can_teach_resolution(mcp_app, make_user, monkeypatch):
+    from sparky.mcp_trust import mcp_client_can_teach
+
+    alice = await make_user("alice4")
+    monkeypatch.delenv("SPARKY_TRUSTED_MCP_CLIENTS", raising=False)
+    assert await mcp_client_can_teach(alice, "c1") is False
+    await store.set_can_teach(alice, "c1", True)
+    assert await mcp_client_can_teach(alice, "c1") is True
+    assert await mcp_client_can_teach("someone-else", "c1") is False
+    assert await mcp_client_can_teach(alice, None) is False
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", "c2")  # the env still works
+    assert await mcp_client_can_teach("someone-else", "c2") is True
+
+    async def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(store, "get_can_teach", boom)
+    assert await mcp_client_can_teach(alice, "c1") is False  # fails closed
+    await store.set_can_teach(alice, "c1", False)

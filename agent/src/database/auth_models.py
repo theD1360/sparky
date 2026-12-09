@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     UniqueConstraint,
 )
@@ -178,6 +179,26 @@ class UserRole(Base):
         }
 
 
+class Role(Base):
+    """A named bundle of permissions. ``user_roles.role`` holds the *name* of a site role."""
+
+    __tablename__ = "roles"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String, nullable=False)
+    description = Column(String, nullable=False, default="", server_default="")
+    scope = Column(String, nullable=False)  # 'site' | 'team'
+    builtin = Column(Boolean, nullable=False, default=False, server_default="false")
+    permissions = Column(JSON, nullable=False, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    def __repr__(self) -> str:
+        return f"<Role(scope='{self.scope}', name='{self.name}')>"
+
+
 class UserSession(Base):
     """User session model for tracking active sessions and token revocation.
 
@@ -223,3 +244,71 @@ class UserSession(Base):
             "expires_at": self.expires_at.isoformat() if self.expires_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class Team(Base):
+    """A group of users sharing resources; members hold a team-scope role."""
+
+    __tablename__ = "teams"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String, nullable=False)
+    slug = Column(String, nullable=False, unique=True)
+    description = Column(String, nullable=False, default="", server_default="")
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+
+class TeamMember(Base):
+    """A user in a team, with one team-scope role (``roles.id``)."""
+
+    __tablename__ = "team_members"
+
+    team_id = Column(String, ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role_id = Column(String, ForeignKey("roles.id"), nullable=False)
+    joined_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class Invite(Base):
+    """An invitation link. Only the SHA-256 of the token is stored."""
+
+    __tablename__ = "invites"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    token_hash = Column(String, nullable=False, unique=True)
+    team_id = Column(String, ForeignKey("teams.id", ondelete="CASCADE"), nullable=True)
+    team_role_id = Column(String, ForeignKey("roles.id", ondelete="SET NULL"), nullable=True)
+    site_role = Column(String, nullable=False, default="user", server_default="user")
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    max_uses = Column(Integer, nullable=True)
+    uses = Column(Integer, nullable=False, default=0, server_default="0")
+    revoked_at = Column(DateTime, nullable=True)
+    note = Column(String, nullable=True)
+
+
+class AuditEvent(Base):
+    """One administrative or team action (who did what to what, and when).
+
+    ``actor_id`` / ``team_id`` are plain references: the actor and target names are SNAPSHOTS so an
+    event stays readable after the user, role or team is gone. ``details`` never holds a secret.
+    """
+
+    __tablename__ = "audit_events"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    at = Column(DateTime(timezone=True), nullable=False, index=True)
+    actor_id = Column(String, nullable=True)
+    actor_name = Column(String, nullable=True)
+    action = Column(String, nullable=False)
+    target_type = Column(String, nullable=True)
+    target_id = Column(String, nullable=True)
+    target_name = Column(String, nullable=True)
+    team_id = Column(String, ForeignKey("teams.id", ondelete="SET NULL"), nullable=True)
+    details = Column(JSON, nullable=True)
+    ip = Column(String, nullable=True)

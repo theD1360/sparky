@@ -86,6 +86,29 @@ describe('ApprovalCard for deleting a document', () => {
   });
 });
 
+describe('ApprovalCard for team notes', () => {
+  const note = {
+    name: 'note_team_knowledge',
+    args: { team: 'Eng', title: 'Freeze', text: 'Friday noon' },
+    description: 'Save a note for the team: Eng\nTitle: Freeze\nText: Friday noon\nEvery current member of the team will be able to read this.',
+  };
+
+  test('shows the team and the note before anything is saved', () => {
+    renderCard({ actions: [note] });
+    expect(screen.getByText('Sparky needs approval for a change to the team notes')).toBeInTheDocument();
+    expect(screen.getByText('Team note')).toBeInTheDocument();
+    expect(screen.getByTestId('approval-tool').textContent).toBe('note_team_knowledge');
+    expect(screen.getByTestId('approval-target').textContent).toBe('Eng');
+    expect(screen.getByTestId('approval-command').textContent).toContain('Text: Friday noon');
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+  });
+
+  test('all three write tools are the team note kind', () => {
+    ['note_team_knowledge', 'update_team_knowledge', 'delete_team_knowledge'].forEach((name) => expect(kindOf({ name })).toBe('team_note'));
+  });
+});
+
 describe('ApprovalCard trusted header', () => {
   const spoof = {
     name: 'write_file',

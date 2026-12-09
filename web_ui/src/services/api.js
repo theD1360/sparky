@@ -409,9 +409,17 @@ export const denyOAuthPending = async (requestId) =>
     fallback: 'Could not deny the request',
   });
 
-/** Connected apps: `{ apps: [{ client_id, client_name, scopes, created_at, last_used_at }] }`. */
+/** Connected apps: `{ apps: [{ client_id, client_name, scopes, created_at, last_used_at, can_teach }] }`. */
 export const fetchOAuthApps = async () =>
   apiRequest('/api/oauth/apps', { fallback: 'Failed to load connected apps' });
+
+/** Let (or stop letting) an app's chats teach Sparky. Resolves with the updated app. */
+export const updateOAuthApp = async (clientId, { can_teach }) =>
+  apiRequest(`/api/oauth/apps/${encodeURIComponent(clientId)}`, {
+    method: 'PATCH',
+    body: { can_teach },
+    fallback: 'Could not change the app',
+  });
 
 /** Disconnect an app: revokes its access. */
 export const deleteOAuthApp = async (clientId) =>
@@ -448,17 +456,25 @@ export const searchDocuments = async (q, { k = 10, mode = 'hybrid', collectionId
     fallback: 'Search failed',
   });
 
-/** Collections: [{ id, name, documents, created_at }]. Unsorted (collection_id null) is not a collection. */
+/**
+ * Collections: [{ id, name, documents, created_at, team_id, team_name }], your own first, then those of your
+ * teams (team_id / team_name set). Unsorted (collection_id null) is not a collection.
+ */
 export const fetchDocumentCollections = async () =>
   apiRequest(`${DOCUMENTS}/collections`, { fallback: 'Failed to load collections' });
 
-export const createDocumentCollection = async (name) =>
-  apiRequest(`${DOCUMENTS}/collections`, { method: 'POST', body: { name }, fallback: 'Could not create the collection' });
+/** `teamId` creates the collection for that team (needs team.documents.write there); omitted = your own. */
+export const createDocumentCollection = async (name, teamId = null) =>
+  apiRequest(`${DOCUMENTS}/collections`, {
+    method: 'POST',
+    body: teamId ? { name, team_id: teamId } : { name },
+    fallback: 'Could not create the collection',
+  });
 
 export const renameDocumentCollection = async (id, name) =>
   apiRequest(`${DOCUMENTS}/collections/${encodeURIComponent(id)}`, { method: 'PATCH', body: { name }, fallback: 'Could not rename the collection' });
 
-/** Resolves with { deleted, id, moved }: its documents become Unsorted. */
+/** Resolves with { deleted, id, moved } (its documents become Unsorted); a team's collection is deleted WITH its documents ({ documents_deleted }). */
 export const deleteDocumentCollection = async (id) =>
   apiRequest(`${DOCUMENTS}/collections/${encodeURIComponent(id)}`, { method: 'DELETE', fallback: 'Could not delete the collection' });
 
@@ -527,8 +543,10 @@ const SKILLS = '/api/skills';
 export const fetchSkills = async () => apiRequest(SKILLS, { fallback: 'Failed to load skills' });
 
 /** One skill: the list item plus `skill_md` (text) and `file_list: [{ path, size }]`. */
-export const fetchSkill = async (source, name) =>
-  apiRequest(`${SKILLS}/${encodeURIComponent(source)}/${encodeURIComponent(name)}`, { fallback: 'Failed to load the skill' });
+export const fetchSkill = async (source, name, teamId = null) =>
+  apiRequest(`${SKILLS}/${encodeURIComponent(source)}/${encodeURIComponent(name)}${teamId ? `?team_id=${encodeURIComponent(teamId)}` : ''}`, {
+    fallback: 'Failed to load the skill',
+  });
 
 function skillRequest(input, fallback) {
   if (input && input.file) {
@@ -785,8 +803,27 @@ export const deleteAdminUser = async (userId) =>
 export const assignAdminRole = async (userId, role) =>
   apiRequest(`/api/admin/users/${enc(userId)}/roles`, { method: 'POST', body: { role }, fallback: 'Failed to assign role' });
 
+/** Replace a user's site roles in one transaction. */
+export const setAdminUserRoles = async (userId, roles) =>
+  apiRequest(`/api/admin/users/${enc(userId)}/roles`, { method: 'PUT', body: { roles }, fallback: 'Failed to save roles' });
+
 export const removeAdminRole = async (userId, role) =>
   apiRequest(`/api/admin/users/${enc(userId)}/roles/${enc(role)}`, { method: 'DELETE', fallback: 'Failed to remove role' });
+
+/** Roles and permissions (needs roles.manage). `scope` is 'site' or 'team'. */
+export const fetchAdminPermissions = async () =>
+  apiRequest('/api/admin/permissions', { fallback: 'Failed to load permissions' });
+
+export const fetchAdminRoles = async () => apiRequest('/api/admin/roles', { fallback: 'Failed to load roles' });
+
+export const createAdminRole = async (body) =>
+  apiRequest('/api/admin/roles', { method: 'POST', body, fallback: 'Failed to create role' });
+
+export const updateAdminRole = async (roleId, body) =>
+  apiRequest(`/api/admin/roles/${enc(roleId)}`, { method: 'PATCH', body, fallback: 'Failed to save role' });
+
+export const deleteAdminRole = async (roleId) =>
+  apiRequest(`/api/admin/roles/${enc(roleId)}`, { method: 'DELETE', fallback: 'Failed to delete role' });
 
 /**
  * Grounding record (written by the runtime from string matching): GET ?days= -> { days, turns,
@@ -796,3 +833,174 @@ export const removeAdminRole = async (userId, role) =>
  */
 export const fetchGrounding = async (days = 7) =>
   apiRequest(`/api/self-model/grounding?days=${encodeURIComponent(days)}`, { fallback: 'Failed to load the grounding record' });
+
+/** Teams (the signed-in user's own), members and team invites. */
+const TEAMS = '/api/teams';
+const teamPath = (id) => `${TEAMS}/${enc(id)}`;
+
+export const fetchMyTeams = async () => apiRequest(TEAMS, { fallback: 'Failed to load teams' });
+
+/** Team-scope roles, for pickers (any signed-in user). */
+export const fetchTeamRoles = async () => apiRequest(`${TEAMS}/roles`, { fallback: 'Failed to load team roles' });
+
+export const createTeam = async (body) => apiRequest(TEAMS, { method: 'POST', body, fallback: 'Failed to create team' });
+
+export const fetchTeam = async (id) => apiRequest(teamPath(id), { fallback: 'Failed to load team' });
+
+export const updateTeam = async (id, body) =>
+  apiRequest(teamPath(id), { method: 'PATCH', body, fallback: 'Failed to save team' });
+
+export const deleteTeam = async (id) => apiRequest(teamPath(id), { method: 'DELETE', fallback: 'Failed to delete team' });
+
+export const fetchTeamMembers = async (id) =>
+  apiRequest(`${teamPath(id)}/members`, { fallback: 'Failed to load members' });
+
+/** `body`: { user (username or email), role_id }. */
+export const addTeamMember = async (id, body) =>
+  apiRequest(`${teamPath(id)}/members`, { method: 'POST', body, fallback: 'Failed to add member' });
+
+export const changeTeamMemberRole = async (id, userId, roleId) =>
+  apiRequest(`${teamPath(id)}/members/${enc(userId)}`, {
+    method: 'PATCH',
+    body: { role_id: roleId },
+    fallback: 'Failed to change role',
+  });
+
+/** Remove a member, or leave the team when `userId` is yourself. */
+export const removeTeamMember = async (id, userId) =>
+  apiRequest(`${teamPath(id)}/members/${enc(userId)}`, { method: 'DELETE', fallback: 'Failed to remove member' });
+
+export const fetchTeamInvites = async (id) =>
+  apiRequest(`${teamPath(id)}/invites`, { fallback: 'Failed to load invitations' });
+
+/** `body`: { team_role_id?, expires_in_days?, max_uses?, note? }. Resolves with the invite plus its one-time `token` and `link`. */
+export const createTeamInvite = async (id, body) =>
+  apiRequest(`${teamPath(id)}/invites`, { method: 'POST', body, fallback: 'Failed to create invitation' });
+
+export const revokeTeamInvite = async (id, inviteId) =>
+  apiRequest(`${teamPath(id)}/invites/${enc(inviteId)}`, { method: 'DELETE', fallback: 'Failed to revoke invitation' });
+
+/** What a team shares: { collections, documents, skills, mcp_servers } counts (what deleting the team removes). */
+export const fetchTeamSharing = async (id) => apiRequest(`${teamPath(id)}/sharing`, { fallback: 'Failed to load the team' });
+
+/** The team's document collections: [{ id, name, documents, team_id, team_name }]. */
+export const fetchTeamCollections = async (id) =>
+  apiRequest(`${teamPath(id)}/collections`, { fallback: 'Failed to load the team documents' });
+
+/** Team skills (any member reads; team.skills.manage changes them). Same shapes as the personal /api/skills. */
+export const fetchTeamSkills = async (id) => apiRequest(`${teamPath(id)}/skills`, { fallback: 'Failed to load the team skills' });
+
+export const fetchTeamSkill = async (id, name) =>
+  apiRequest(`${teamPath(id)}/skills/${enc(name)}`, { fallback: 'Failed to load the skill' });
+
+export const previewTeamSkill = async (id, input) =>
+  apiRequest(`${teamPath(id)}/skills/import`, skillRequest(input, 'Could not read the skill'));
+
+/** Saves a reviewed skill for the team, switched off. */
+export const saveTeamSkill = async (id, input) =>
+  apiRequest(`${teamPath(id)}/skills`, skillRequest(input, 'Could not save the skill'));
+
+export const updateTeamSkill = async (id, name, body) =>
+  apiRequest(`${teamPath(id)}/skills/${enc(name)}`, { method: 'PUT', body, fallback: 'Could not save the skill' });
+
+/** `flags`: { enabled?, allow_unattended? }. */
+export const patchTeamSkill = async (id, name, flags) =>
+  apiRequest(`${teamPath(id)}/skills/${enc(name)}`, { method: 'PATCH', body: flags, fallback: 'Could not change the skill' });
+
+export const deleteTeamSkill = async (id, name) =>
+  apiRequest(`${teamPath(id)}/skills/${enc(name)}`, { method: 'DELETE', fallback: 'Could not delete the skill' });
+
+/**
+ * Team MCP servers: { servers: [{ name, url, description, has_bearer_token, bearerToken: '***', headers: { k: '***' } }] }.
+ * Secrets are write-only: the server never returns them. On an update, send '***' back to keep a stored value.
+ */
+export const fetchTeamMcpServers = async (id) =>
+  apiRequest(`${teamPath(id)}/mcp/servers`, { fallback: 'Failed to load the team MCP servers' });
+
+export const createTeamMcpServer = async (id, body) =>
+  apiRequest(`${teamPath(id)}/mcp/servers`, { method: 'POST', body, fallback: 'Failed to add the MCP server' });
+
+export const updateTeamMcpServer = async (id, name, body) =>
+  apiRequest(`${teamPath(id)}/mcp/servers/${enc(name)}`, { method: 'PUT', body, fallback: 'Failed to save the MCP server' });
+
+export const deleteTeamMcpServer = async (id, name) =>
+  apiRequest(`${teamPath(id)}/mcp/servers/${enc(name)}`, { method: 'DELETE', fallback: 'Failed to remove the MCP server' });
+
+/** Team knowledge: notes a team shares with its members. Members read; team.knowledge.write changes them. Non-members get a 404. */
+export const fetchTeamKnowledge = async (id, q = '') =>
+  apiRequest(`${teamPath(id)}/knowledge${q ? `?q=${enc(q)}` : ''}`, { fallback: 'Failed to load the team knowledge' });
+
+export const createTeamNote = async (id, body) =>
+  apiRequest(`${teamPath(id)}/knowledge`, { method: 'POST', body, fallback: 'Failed to save the note' });
+
+export const updateTeamNote = async (id, noteId, body) =>
+  apiRequest(`${teamPath(id)}/knowledge/${enc(noteId)}`, { method: 'PUT', body, fallback: 'Failed to save the note' });
+
+export const deleteTeamNote = async (id, noteId) =>
+  apiRequest(`${teamPath(id)}/knowledge/${enc(noteId)}`, { method: 'DELETE', fallback: 'Failed to delete the note' });
+
+/** Admin: every team, server settings and site invitations. */
+export const fetchAdminTeams = async () => apiRequest('/api/admin/teams', { fallback: 'Failed to load teams' });
+
+export const fetchAdminInvites = async () => apiRequest('/api/admin/invites', { fallback: 'Failed to load invitations' });
+
+/** `body`: { team_id?, team_role_id?, site_role?, expires_in_days?, max_uses?, note? }. */
+export const createAdminInvite = async (body) =>
+  apiRequest('/api/admin/invites', { method: 'POST', body, fallback: 'Failed to create invitation' });
+
+export const revokeAdminInvite = async (inviteId) =>
+  apiRequest(`/api/admin/invites/${enc(inviteId)}`, { method: 'DELETE', fallback: 'Failed to revoke invitation' });
+
+/** { registration_mode: 'open' | 'invite', team_creation: 'everyone' | 'admins', audit_retention_days: number } */
+export const fetchAdminSettings = async () => apiRequest('/api/admin/settings', { fallback: 'Failed to load settings' });
+
+export const updateAdminSettings = async (body) =>
+  apiRequest('/api/admin/settings', { method: 'PUT', body, fallback: 'Failed to save settings' });
+
+/** Public: { status, team_name, invited_by }. */
+export const fetchInvitePreview = async (token) =>
+  apiRequest(`/api/invites/${enc(token)}`, { fallback: 'Failed to load the invitation' });
+
+export const acceptInvite = async (token) =>
+  apiRequest(`/api/invites/${enc(token)}/accept`, { method: 'POST', fallback: 'Failed to accept the invitation' });
+
+/** Public: { mode: 'open' | 'invite', first_user }. */
+export const fetchRegistration = async () =>
+  apiRequest('/api/auth/registration', { fallback: 'Failed to load sign-up settings' });
+
+/** Audit log. Filters are query params; paging is keyset: pass the previous page's `next_cursor` as `before`. */
+const queryString = (params) => {
+  const q = new URLSearchParams();
+  Object.entries(params || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') q.set(k, String(v));
+  });
+  const text = q.toString();
+  return text ? `?${text}` : '';
+};
+
+/** Admin & team activity (audit.view): { events: [{ id, at, actor_id, actor_name, action, target_type, target_id, target_name, team_id, details, ip }], next_cursor }. */
+export const fetchAdminAudit = async (params) =>
+  apiRequest(`/api/admin/audit${queryString(params)}`, { fallback: 'Failed to load the audit log' });
+
+/** Calls MCP clients made (audit.view): { calls: [{ id, at, user_id, user_name, client_id, tool, scope, args, ok, error, chat_id, duration_ms }], next_cursor }. */
+export const fetchAdminMcpAudit = async (params) =>
+  apiRequest(`/api/admin/audit/mcp${queryString(params)}`, { fallback: 'Failed to load the MCP calls' });
+
+/** One team's activity (team.settings.manage): same shape as the admin events. */
+export const fetchTeamAudit = async (id, params) =>
+  apiRequest(`${teamPath(id)}/audit${queryString(params)}`, { fallback: 'Failed to load the team activity' });
+
+/** The filtered admin view as a CSV Blob (the bearer header rules out a plain download link). */
+export const exportAdminAudit = async (params) => {
+  const response = await fetch(apiUrl(`/api/admin/audit/export${queryString(params)}`), { headers: getAuthHeaders() });
+  if (!response.ok) {
+    let detail = null;
+    try {
+      detail = errorMessage(await response.json(), null);
+    } catch (error) {
+      detail = null;
+    }
+    throw new ApiError(detail || `Export failed (${response.status})`, response.status, detail);
+  }
+  return response.blob();
+};

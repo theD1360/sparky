@@ -4,7 +4,7 @@ import logging
 from functools import wraps
 from typing import AsyncGenerator, Callable, List, Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -147,8 +147,95 @@ def require_roles(*required_roles: str):
     return decorator
 
 
+def require_permission(*permissions: str):
+    """Dependency factory: the user must hold every one of the site ``permissions``.
+
+    Returns the current active user. Permissions are resolved once per request.
+    """
+    from services.permissions import request_permissions
+
+    async def dependency(
+        request: Request,
+        current_user: "User" = Depends(get_current_active_user),  # type: ignore
+        db: AsyncSession = Depends(get_db),
+    ) -> "User":  # type: ignore
+        granted = await request_permissions(request, db, current_user.id)
+        missing = [p for p in permissions if p not in granted]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient permissions. Required: {', '.join(permissions)}",
+            )
+        return current_user
+
+    dependency.required_permissions = tuple(permissions)  # type: ignore[attr-defined]
+    return dependency
+
+
+def require_any_permission(*permissions: str):
+    """Dependency factory: the user must hold at least one of the site ``permissions``.
+
+    Returns the current active user. Permissions are resolved once per request.
+    """
+    from services.permissions import request_permissions
+
+    async def dependency(
+        request: Request,
+        current_user: "User" = Depends(get_current_active_user),  # type: ignore
+        db: AsyncSession = Depends(get_db),
+    ) -> "User":  # type: ignore
+        granted = await request_permissions(request, db, current_user.id)
+        if not any(p in granted for p in permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient permissions. Required one of: {', '.join(permissions)}",
+            )
+        return current_user
+
+    dependency.required_permissions = tuple(permissions)  # type: ignore[attr-defined]
+    return dependency
+
+
+def require_team_permission(*permissions: str):
+    """Dependency factory for routes with a ``team_id`` path parameter: the user must hold every
+    one of the team ``permissions`` in that team (holders of the site permission
+    ``teams.manage`` hold them all everywhere).
+
+    404 when the team does not exist or the user can neither see it (not a member, no
+    ``teams.manage``); 403 when a member lacks a permission. Returns the current active user.
+    """
+
+    async def dependency(
+        team_id: str,
+        request: Request,
+        current_user: "User" = Depends(get_current_active_user),  # type: ignore
+        db: AsyncSession = Depends(get_db),
+    ) -> "User":  # type: ignore
+        from sqlalchemy import select
+
+        from database.auth_models import Team
+        from services.permissions import request_permissions
+        from services.teams import get_membership, resolve_team_permissions
+
+        if (await db.execute(select(Team.id).where(Team.id == team_id))).first() is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found")
+        site = await request_permissions(request, db, current_user.id)
+        if "teams.manage" not in site and await get_membership(db, team_id, current_user.id) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found")
+        granted = await resolve_team_permissions(db, current_user.id, team_id)
+        if any(p not in granted for p in permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient team permissions. Required: {', '.join(permissions)}",
+            )
+        return current_user
+
+    dependency.required_team_permissions = tuple(permissions)  # type: ignore[attr-defined]
+    return dependency
+
+
 def require_admin(func: Callable) -> Callable:
-    """Decorator to require admin role for a route.
+    """Decorator to require the built-in admin role for a route.
 
     Args:
         func: Route function to protect

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Optional
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 
 from database.database import get_database_manager
 from database.oauth_models import (
@@ -419,7 +419,39 @@ async def revoke_user_client(user_id: str, client_id: str) -> int:
             )
             .values(revoked_at=utcnow())
         )
+        await s.execute(
+            text("DELETE FROM mcp_client_trust WHERE user_id = :u AND client_id = :c"),
+            {"u": user_id, "c": client_id},
+        )
         return result.rowcount or 0
+
+
+async def get_can_teach(user_id: str, client_id: str) -> bool:
+    """Has this user let this app's chats teach Sparky? False when never set."""
+    async with session() as s:
+        row = (
+            await s.execute(
+                text(
+                    "SELECT can_teach FROM mcp_client_trust "
+                    "WHERE user_id = :u AND client_id = :c"
+                ),
+                {"u": user_id, "c": client_id},
+            )
+        ).first()
+    return bool(row[0]) if row else False
+
+
+async def set_can_teach(user_id: str, client_id: str, value: bool) -> None:
+    async with session() as s:
+        await s.execute(
+            text(
+                "INSERT INTO mcp_client_trust (user_id, client_id, can_teach, updated_at) "
+                "VALUES (:u, :c, :v, now()) "
+                "ON CONFLICT (user_id, client_id) DO UPDATE "
+                "SET can_teach = EXCLUDED.can_teach, updated_at = now()"
+            ),
+            {"u": user_id, "c": client_id, "v": bool(value)},
+        )
 
 
 async def list_user_apps(user_id: str) -> list[dict]:
@@ -438,6 +470,16 @@ async def list_user_apps(user_id: str) -> list[dict]:
         ).scalars().all()
         if not active:
             return []
+        teach = {
+            r[0]
+            for r in await s.execute(
+                text(
+                    "SELECT client_id FROM mcp_client_trust "
+                    "WHERE user_id = :u AND can_teach"
+                ),
+                {"u": user_id},
+            )
+        }
         families = {t.family_id for t in active}
         history = (
             await s.execute(select(OAuthToken).where(OAuthToken.family_id.in_(families)))
@@ -464,6 +506,7 @@ async def list_user_apps(user_id: str) -> list[dict]:
                 "scopes": [],
                 "created_at": None,
                 "last_used_at": None,
+                "can_teach": token.client_id in teach,
             },
         )
         for scope in token.scopes or []:

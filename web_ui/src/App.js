@@ -9,6 +9,7 @@ import ChatRail from './components/chat/ChatRail';
 import { deriveRail } from './utils/chatRail';
 import { nestSubAgents } from './components/chat/nestSubAgents';
 import { useRailOpen } from './utils/chatRailState';
+import { hasAnyPermission } from './utils/permissions';
 import { buildMessagesFromHistory, cancelledStatusText, isDuplicateReply, isIdleStatus, isRunningStatus, pairToolResult, thoughtEntry, toolResultEntry, toolUseEntry, userMessageFromFrame } from './components/chat/chatHistory';
 import { applyApprovalResolved, approvalEntryFromFrame, resumesTurn, upsertApproval, withPendingApprovals } from './components/chat/approval';
 import SpeechOutput from './components/chat/SpeechOutput';
@@ -1763,7 +1764,7 @@ function App({ onAppearanceChange }) {
 
     if (event.key === 'A' && event.ctrlKey && event.shiftKey) {
       event.preventDefault();
-      navigate('/admin');
+      if (hasAnyPermission(user)) navigate('/admin');
       return;
     }
   };
@@ -1786,7 +1787,7 @@ function App({ onAppearanceChange }) {
       ? displayChatName(titleChat)
       : displayChatName({ chat_id: currentChatId, chat_name: localChatName || DEFAULT_CHAT_NAME })
     : '';
-  const isAdmin = Boolean(user && user.roles && user.roles.includes('admin'));
+  const isAdmin = hasAnyPermission(user);
 
   // Empty state: no messages and nothing loading. A chat that exists only because a file was attached
   // (draft) still counts as empty.

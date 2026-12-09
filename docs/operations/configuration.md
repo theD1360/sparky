@@ -115,6 +115,7 @@ The defaults below come from the code (`agent/src`). Where Docker Compose sets a
 | `SPARKY_PERSONA_MIN_EVIDENCE` | `3` | Sightings an inferred persona item needs to become active. |
 | `SPARKY_PERSONA_CACHE_TTL_SECONDS` | `3600` | Lifetime of the cached persona. |
 | `SPARKY_CONVERSATION_MAX_NODES` | `500` | Private conversation-derived notes one user may hold. |
+| `SPARKY_TRUSTED_MCP_CLIENTS` | empty | Admin override: comma-separated OAuth client ids (not names) of MCP clients that always count like your own live chats. The normal way is the per-app "Sparky learns from this app's chats" switch in Settings, Connected apps (stored per user, effective on the next turn, no restart). Not trusted by either: the MCP chat is untrusted for learning (the chat is marked tainted and self writes are refused). A chat already marked stays marked. |
 | `SPARKY_FINDINGS_MAX` | `200` | Findings (`note_finding`) one user may hold. At the cap new ones are refused; old ones are never deleted automatically. |
 | `SPARKY_SELF_MIN_EVIDENCE` | `2` | Distinct chats a lesson Sparky drew himself (or a fact) needs to become active. A user's own explicit note, and a view Sparky records or states himself, is active after one sighting, in a thread free of outside content. |
 | `SPARKY_SELF_MAX_ITEMS` | `12` | Most lessons and facts from the self-model in each turn's context. |
@@ -140,6 +141,9 @@ Settings for the [document library](../user-guide/documents.md). None of them is
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `SPARKY_DOCUMENTS_MAX` | `200` | Documents one user may hold. At the limit an upload is refused with `409`. An invalid value falls back to `200`. |
+| `SPARKY_DOCUMENTS_OCR_MAX_PAGES` | `100` | Pages of one PDF that may be read with OCR. Needs `tesseract` on the server (the Docker image has it); without it PDFs are read from their text only. |
+| `SPARKY_DOCUMENTS_OCR_SHORT_PDF_PAGES` | `10` | PDFs with at most this many pages are checked with OCR on every page, to catch fonts that drop characters. `0` turns this off. |
+| `SPARKY_TESSERACT_CMD` | `tesseract` | Path of the Tesseract binary used for OCR. |
 | `SPARKY_CHAT_UPLOADS_MAX` | `500` | Chat attachments one user may hold that they have not kept. They do not count toward `SPARKY_DOCUMENTS_MAX`. |
 | `SPARKY_DOCUMENT_MIN_SIMILARITY` | `0.3` | Lowest vector similarity (cosine, 0 to 1) a passage needs to be returned by document search. An invalid value falls back to `0.3`. |
 | `SPARKY_DOCUMENT_SEARCH_MODE` | `hybrid` | `hybrid` (vector similarity plus full-text match) or `vector`. Any other value means `hybrid`. A request can override it with `mode`. |
@@ -197,7 +201,8 @@ Invalid numbers fall back to the default. The built-in and server folders and th
 | `SPARKY_MCP_ADMIN_TOOLS` | `false` | Offer the admin tools and the `admin` scope. |
 | `SPARKY_MCP_RATE_PER_MIN` | `120` | Tool calls per user per minute. |
 | `SPARKY_MCP_SEND_RATE_PER_MIN` | `20` | `send_message` calls per user per minute. |
-| `SPARKY_MCP_AUDIT_RETENTION_DAYS` | `90` | Days audit rows are kept. `0` keeps them all. |
+| `SPARKY_MCP_AUDIT_RETENTION_DAYS` | `90` | Days the rows of MCP app calls are kept. `0` keeps them all. (The admin and team [audit log](../user-guide/accounts-and-admin.md#audit-log) is kept for the `audit_retention_days` server setting instead: 365 days by default, set in Admin, Settings.) |
+| `SPARKY_TRUST_PROXY_HEADERS` | `false` | Record the first `X-Forwarded-For` address in audit events instead of the connecting address. Set it only behind a proxy that overwrites that header. |
 
 ## Logging
 

@@ -11,7 +11,7 @@ dependencies = [
     "google-genai (>=1.0.0)",
     "mcp (>=1.30.0,<2.0.0)",
     "python-dotenv (>=1.1.1,<2.0.0)",
-    "pillow (>=11.3.0,<12.0.0)",
+    "pillow (>=11.3.0,<14.0.0)",
     "typer[all] (>=0.19.2,<0.20.0)",
     "black (>=25.9.0,<26.0.0)",
     "isort (>=7.0.0,<8.0.0)",
@@ -61,6 +61,9 @@ dependencies = [
     "redis (>=5.0.0,<9.0.0)",
     "pypdf (>=5.0.0,<7.0.0)",
     "python-docx (>=1.1.0,<2.0.0)",
+    "markitdown[pdf,pptx,xlsx] (>=0.1.10,<0.2.0) ; python_version < \"3.15\"",
+    "pypdfium2 (>=4.30.0,<6.0.0)",
+    "pytesseract (>=0.3.10,<0.4.0)",
 ]
 
 [project.scripts]

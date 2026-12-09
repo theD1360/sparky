@@ -28,12 +28,24 @@ describe('invalidationsFor', () => {
   });
 
   test.each(ACTIONS)('user/%s: admin scope refetches the users table, user scope the account', (action) => {
-    expect(invalidationsFor(frame('user', action, { scope: 'admin' }), ctx)).toEqual([qk.admin.users()]);
+    expect(invalidationsFor(frame('user', action, { scope: 'admin' }), ctx)).toEqual([qk.admin.users(), qk.admin.roles()]);
     expect(invalidationsFor(frame('user', action, { scope: 'user' }), ctx)).toEqual([qk.me()]);
   });
 
   test.each(ACTIONS)('env/%s refetches the env table', (action) => {
     expect(invalidationsFor(frame('env', action, { scope: 'admin' }), ctx)).toEqual([qk.admin.env()]);
+  });
+
+  test.each(ACTIONS)('team/%s and team_member/%s refetch the user\'s teams, admins also the team list', (action) => {
+    ['team', 'team_member'].forEach((resource) => {
+      expect(invalidationsFor(frame(resource, action), ctx)).toEqual([qk.teams('u1')]);
+      expect(invalidationsFor(frame(resource, action, { scope: 'admin' }), ctx)).toEqual([qk.admin.teams(), qk.teams('u1')]);
+    });
+  });
+
+  test.each(ACTIONS)('invite/%s refetches the invitations', (action) => {
+    expect(invalidationsFor(frame('invite', action, { scope: 'admin' }), ctx)).toEqual([qk.admin.invites(), qk.teams('u1')]);
+    expect(invalidationsFor(frame('invite', action), ctx)).toEqual([qk.teams('u1')]);
   });
 
   test.each(ACTIONS)('tool_cache/%s refetches the cache status and the personal MCP list', (action) => {

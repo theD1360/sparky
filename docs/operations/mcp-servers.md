@@ -61,7 +61,7 @@ Then apply it with `docker compose up -d server worker`. A plain `restart` does 
 
 ## Check what is loaded
 
-On the admin page, **Cache management** shows whether the toolchain is initialized and the total server count. The API route is `GET /api/admin/tool_cache_status` (admin only). Ask Sparky in chat: "Which tools do you have right now?" The Help dialog lists commands and resources.
+On the admin page, the **System** section shows whether the toolchain is initialized and the total server count. The API route is `GET /api/admin/tool_cache_status` (admin only). Ask Sparky in chat: "Which tools do you have right now?" The Help dialog lists commands and resources.
 
 ## Troubleshooting
 

@@ -1,11 +1,16 @@
 """Where skills come from, and which of them one user can use.
 
-Three sources, loaded in this order (a later skill with the same name replaces an earlier
+Four sources, loaded in this order (a later skill with the same name replaces an earlier
 one for that user):
 
 * ``built-in``: ``agent/skills/`` in the repository (``SPARKY_BUILTIN_SKILLS_DIR`` overrides it);
 * ``server``: ``SPARKY_SKILLS_DIR`` (default ``agent/uploads/skills/server/``), managed by the admin;
+* ``team``: the skills of the teams the user belongs to (``sparky.skills.team_store``), managed with
+  ``team.skills.manage``; when two of the user's teams have a skill of the same name the team that
+  comes first alphabetically (case-insensitive) wins, and Settings shows the conflict;
 * ``user``: the user's own skills in Postgres (``sparky.skills.store``).
+
+So a name conflict resolves user > team > server > built-in.
 
 An admin can also turn a built-in or server skill off for everyone (``server_settings``, key
 ``skills.disabled``): it then disappears from every user's list and from the agent. Scheduled
@@ -52,13 +57,15 @@ from .spec import (
     validate_name,
 )
 from .store import SkillNameTaken, SkillStore
+from .team_store import TeamSkillStore
 
 logger = logging.getLogger(__name__)
 
 BUILT_IN = "built-in"
 SERVER = "server"
+TEAM = "team"
 USER = "user"
-SOURCES = (BUILT_IN, SERVER, USER)
+SOURCES = (BUILT_IN, SERVER, TEAM, USER)
 PREF_DISABLED = "skills.disabled"
 DEFAULT_MAX_ENABLED = 50
 DEFAULT_PROMPT_CHARS = 8000
@@ -203,8 +210,10 @@ class SkillsService:
         prefs: Any,
         dirs: Optional[Dict[str, Path]] = None,
         server_settings: Any = None,
+        team_store: Any = None,
     ) -> None:
         self.store = store
+        self.team_store = team_store  # TeamSkillStore, or None (no team skills)
         self.prefs = prefs
         self._dirs = dirs
         self.server_settings = server_settings  # has get_disabled_skills / set_disabled_skills
@@ -272,6 +281,27 @@ class SkillsService:
                         "updated_at": None,
                     }
                 )
+        if self.team_store is not None:
+            for row in await self.team_store.list_for_user(user_id):
+                if unattended and not row["allow_unattended"]:
+                    continue
+                entries.append(
+                    {
+                        "name": row["name"],
+                        "description": row["description"],
+                        "source": TEAM,
+                        "team_id": row["team_id"],
+                        "team_name": row["team_name"],
+                        "enabled": bool(row["enabled"]),
+                        "files": int(row["files"]),
+                        "bytes": int(row["bytes"]),
+                        "source_ref": row.get("source_ref") or "",
+                        "origin": row.get("source") or "upload",
+                        "allow_unattended": bool(row["allow_unattended"]),
+                        "version": int(row["version"]),
+                        "updated_at": row.get("updated_at"),
+                    }
+                )
         for row in await self.store.list_skills(user_id):
             if unattended and not row["allow_unattended"]:
                 continue
@@ -298,15 +328,20 @@ class SkillsService:
         ``in_prompt`` (it fits the prompt budget)."""
         override = user_override_allowed()
         order = {s: i for i, s in enumerate(SOURCES)}
+        # A later entry replaces an earlier one. Within the team source the team that comes first
+        # by name must win, so those go last: sort them by team name descending first (stable).
+        ranked = sorted(
+            entries, key=lambda e: ((e.get("team_name") or "").lower(), e.get("team_id") or ""), reverse=True
+        )
         winner: Dict[str, Dict[str, Any]] = {}
-        for e in sorted(entries, key=lambda e: order[e["source"]]):
+        for e in sorted(ranked, key=lambda e: order[e["source"]]):
             if not e["enabled"]:
                 continue
-            if e["source"] == USER and not override and e["name"] in winner:
+            if e["source"] in (TEAM, USER) and not override and e["name"] in winner and winner[e["name"]]["source"] in (BUILT_IN, SERVER):
                 continue
             winner[e["name"]] = e
         names_below = {
-            e["name"] for e in entries if e["source"] != USER
+            e["name"] for e in entries if e["source"] in (BUILT_IN, SERVER)
         }
         budget = prompt_budget()
         # Effective skills in load order; user skills that do not fit are dropped, the
@@ -329,7 +364,14 @@ class SkillsService:
             e["overridden_by"] = (
                 top["source"] if top is not None and top is not e and e["enabled"] else None
             )
-            e["refused"] = bool(e["source"] == USER and not override and e["name"] in names_below)
+            e["refused"] = bool(e["source"] in (TEAM, USER) and not override and e["name"] in names_below)
+            # two teams hold this name: the one named here wins (shown as a conflict in Settings)
+            e["conflict_with"] = (
+                top["team_name"]
+                if e["source"] == TEAM and e["enabled"] and top is not None and top is not e
+                and top["source"] == TEAM
+                else None
+            )
             e["in_prompt"] = bool(
                 e["enabled"] and top is e and not (e["source"] == USER and e["name"] in dropped)
             )
@@ -350,8 +392,8 @@ class SkillsService:
         for e in entries:
             if not e["in_prompt"] and e["overridden_by"] is None:
                 hidden[e["source"]].add(e["name"])
-            if e["source"] == USER and e["refused"]:
-                hidden[USER].add(e["name"])
+            if e["source"] in (TEAM, USER) and e["refused"]:
+                hidden[e["source"]].add(e["name"])
         vis = Visibility(entries=entries, hidden=hidden)
         self._cache[(user_id, unattended)] = (now, vis)
         return vis
@@ -380,12 +422,33 @@ class SkillsService:
 
     # -- reading one skill ------------------------------------------------------------
 
-    async def get(self, user_id: str, source: str, name: str) -> Optional[Dict[str, Any]]:
-        """The listing entry plus ``skill_md`` and ``file_list``; None when not visible."""
+    async def get(
+        self, user_id: str, source: str, name: str, team_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """The listing entry plus ``skill_md`` and ``file_list``; None when not visible. A team
+        skill is found among the skills of the user's own teams (``team_id`` picks one when two
+        teams have the name; the effective one otherwise)."""
         entries = await self.list_for_user(user_id)
-        entry = next((e for e in entries if e["source"] == source and e["name"] == name), None)
+        entry = next(
+            (
+                e for e in entries
+                if e["source"] == source and e["name"] == name
+                and (source != TEAM or not team_id or e.get("team_id") == team_id)
+            ),
+            None,
+        )
         if entry is None:
             return None
+        if source == TEAM:
+            files = await self._teams().list_files(entry["team_id"], name)
+            if files is None:
+                return None
+            md = await self._teams().get_file(entry["team_id"], name, SKILL_FILE)
+            return {
+                **entry,
+                "skill_md": (md or b"").decode("utf-8", errors="replace"),
+                "file_list": [{"path": f["path"], "size": f["size"]} for f in files],
+            }
         if source == USER:
             files = await self.store.list_files(user_id, name)
             if files is None:
@@ -405,12 +468,24 @@ class SkillsService:
             "file_list": file_list,
         }
 
-    async def read_file(self, user_id: str, source: str, name: str, path: str) -> Optional[bytes]:
+    async def read_file(
+        self, user_id: str, source: str, name: str, path: str, team_id: Optional[str] = None
+    ) -> Optional[bytes]:
         """One file of a visible skill, or None (unknown skill, path or not the user's)."""
         try:
             path = clean_path(path)
         except SkillError:
             return None
+        if source == TEAM:
+            entry = next(
+                (
+                    e for e in await self.list_for_user(user_id)
+                    if e["source"] == TEAM and e["name"] == name
+                    and (not team_id or e.get("team_id") == team_id)
+                ),
+                None,
+            )
+            return await self._teams().get_file(entry["team_id"], name, path) if entry else None
         if source == USER:
             return await self.store.get_file(user_id, name, path)
         if source not in (BUILT_IN, SERVER) or self.disk_skills(source).get(name) is None:
@@ -495,6 +570,94 @@ class SkillsService:
     async def delete(self, user_id: str, name: str) -> bool:
         ok = await self.store.delete_skill(user_id, name)
         self.invalidate(user_id)
+        return ok
+
+    # -- team skills (managed with team.skills.manage; the route checks it) ---------------------
+
+    def _teams(self) -> Any:
+        if self.team_store is None:
+            raise RuntimeError("Team skills are not available")
+        return self.team_store
+
+    async def team_list(self, team_id: str) -> List[Dict[str, Any]]:
+        """A team's own skills as its members see them (no per-user state)."""
+        rows = await self._teams().list_skills(team_id)
+        return [
+            {
+                "name": r["name"],
+                "description": r["description"],
+                "source": TEAM,
+                "team_id": team_id,
+                "enabled": bool(r["enabled"]),
+                "files": int(r["files"]),
+                "bytes": int(r["bytes"]),
+                "source_ref": r.get("source_ref") or "",
+                "origin": r.get("source") or "upload",
+                "allow_unattended": bool(r["allow_unattended"]),
+                "version": int(r["version"]),
+                "updated_at": r.get("updated_at"),
+            }
+            for r in rows
+        ]
+
+    async def team_get(self, team_id: str, name: str) -> Optional[Dict[str, Any]]:
+        entry = next((e for e in await self.team_list(team_id) if e["name"] == name), None)
+        if entry is None:
+            return None
+        files = await self._teams().list_files(team_id, name)
+        if files is None:
+            return None
+        md = await self._teams().get_file(team_id, name, SKILL_FILE)
+        return {
+            **entry,
+            "skill_md": (md or b"").decode("utf-8", errors="replace"),
+            "file_list": [{"path": f["path"], "size": f["size"]} for f in files],
+        }
+
+    async def team_read_file(self, team_id: str, name: str, path: str) -> Optional[bytes]:
+        try:
+            path = clean_path(path)
+        except SkillError:
+            return None
+        return await self._teams().get_file(team_id, name, path)
+
+    async def team_create(self, team_id: str, pkg: SkillPackage, by: str = "") -> None:
+        """Save a reviewed package as the team's skill, DISABLED (``SkillNameTaken``;
+        ``OverrideRefused`` as for a user skill)."""
+        if not user_override_allowed() and await self.clash(pkg.name):
+            raise OverrideRefused(pkg.name)
+        await self._teams().create_skill(
+            team_id, name=pkg.name, description=pkg.description, files=pkg.files,
+            source=pkg.source, source_ref=pkg.source_ref, created_by=by,
+        )
+        self.invalidate()
+
+    async def team_replace(
+        self, team_id: str, name: str, pkg: SkillPackage, *, update_source: bool = False
+    ) -> bool:
+        if pkg.name != name:
+            raise SkillError("A skill cannot be renamed; save it under the new name instead")
+        extra = {"source_ref": pkg.source_ref, "disable": True} if update_source else {}
+        ok = await self._teams().replace_skill(
+            team_id, name, description=pkg.description, files=pkg.files, **extra
+        )
+        self.invalidate()
+        return ok
+
+    async def team_set_flags(
+        self, team_id: str, name: str, *, enabled: Optional[bool] = None,
+        allow_unattended: Optional[bool] = None,
+    ) -> bool:
+        validate_name(name)
+        ok = await self._teams().set_flags(
+            team_id, name, enabled=enabled, allow_unattended=allow_unattended
+        )
+        self.invalidate()
+        return ok
+
+    async def team_delete(self, team_id: str, name: str) -> bool:
+        ok = await self._teams().delete_skill(team_id, name)
+        self.invalidate()
         return ok
 
     # -- the admin's view: server skills on disk, and what is off for everyone ---------------
@@ -662,6 +825,7 @@ def get_service() -> SkillsService:
             SkillStore(manager),
             PrefsAdapter(UserService(KnowledgeRepository(manager))),
             server_settings=ServerSettings(manager),
+            team_store=TeamSkillStore(manager),
         )
     return _service
 
@@ -669,6 +833,7 @@ def get_service() -> SkillsService:
 __all__ = [
     "BUILT_IN",
     "SERVER",
+    "TEAM",
     "USER",
     "OverrideRefused",
     "SkillNameTaken",

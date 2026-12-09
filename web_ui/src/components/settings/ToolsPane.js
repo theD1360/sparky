@@ -123,6 +123,19 @@ export default function ToolsPane({ enabled = true }) {
             mcp.system.map((server) => <ServerRow key={server.name} server={server} system />)
           )}
 
+          {mcp.team.length > 0 ? (
+            <>
+              <GroupHeading>Team servers</GroupHeading>
+              {mcp.team.map((server) => (
+                <ServerRow
+                  key={server.name}
+                  server={{ ...server, name: server.display_name || server.name }}
+                  team={server.team_name}
+                />
+              ))}
+            </>
+          ) : null}
+
           <GroupHeading action={mcp.extra.length > 0 ? <AddButton onClick={openAdd} /> : null}>Your servers</GroupHeading>
           {removeError ? (
             <Alert severity="error" onClose={() => setRemoveError('')} sx={{ mb: 1 }}>

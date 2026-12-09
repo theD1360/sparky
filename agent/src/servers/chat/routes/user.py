@@ -691,10 +691,21 @@ async def list_user_mcp_servers_impl(user_id: str) -> Dict[str, Any]:
     _with_status(system, statuses)
     _with_status(extra, statuses)
 
+    # servers shared by the user's teams: read-only here, secrets masked (managed under Teams)
+    team: List[Dict[str, Any]] = []
+    try:
+        from services import team_mcp
+
+        team = await team_mcp.listing_for_user(user_id)
+    except Exception as e:  # pragma: no cover
+        logger.warning("Could not list team MCP servers for %s: %s", user_id, e)
+    _with_status(team, statuses)
+
     return {
         "success": True,
         "system": system,
         "extra": extra,
+        "team": team,
         "builtin_tools": _builtin_tools(),
     }
 
@@ -738,6 +749,12 @@ async def create_user_mcp_server_impl(
     name = (definition_in.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="Server name is required")
+    from services.team_mcp import TEAM_PREFIX, is_team_server
+
+    if is_team_server(name):
+        raise HTTPException(
+            status_code=400, detail=f"Names starting with '{TEAM_PREFIX}' are reserved for team servers"
+        )
     if name in system_server_names():
         raise HTTPException(
             status_code=403,

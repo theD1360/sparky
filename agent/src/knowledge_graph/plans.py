@@ -205,7 +205,8 @@ async def save_plan(
         if wanted.lower() == PLANS_COLLECTION.lower():
             wanted = ""
         if wanted and wanted.lower() != "unsorted":
-            colls = await store.list_collections(user_id)
+            # plans are never shared: only the user's own collections
+            colls = [c for c in await store.list_collections(user_id) if not c.get("team_id")]
             match = next((c for c in colls if c["name"].lower() == wanted.lower()), None)
             if match is None:
                 listing = ", ".join(sorted((c["name"] for c in colls), key=str.lower)) or "none yet"

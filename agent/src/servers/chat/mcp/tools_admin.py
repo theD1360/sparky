@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from services.user_mcp import mask_definition, url_origin
 
-from .tooling import ToolError, call_route_logic, mcp_tool
+from .tooling import ToolError, call_route_logic, mcp_tool, principal
 
 MAX_LOG_LINES = 500
 MAX_LOG_CHARS = 100_000
@@ -94,7 +94,12 @@ def _restore_masked(new: Dict[str, Any], existing: Dict[str, Any]) -> Dict[str, 
     return new
 
 
-@mcp_tool(scope="admin", admin=True, read_only=True)
+def _actor() -> tuple:
+    """The audit actor: the authenticated caller (name filled in from the account)."""
+    return (principal().user_id, principal().username)
+
+
+@mcp_tool(scope="admin", permission="mcp.manage", read_only=True)
 async def admin_mcp_list() -> dict[str, Any]:
     """List the system-wide MCP servers from mcp.json. Secrets (tokens, header and env values) are masked."""
     from servers.chat.routes import admin as admin_routes
@@ -103,7 +108,7 @@ async def admin_mcp_list() -> dict[str, Any]:
     return {"servers": [_row(s) for s in result["servers"]], "total": result["total"]}
 
 
-@mcp_tool(scope="admin", admin=True, open_world=True)
+@mcp_tool(scope="admin", permission="mcp.manage", open_world=True)
 async def admin_mcp_add(
     name: str,
     command: Optional[str] = None,
@@ -126,11 +131,11 @@ async def admin_mcp_add(
         env=env, headers=headers, bearerToken=bearer_token, description=description,
         disabled=disabled,
     )
-    result = await call_route_logic(admin_routes.create_mcp_server_impl(definition))
+    result = await call_route_logic(admin_routes.create_mcp_server_impl(definition, _actor(), None, "mcp"))
     return {"ok": True, "server": _row(result["server"]), "reloaded_connections": result["reloaded_connections"]}
 
 
-@mcp_tool(scope="admin", admin=True, open_world=True, idempotent=True)
+@mcp_tool(scope="admin", permission="mcp.manage", open_world=True, idempotent=True)
 async def admin_mcp_update(
     name: str,
     command: Optional[str] = None,
@@ -161,29 +166,29 @@ async def admin_mcp_update(
         ),
         existing,
     )
-    result = await call_route_logic(admin_routes.update_mcp_server_impl(name, definition))
+    result = await call_route_logic(admin_routes.update_mcp_server_impl(name, definition, _actor(), None, "mcp"))
     return {"ok": True, "server": _row(result["server"]), "reloaded_connections": result["reloaded_connections"]}
 
 
-@mcp_tool(scope="admin", admin=True, idempotent=True)
+@mcp_tool(scope="admin", permission="mcp.manage", idempotent=True)
 async def admin_mcp_set_disabled(name: str, disabled: bool) -> dict[str, Any]:
     """Disable or enable a system-wide MCP server without removing it, and reload every active toolchain."""
     from servers.chat.routes import admin as admin_routes
 
-    result = await call_route_logic(admin_routes.set_mcp_server_disabled_impl(name, disabled))
+    result = await call_route_logic(admin_routes.set_mcp_server_disabled_impl(name, disabled, _actor(), None, "mcp"))
     return {"ok": True, "server": _row(result["server"]), "reloaded_connections": result["reloaded_connections"]}
 
 
-@mcp_tool(scope="admin", admin=True, destructive=True)
+@mcp_tool(scope="admin", permission="mcp.manage", destructive=True)
 async def admin_mcp_remove(name: str) -> dict[str, Any]:
     """Remove a system-wide MCP server from mcp.json and reload every active toolchain."""
     from servers.chat.routes import admin as admin_routes
 
-    result = await call_route_logic(admin_routes.delete_mcp_server_impl(name))
+    result = await call_route_logic(admin_routes.delete_mcp_server_impl(name, _actor(), None, "mcp"))
     return {"ok": True, "server_name": name, "reloaded_connections": result["reloaded_connections"]}
 
 
-@mcp_tool(scope="admin", admin=True, idempotent=True)
+@mcp_tool(scope="admin", permission="mcp.manage", idempotent=True)
 async def admin_mcp_reload() -> dict[str, Any]:
     """Reload every active toolchain from mcp.json."""
     from servers.chat.routes import admin as admin_routes
@@ -204,7 +209,7 @@ def _mask_env_value(key: str, value: str) -> str:
     return _URL_CREDENTIALS.sub(r"\1***@", value)
 
 
-@mcp_tool(scope="admin", admin=True, read_only=True)
+@mcp_tool(scope="admin", permission="settings.manage", read_only=True)
 async def get_env() -> dict[str, Any]:
     """List the documented environment variables with descriptions. Sensitive values (keys, tokens, passwords, database URL) are masked and credentials inside URLs are hidden."""
     from servers.chat.routes import admin as admin_routes
@@ -216,7 +221,7 @@ async def get_env() -> dict[str, Any]:
     return {"env": rows}
 
 
-@mcp_tool(scope="admin", admin=True, destructive=True)
+@mcp_tool(scope="admin", permission="settings.manage", destructive=True)
 async def set_env(key: str, value: str) -> dict[str, Any]:
     """Set a documented, non-secret environment variable for the running server (runtime only, lost on restart). Refuses sensitive keys, endpoint URLs and undocumented keys."""
     from servers.chat.routes import admin as admin_routes
@@ -226,7 +231,7 @@ async def set_env(key: str, value: str) -> dict[str, Any]:
         raise ToolError("forbidden", f"'{key}' is not a documented environment variable (see get_env)")
     if key.upper().endswith("_URL"):
         raise ToolError("forbidden", "Endpoint URLs cannot be changed through MCP")
-    result = await call_route_logic(admin_routes.update_env_var_impl(key, value))
+    result = await call_route_logic(admin_routes.update_env_var_impl(key, value, _actor(), None, "mcp"))
     return {"ok": True, "key": result["key"], "value": _mask_env_value(key, result["value"])}
 
 
@@ -263,7 +268,7 @@ def _tail_lines(path: str, wanted: int, level: Optional[str], grep: Optional[str
     return list(out)
 
 
-@mcp_tool(scope="admin", admin=True, read_only=True)
+@mcp_tool(scope="admin", permission="system.view", read_only=True)
 async def get_logs(
     lines: int = 100, level: Optional[str] = None, grep: Optional[str] = None
 ) -> dict[str, Any]:

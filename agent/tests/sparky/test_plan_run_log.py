@@ -111,7 +111,9 @@ async def test_the_section_is_capped_and_fenced_and_untrusted_text_cannot_leave_
 
 
 async def test_the_block_stays_within_the_size_cap_with_a_plan_present(monkeypatch):
-    monkeypatch.setenv("SPARKY_CONTEXT_MAX_BLOCK_CHARS", "6000")
+    # tight: room for the plan but not for everything else (relative, so the identity prompt can grow)
+    cap = len(ca.core_directives()) + L.MAX_CONTEXT_CHARS + 600
+    monkeypatch.setenv("SPARKY_CONTEXT_MAX_BLOCK_CHARS", str(cap))
     st = Store()
     st.add_plan("alice", [f"Step {i} " + "w" * 90 for i in range(40)])
     for i in range(1, 10):

@@ -5,6 +5,7 @@ import {
   denyOAuthPending,
   fetchOAuthApps,
   deleteOAuthApp,
+  updateOAuthApp,
 } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
@@ -84,6 +85,37 @@ export function useDisconnectOAuthApp() {
         next.splice(Math.min(context.index, next.length), 0, context.removed);
         return { ...data, apps: next };
       });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+  });
+}
+
+/**
+ * mutate({ clientId, canTeach }): the switch flips at once; if the server refuses, only that app's flag is
+ * put back (another in-flight edit survives). The list is refetched when the call settles.
+ */
+export function useSetOAuthAppCanTeach() {
+  const { user } = useAuth();
+  const userId = (user && user.id) || null;
+  const queryClient = useQueryClient();
+  const key = qk.oauthApps(userId);
+  const setFlag = (clientId, value) =>
+    queryClient.setQueryData(key, (data) =>
+      data
+        ? { ...data, apps: (data.apps || []).map((app) => (app.client_id === clientId ? { ...app, can_teach: value } : app)) }
+        : data
+    );
+  return useMutation({
+    mutationFn: ({ clientId, canTeach }) => updateOAuthApp(clientId, { can_teach: canTeach }),
+    onMutate: async ({ clientId, canTeach }) => {
+      await queryClient.cancelQueries({ queryKey: key });
+      const before = queryClient.getQueryData(key);
+      const app = ((before && before.apps) || []).find((a) => a.client_id === clientId);
+      setFlag(clientId, canTeach);
+      return { previous: app ? Boolean(app.can_teach) : !canTeach };
+    },
+    onError: (error, { clientId }, context) => {
+      if (context) setFlag(clientId, context.previous);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   });

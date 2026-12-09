@@ -67,6 +67,7 @@ async def test_delete_chat_not_found_does_not_purge():
 def _delete_user(success, purge_side_effect=None):
     svc = MagicMock()
     svc.delete_user = AsyncMock(return_value=success)
+    svc.is_active_admin = AsyncMock(return_value=False)
     repo = MagicMock()
     repo.get_user_chats = AsyncMock(return_value=[{"chat_id": "c1"}, {"chat_id": "c2"}])
     db_manager = MagicMock(engine=object())
@@ -84,10 +85,12 @@ def _delete_user(success, purge_side_effect=None):
 
 
 async def _call_delete_user():
-    # bypass the @require_admin wrapper
     fn = um_routes.delete_user
     fn = getattr(fn, "__wrapped__", fn)
-    return await fn("bob", current_user=MagicMock(), db=MagicMock())
+    with patch.object(um_routes, "ensure_can_manage", new=AsyncMock()), patch(
+        "services.teams.refuse_if_last_team_owner", new=AsyncMock()
+    ), patch("services.teams.delete_solo_teams", new=AsyncMock()):
+        return await fn("bob", current_user=MagicMock(), db=MagicMock())
 
 
 async def test_delete_user_purges_with_chat_ids_enumerated_beforehand():

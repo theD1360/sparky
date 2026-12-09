@@ -98,10 +98,13 @@ const useInvalidateDocuments = () => {
   return () => queryClient.invalidateQueries({ queryKey: qk.documents(userId) });
 };
 
-/** mutateAsync(name). A duplicate or reserved name rejects with `detail` (409). */
+/** mutateAsync(name) or mutateAsync({ name, teamId }) for a team's collection. A duplicate or reserved name rejects with `detail` (409). */
 export function useCreateCollection() {
   const invalidate = useInvalidateDocuments();
-  return useMutation({ mutationFn: (name) => createDocumentCollection(name), onSettled: invalidate });
+  return useMutation({
+    mutationFn: (arg) => (typeof arg === 'string' ? createDocumentCollection(arg) : createDocumentCollection(arg.name, arg.teamId)),
+    onSettled: invalidate,
+  });
 }
 
 /** mutateAsync({ id, name }). */

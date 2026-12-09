@@ -11,6 +11,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from middleware.auth_middleware import get_current_user, get_db
 from pydantic import BaseModel
+from services.permissions import resolve_site_permissions
 from services.user_management_service import UserManagementService
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +53,11 @@ class ConnectedApp(BaseModel):
     scopes: List[str]
     created_at: str | None
     last_used_at: str | None
+    can_teach: bool = False
+
+
+class AppUpdate(BaseModel):
+    can_teach: bool
 
 
 class ConnectedAppsResponse(BaseModel):
@@ -62,8 +68,8 @@ def _raise(exc: oauth_provider.ConsentError):
     raise HTTPException(status_code=exc.status, detail=exc.message)
 
 
-async def _roles(db: AsyncSession, user_id: str) -> list[str]:
-    return await UserManagementService(db).get_user_roles(user_id)
+async def _permissions(db: AsyncSession, user_id: str) -> list[str]:
+    return sorted(await resolve_site_permissions(db, user_id))
 
 
 @router.get("/pending/{pending_id}", response_model=PendingResponse)
@@ -75,7 +81,7 @@ async def get_pending(
     """Describe an authorization request so the consent page can show it."""
     try:
         return await oauth_provider.describe_pending(
-            pending_id, await _roles(db, current_user.id)
+            pending_id, await _permissions(db, current_user.id)
         )
     except oauth_provider.ConsentError as exc:
         _raise(exc)
@@ -91,7 +97,7 @@ async def approve_pending(
     """Grant the chosen scopes; returns the redirect back to the client (code + state)."""
     try:
         url = await oauth_provider.approve_pending(
-            pending_id, current_user.id, await _roles(db, current_user.id), body.scopes
+            pending_id, current_user.id, await _permissions(db, current_user.id), body.scopes
         )
     except oauth_provider.ConsentError as exc:
         _raise(exc)
@@ -115,6 +121,24 @@ async def deny_pending(
 async def list_apps(current_user=Depends(get_current_user)):
     """The calling user's connected apps."""
     return {"apps": await store.list_user_apps(current_user.id)}
+
+
+@router.patch("/apps/{client_id}", response_model=ConnectedApp)
+async def update_app(
+    client_id: str, body: AppUpdate, current_user=Depends(get_current_user)
+):
+    """Let (or stop letting) chats sent by this app teach Sparky. 404 unless the caller
+    has a live grant for the app."""
+    if not any(a["client_id"] == client_id for a in await store.list_user_apps(current_user.id)):
+        raise HTTPException(status_code=404, detail="App not found")
+    await store.set_can_teach(current_user.id, client_id, body.can_teach)
+    app = next(
+        a for a in await store.list_user_apps(current_user.id) if a["client_id"] == client_id
+    )
+    await emit_resource_event(
+        "oauth_app", "updated", id=client_id, user_id=current_user.id
+    )
+    return app
 
 
 @router.delete("/apps/{client_id}")

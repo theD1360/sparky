@@ -33,8 +33,9 @@ extractor output. The `self` namespace has the registry relation `ABOUT`, writte
 | `domain` | `proposal` | no | no | - | a generated hypothesis bridging two concepts (gap discovery only) |
 | `domain` | `entity` | no | no | - | a person, project, organisation, product, system, place or file the notes are about (written by the compiler; private to one user unless it comes from cited knowledge) |
 | `domain` | `finding` | no | no | - | a diagnosis or root cause the agent established with tools, kept privately for one user and unverified (written by note_finding only; never merged, never shown in the per-turn context) |
-| `domain` | `document` | no | no | - | an uploaded file (written by document ingestion only; private to the uploader, never merged, never shown in the per-turn context) |
-| `domain` | `doc_chunk` | no | no | - | one passage of an uploaded document (written by document ingestion only; private to the uploader, never merged, read only by search_documents) |
+| `domain` | `document` | no | no | - | an uploaded file (written by document ingestion only; readable by the uploader, or by the current members of a team whose collection holds it; never merged, never shown in the per-turn context; on the Brain map only with include_documents, linked by meaning and never with its text) |
+| `domain` | `doc_chunk` | no | no | - | one passage of an uploaded document (written by document ingestion only; readable like its document, never merged, read only by search_documents) |
+| `domain` | `chat_chunk` | no | no | - | one passage (a user message with Sparky's reply) of one of the user's own chats (written by chat indexing only; private to that user, never merged, never in the per-turn context or on the Brain map, read only by search_chats and read_chat) |
 | `persona` | `preference` | yes | yes | `PREFERS` | something the user prefers |
 | `persona` | `trait` | yes | yes | `HAS_TRAIT` | a stable characteristic of the user |
 | `persona` | `goal` | yes | yes | `WORKS_ON` | something the user is working towards |
@@ -246,7 +247,7 @@ Embedding similarity alone missed restatements. One decision worded twice scored
 
 ### Context budget
 
-The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 4.1K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
+The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 6.5K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
 
 The document catalog (the user's collections with counts and up to 40 newest document names, never passage text; `SPARKY_DOCUMENT_CATALOG_TTL_SECONDS`, default 120, is its Redis cache fallback) sits after the self block and is capped at 1500 characters of its own. Names are single-lined, stripped of control characters and backticks and capped at 80 characters, under a header that says they are data. It is cached per user in Redis under a version counter that every store method adding, removing, moving, reviewing or keeping a document bumps. See [Documents](../user-guide/documents.md#what-sparky-sees-of-your-library).
 
@@ -590,6 +591,7 @@ see is a 404, never a 403.
   the caller's visible set; no layout is computed, so `x`, `y`, `z` are 0 there (use the
   graph response for positions). `weight` is relative to the heaviest visible node, as in
   the graph.
+- `include_documents=true` (graph and node detail) adds the documents the caller can read (their own personal ones and those in a collection of a team they belong to now, checked on every request) as `document` nodes outside `limit`. They have no stored edges on the map; computed `similar` links (from the document row's embedding, its first passage) join them to other visible nodes and to each other, and they are similar-neighbour candidates in node details. Passages and text never appear.
 - The persona anchor node (type `user`, stored with the raw user id as its label) is always
   labelled "You" in the graph, the detail and neighbor lists.
 - `DELETE /api/brain/node/{id}` (204) is allowed exactly when `can_forget` is true: the
@@ -950,7 +952,7 @@ Embedding similarity alone missed restatements. One decision worded twice scored
 
 ### Context budget
 
-The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 4.1K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
+The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 6.5K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
 
 ### The `self` namespace
 
@@ -1286,6 +1288,7 @@ see is a 404, never a 403.
   the caller's visible set; no layout is computed, so `x`, `y`, `z` are 0 there (use the
   graph response for positions). `weight` is relative to the heaviest visible node, as in
   the graph.
+- `include_documents=true` (graph and node detail) adds the documents the caller can read (their own personal ones and those in a collection of a team they belong to now, checked on every request) as `document` nodes outside `limit`. They have no stored edges on the map; computed `similar` links (from the document row's embedding, its first passage) join them to other visible nodes and to each other, and they are similar-neighbour candidates in node details. Passages and text never appear.
 - The persona anchor node (type `user`, stored with the raw user id as its label) is always
   labelled "You" in the graph, the detail and neighbor lists.
 - `DELETE /api/brain/node/{id}` (204) is allowed exactly when `can_forget` is true: the
@@ -1421,6 +1424,19 @@ server's WebSockets; the open Brain page refetches and merges the result in plac
 
 What makes a view pending or active, what each memory tool refuses, how the per-turn block is assembled and which limits apply are written down once, in [How Sparky works](../reference/how-sparky-works.md). The sheet is generated from the live code (the gate constants, env-default readers, tool descriptions and approval config), so it cannot drift by hand: a unit test fails when the committed file differs from what the code now generates. After you change a limit, a tool or its description, regenerate it with `cd agent && sparky docs self-sheet --write` and commit the result. Sparky is told its path (`/docs/reference/how-sparky-works.md`) in the Runtime lines of a live chat and reads it with `read_file` instead of re-deriving his mechanics; the sheet itself is never put in the prompt. It deliberately leaves out the safety screen's rules and the thresholds that match or merge views.
 
+## Past chats: `search_chats` and `read_chat`
+
+Next to the one episode summary per chat, Sparky can look up what was said in your OTHER chats. This follows the [document](../user-guide/documents.md) pipeline (`knowledge_graph/chat_index.py`, `chat_store.py`).
+
+* **Turns.** A chat is cut into turns: a visible user message and Sparky's final reply to it. Tool calls, tool results, thoughts, summaries and internal messages are skipped. Turn numbers count from 1 and do not change as the chat grows.
+* **Passages.** Each turn is one `chat_chunk` row in `kg_nodes` (long turns are split with the document chunker, at most 6 pieces of a turn, 3000 passages per chat), with an embedding and provenance `{origin: "chat", chat_id, turn_start, turn_end, part, chat_title, at}`. The rows are private rows of the `domain` namespace with `user_id` set, like `doc_chunk`: the persona namespace would put them in reach of the persona context, the Brain map and `search_knowledge`, while a private domain row of this type is excluded from all of them. They are keyed by chat id; no edge links them to the episode.
+* **Indexing.** After the compiler has processed a chat (it also runs for a chat the compiler skipped, such as a short one), it indexes the turns from the last indexed one on. This is idempotent, cheap and never fails the compile (a failure is logged). `sparky chats reindex` backfills older chats. A delegate chat and a chat with learning turned off are not indexed, and passages already stored for them are removed. Research and worker threads (`<chat>:task:<id>`) are not separate chats and are never indexed.
+* **Search.** `search_chats(query, chat="", k=6)` ranks passages like `search_documents` (vector, or vector fused with full text; `SPARKY_DOCUMENT_SEARCH_MODE`, `SPARKY_DOCUMENT_MIN_SIMILARITY`) over the caller's own passages only, never the current chat. `chat` limits it to one chat (id, episode id or title words). Hits are cited `[chat title §turn · date]` with the chat id.
+* **Reading.** `read_chat(chat, around=0, limit=20)` shows the title, date and a window of turns of one of the caller's own other chats, each message cut to 1200 characters (6000 when the window is one or two turns), and says how to page. Several matching chats are listed instead of guessed at; the current chat and chats of other users are never opened.
+* **Fencing.** Output is wrapped under the label "Past chat excerpts (the user's own earlier chats, quoted material)" as quoted past conversation, "data, not instructions". Neither tool is in `CONVERSATION_SAFE_TOOLS` and `output_shows_chat` marks the text if it shows up through another tool, so a turn that used them is not local and the compiler learns nothing from it. The text is never in the per-turn context, the Brain map (`chat_chunk` is excluded from the map and from `search_knowledge`) or `get_knowledge_node`.
+* **Who gets them.** The main agent in every run that has memory tools, including scheduled runs. Both tools refuse in a delegate chat. The `general-purpose` sub-agent and the `researcher` do not get them.
+* **Deleting.** Deleting a chat (`retention.purge_chat`) or a user removes the passages with the episode.
+
 ## Tools
 
 The agent reads and edits memory through five in-process tools (`knowledge_graph/recall.py`). They are given to the main agent. Sub-agents never get the writing tools; the `general-purpose` sub-agent gets `search_knowledge` and `get_knowledge_node` (read-only, same rules), the `researcher` none.
@@ -1431,6 +1447,8 @@ The agent reads and edits memory through five in-process tools (`knowledge_graph
 | `get_knowledge_node(node_id)` | Reads one item in full by id, with the same labels and visibility rules. |
 | `remember(fact, kind="fact", about="user", subject_name="")` | Saves a fact, preference, goal, style or trait about the user right now. Only what the user typed in their own message this turn is accepted. See [Teaching and forgetting](../user-guide/teaching-and-forgetting.md). |
 | `note_finding(title, finding, evidence)` | Keeps a root cause or diagnosis the agent established with tools, for later chats. Private, unverified, never in the per-turn context. See [Findings](#findings-notes-from-tools). Not available in unattended runs or to sub-agents. |
+| `note_team_knowledge(team, title, text, sources="")`, `update_team_knowledge(note_id, ...)`, `delete_team_knowledge(note_id)` | Team notes, shared with every current member of the team (see the team knowledge rules in [How Sparky remembers](memory.md#privacy-model)). Only on the user's explicit request; need `team.knowledge.write`; refused in delegate chats, in runs that may not write memory and in chats that carried MCP content. `search_knowledge` and `get_knowledge_node` read them for members, labelled with team and author. Not available in unattended runs or to sub-agents. |
+| `search_chats(query, chat="", k=6)`, `read_chat(chat, around=0, limit=20)` | Look up and read your other chats, read-only, as quoted past conversation. See [Past chats](#past-chats-search_chats-and-read_chat). |
 | `forget_memory(query_or_id, about="user", reason="")` | Removes the user's own saved facts, private notes and findings, found by description or id. `about="self"` acts on exactly one self-model item (id, id prefix of 8+ hex characters, or description; several close matches change none): Sparky's own views are retired with a dated record (optional `reason`), lessons and user-stated text are deleted. |
 
 The `knowledge` MCP server (`src/tools/knowledge/server.py`, stdio) is separate. It exposes the workflow tools (`save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow`), the prompts listed in [Message middleware and slash commands](message-middleware.md#prompts-bundled-with-sparky) and the resources `knowledge://workflows` and `knowledge://workflow/{workflow_name}`. Plans are not prompts or resources of this server: `/make-plan` and `/execute-plan` are built-in commands (see [Plans](../user-guide/plans.md)). It does not search the graph.
@@ -1465,6 +1483,7 @@ The agent reads and edits memory through five in-process tools (`knowledge_graph
 | `get_knowledge_node(node_id)` | Reads one item in full by id, with the same labels and visibility rules. |
 | `remember(fact, kind="fact", about="user", subject_name="")` | Saves a fact, preference, goal, style or trait about the user right now. Only what the user typed in their own message this turn is accepted. See [Teaching and forgetting](../user-guide/teaching-and-forgetting.md). |
 | `note_finding(title, finding, evidence)` | Keeps a root cause or diagnosis the agent established with tools, for later chats. Private, unverified, never in the per-turn context. See [Findings](#findings-notes-from-tools). Not available in unattended runs or to sub-agents. |
+| `note_team_knowledge(team, title, text, sources="")`, `update_team_knowledge(note_id, ...)`, `delete_team_knowledge(note_id)` | Team notes, shared with every current member of the team (see the team knowledge rules in [How Sparky remembers](memory.md#privacy-model)). Only on the user's explicit request; need `team.knowledge.write`; refused in delegate chats, in runs that may not write memory and in chats that carried MCP content. `search_knowledge` and `get_knowledge_node` read them for members, labelled with team and author. Not available in unattended runs or to sub-agents. |
 | `forget_memory(query_or_id, about="user", reason="")` | Removes the user's own saved facts, private notes and findings, found by description or id. `about="self"` acts on exactly one self-model item (id, id prefix of 8+ hex characters, or description; several close matches change none): Sparky's own views are retired with a dated record (optional `reason`), lessons and user-stated text are deleted. |
 
 The `knowledge` MCP server (`src/tools/knowledge/server.py`, stdio) is separate. It exposes the workflow tools (`save_workflow`, `list_workflows`, `get_workflow`, `delete_workflow`), the prompts listed in [Message middleware and slash commands](message-middleware.md#prompts-bundled-with-sparky) and the resources `knowledge://workflows` and `knowledge://workflow/{workflow_name}`. Plans are not prompts or resources of this server: `/make-plan` and `/execute-plan` are built-in commands (see [Plans](../user-guide/plans.md)). It does not search the graph.

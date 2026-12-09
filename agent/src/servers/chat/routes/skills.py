@@ -1,12 +1,14 @@
 """Agent Skills, per user (see ``sparky.skills``).
 
 ``GET /api/skills``: the caller's view of every skill, a bare array of ``name``,
-``description``, ``source`` (``built-in`` | ``server`` | ``user``), ``enabled``, ``files``,
+``description``, ``source`` (``built-in`` | ``server`` | ``team`` | ``user``; a team skill also has
+``team_id``, ``team_name`` and ``conflict_with``, the team whose skill of the same name wins when two
+of the caller's teams have one), ``enabled``, ``files``,
 ``bytes``, ``overridden_by`` (the higher source that replaces it for the caller, or null),
 ``in_prompt`` (Sparky sees it in its skill list), ``refused`` (an admin does not let this
 user skill replace a built-in or server one) and, for the caller's own skills, ``origin``,
 ``source_ref``, ``allow_unattended``, ``version`` and ``updated_at``.
-``GET /api/skills/{source}/{name}``: that entry plus ``skill_md`` (the file's text) and
+``GET /api/skills/{source}/{name}[?team_id=]``: that entry plus ``skill_md`` (the file's text) and
 ``file_list`` (``path``, ``size``). ``GET /api/skills/{source}/{name}/files/{path}``: one
 file (text is served as ``text/plain``). An unknown skill, source or path, and any other
 user's skill, is a 404.
@@ -227,11 +229,14 @@ async def list_skills(current_user: User = Depends(get_current_active_user)) -> 
 
 @router.get("/{source}/{name}")
 async def get_skill(
-    source: str, name: str, current_user: User = Depends(get_current_active_user)
+    source: str,
+    name: str,
+    team_id: Optional[str] = None,
+    current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     _check_source(source), _check_name(name)
     svc = await _service()
-    found = await svc.get(_uid(current_user), source, name)
+    found = await svc.get(_uid(current_user), source, name, team_id=team_id)
     if found is None:
         raise HTTPException(status_code=404, detail="Skill not found")
     return _item(found)
@@ -239,11 +244,15 @@ async def get_skill(
 
 @router.get("/{source}/{name}/files/{path:path}")
 async def get_skill_file(
-    source: str, name: str, path: str, current_user: User = Depends(get_current_active_user)
+    source: str,
+    name: str,
+    path: str,
+    team_id: Optional[str] = None,
+    current_user: User = Depends(get_current_active_user),
 ) -> Response:
     _check_source(source), _check_name(name)
     svc = await _service()
-    content = await svc.read_file(_uid(current_user), source, name, path)
+    content = await svc.read_file(_uid(current_user), source, name, path, team_id=team_id)
     if content is None:
         raise HTTPException(status_code=404, detail="File not found")
     media = _IMAGE_TYPES.get(posixpath.splitext(path)[1].lower(), "text/plain; charset=utf-8")
@@ -383,6 +392,11 @@ async def patch_skill(
     _check_source(source), _check_name(name)
     svc = await _service()
     uid = _uid(current_user)
+    if source == "team":
+        raise HTTPException(
+            status_code=422,
+            detail="A team skill is switched on or off by the team (Settings, Teams, Skills)",
+        )
     if body.allow_unattended is not None and source != USER:
         raise HTTPException(status_code=422, detail="Only your own skills have this setting")
     try:

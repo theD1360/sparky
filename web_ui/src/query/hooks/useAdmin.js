@@ -17,6 +17,7 @@ import {
   deleteAdminUser,
   assignAdminRole,
   removeAdminRole,
+  setAdminUserRoles,
 } from '../../services/api';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { qk } from '../keys';
@@ -102,3 +103,7 @@ export const useAssignAdminRole = () =>
 /** mutate({ userId, role }) */
 export const useRemoveAdminRole = () =>
   useInvalidatingMutation(({ userId, role }) => removeAdminRole(userId, role), [qk.admin.users()]);
+
+/** mutate({ userId, roles }): replaces the user's site roles in one call. */
+export const useSetAdminUserRoles = () =>
+  useInvalidatingMutation(({ userId, roles }) => setAdminUserRoles(userId, roles), [qk.admin.users(), qk.admin.roles()]);

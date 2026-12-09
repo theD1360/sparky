@@ -1334,6 +1334,126 @@ def test_self_writes_are_only_allowed_in_attended_non_mcp_turns():
     assert not b._self_writes_allowed()
 
 
+def test_trusted_mcp_clients_are_live_untrusted_ones_stay_restricted(monkeypatch):
+    from sparky.mcp_trust import is_trusted_mcp_client
+
+    src = {"kind": "mcp", "client": "Claude Code", "client_id": "cid-1", "trusted": True}
+
+    def bot(source):
+        b = _bot()
+        b._current_source = source
+        return b
+
+    monkeypatch.delenv("SPARKY_TRUSTED_MCP_CLIENTS", raising=False)
+    assert not is_trusted_mcp_client("cid-1") and not is_trusted_mcp_client(None)
+    b = bot(src)  # env unset: the source's own "trusted" flag is not believed
+    assert b._is_mcp_source() and not b._self_writes_allowed()
+
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", " cid-1 ,cid-2,,")
+    assert is_trusted_mcp_client("cid-1") and is_trusted_mcp_client("cid-2")
+    assert not is_trusted_mcp_client("cid-3") and not is_trusted_mcp_client("")
+    b = bot(src)
+    assert not b._is_mcp_source() and b._self_writes_allowed()
+    from sparky.runtime_status import KIND_LIVE
+
+    assert b._turn_status("chat").kind == KIND_LIVE
+    # a client id not on the list (or a source without one) stays untrusted
+    assert bot({**src, "client_id": "cid-3"})._is_mcp_source()
+    assert bot({"kind": "mcp", "client": "x", "trusted": True})._is_mcp_source()
+    # an empty entry never matches an empty client id
+    assert bot({"kind": "mcp", "client_id": ""})._is_mcp_source()
+
+
+async def test_a_trusted_turn_does_not_taint_and_does_not_clear_an_earlier_taint(monkeypatch):
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", "cid-1")
+    trusted = {"kind": "mcp", "client": "CC", "client_id": "cid-1", "trusted": True}
+    untrusted = {"kind": "mcp", "client": "Other", "client_id": "cid-9", "trusted": False}
+    bot = _bot()
+    bot._self_store = _TaintStore()
+    bot._current_source = trusted
+    if bot._is_mcp_source():
+        await bot._taint_self_evidence()
+    assert bot._self_store.marked == [] and bot._self_writes_allowed()
+    # an untrusted turn in the same chat taints it as before, and a later trusted one stays blocked
+    bot._current_source = untrusted
+    if bot._is_mcp_source():
+        await bot._taint_self_evidence()
+    assert bot._self_store.marked == [("thread-9", "mcp")]
+    bot._current_source = trusted
+    assert not bot._self_writes_allowed()
+
+
+async def test_db_trust_is_resolved_per_turn_and_never_from_the_source(monkeypatch):
+    from sparky import mcp_trust
+    from sparky.runtime_status import KIND_LIVE, KIND_RESTRICTED
+
+    monkeypatch.delenv("SPARKY_TRUSTED_MCP_CLIENTS", raising=False)
+    rows = {("u1", "cid-1"): True}
+
+    async def can_teach(user_id, client_id):
+        return rows.get((user_id, client_id), False)
+
+    from servers.chat.mcp import store
+
+    monkeypatch.setattr(store, "get_can_teach", can_teach)
+    src = {"kind": "mcp", "client": "CC", "client_id": "cid-1", "trusted": False}
+    bot = _bot()
+    bot._self_store = _TaintStore()
+    await bot._set_current_source(src)
+    assert not bot._is_mcp_source() and bot._self_writes_allowed()
+    assert bot._turn_status("chat").kind == KIND_LIVE
+
+    # toggled off: the next turn is untrusted, no restart; the source's own flag is ignored
+    rows[("u1", "cid-1")] = False
+    await bot._set_current_source({**src, "trusted": True})
+    assert bot._is_mcp_source() and not bot._self_writes_allowed()
+    assert bot._turn_status("chat").kind == KIND_RESTRICTED
+    # missing row, other user, and a source without a client id are untrusted
+    await bot._set_current_source({"kind": "mcp", "client": "x"})
+    assert bot._is_mcp_source()
+    bot._user_id = "u2"
+    rows[("u1", "cid-1")] = True
+    await bot._set_current_source(src)
+    assert bot._is_mcp_source()
+    # the env override still works
+    monkeypatch.setenv("SPARKY_TRUSTED_MCP_CLIENTS", "cid-1")
+    await bot._set_current_source(src)
+    assert not bot._is_mcp_source()
+    # a database error fails closed
+    monkeypatch.delenv("SPARKY_TRUSTED_MCP_CLIENTS")
+
+    async def boom(user_id, client_id):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(store, "get_can_teach", boom)
+    bot._user_id = "u1"
+    await bot._set_current_source(src)
+    assert bot._is_mcp_source()
+    # resetting the source clears the cached decision; non-MCP sources are unaffected
+    await bot._set_current_source(None)
+    assert bot._current_source_trusted is None and not bot._is_mcp_source()
+    await bot._set_current_source({"kind": "scheduler"})
+    assert not bot._is_mcp_source() and bot._current_source_trusted is None
+
+
+def test_every_taint_call_site_asks_whether_the_client_is_trusted():
+    """Regression: the send path tainted every MCP turn with a raw ``kind == "mcp"``
+    check, so a trusted client's chat was still tainted. Each call site must be
+    guarded by ``_is_mcp_source()`` (which re-derives trust from the env)."""
+    import inspect
+    import re
+
+    from sparky import agent_orchestrator
+
+    src = inspect.getsource(agent_orchestrator)
+    calls = [m.start() for m in re.finditer(r"await self\._taint_self_evidence\(\)", src)]
+    assert calls
+    for pos in calls:
+        guard = src[:pos].rsplit("\n", 2)[-2]
+        assert "self._is_mcp_source()" in guard, guard
+    assert 'get("kind") == "mcp"' not in src
+
+
 class _TaintStore:
     def __init__(self, fail=False):
         self.fail, self.marked = fail, []

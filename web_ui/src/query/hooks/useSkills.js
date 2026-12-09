@@ -34,12 +34,12 @@ export function useSkills({ enabled = true } = {}) {
 }
 
 /** One skill's SKILL.md and file list, loaded when `enabled` (a row is expanded). */
-export function useSkill(source, name, { enabled = true } = {}) {
+export function useSkill(source, name, { enabled = true, teamId = null } = {}) {
   const { userId, enabledBase } = useUserId();
   return useQuery({
-    queryKey: qk.skill(userId, source, name),
+    queryKey: teamId ? [...qk.skill(userId, source, name), teamId] : qk.skill(userId, source, name),
     enabled: enabledBase && enabled && Boolean(source && name),
-    queryFn: () => fetchSkill(source, name),
+    queryFn: () => (teamId ? fetchSkill(source, name, teamId) : fetchSkill(source, name)),
   });
 }
 

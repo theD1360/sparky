@@ -39,10 +39,13 @@ import io
 import logging
 import os
 import re
+import shutil
+import unicodedata
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from knowledge_graph import document_files as _files
 
@@ -73,7 +76,17 @@ MAX_PDF_PAGES = 500
 MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_TEXT_CHARS = 3_000_000
 MAX_HEADING_CHARS = 200
-ALLOWED_EXTENSIONS = TEXT_EXTENSIONS + (".pdf", ".docx")
+# converted to Markdown by MarkItDown (slides, workbooks, e-books)
+MARKITDOWN_EXTENSIONS = (".pptx", ".xlsx", ".epub")
+ALLOWED_EXTENSIONS = TEXT_EXTENSIONS + (".pdf", ".docx") + MARKITDOWN_EXTENSIONS
+# A PDF page whose text layer reads worse than this is OCR'd (see ``text_quality``).
+OCR_MIN_QUALITY = 0.85
+OCR_DPI = 300
+DEFAULT_OCR_MAX_PAGES = 100
+# PDFs this short are OCR'd page by page anyway: a text layer can silently drop glyphs.
+DEFAULT_OCR_SHORT_PDF_PAGES = 10
+# OCR replaces a readable text layer only when it finds this many more readable words.
+OCR_GAIN = 1.1
 
 
 class DocumentError(ValueError):
@@ -126,7 +139,129 @@ def _too_much_text() -> str:
     return f"the document has more than {MAX_TEXT_CHARS:,} characters of text"
 
 
-def _parse_pdf(data: bytes) -> str:
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(0, int((os.getenv(name) or "").strip() or default))
+    except ValueError:
+        return default
+
+
+_CID = re.compile(r"\(cid:\d+\)")
+_GLYPH_REF = re.compile(r"^/\d+")  # pypdf prints an unmapped glyph as /N
+
+
+def _token_ok(token: str) -> bool:
+    if _CID.search(token) or _GLYPH_REF.match(token) or "\ufffd" in token:
+        return False
+    scripts = set()
+    for ch in token:
+        cat = unicodedata.category(ch)
+        if cat in ("Cc", "Co", "Cs", "Cn"):
+            return False
+        if cat.startswith("L"):
+            scripts.add(unicodedata.name(ch, "?").split(" ")[0])
+    # a real word is written in one script; fonts with a broken map mix Latin, Coptic, ...
+    return len(scripts) <= 1
+
+
+def text_quality(text: str) -> tuple:
+    """``(share of readable words, letters and digits in readable words)`` of extracted
+    text; punctuation-only tokens (table rules, bullets) are ignored. A word is unreadable
+    when it is a ``(cid:N)``/``/N`` glyph code, holds a control or replacement character,
+    or mixes scripts, which is what a PDF font without a usable character map produces.
+    Empty text is ``(0.0, 0)``."""
+    words = [t for t in (text or "").split() if _CID.search(t) or any(c.isalnum() for c in t)]
+    if not words:
+        return 0.0, 0
+    good = [t for t in words if _token_ok(t)]
+    return len(good) / len(words), sum(c.isalnum() for t in good for c in t)
+
+
+def _markitdown(data: bytes, ext: str) -> str:
+    try:
+        from markitdown import MarkItDown
+    except ImportError as e:
+        raise UnsupportedDocument(f"{ext} support is not installed (pip install markitdown)") from e
+    result = MarkItDown(enable_plugins=False).convert_stream(io.BytesIO(data), file_extension=ext)
+    return result.text_content or ""
+
+
+def _check_zip(data: bytes, kind: str) -> None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            total = sum(i.file_size for i in zf.infolist())
+    except zipfile.BadZipFile as e:
+        raise UnsupportedDocument(f"this {kind} file is damaged or not a {kind} file") from e
+    if total > MAX_DOCX_UNCOMPRESSED_BYTES:
+        raise DocumentTooLarge(
+            f"this {kind} file unpacks to more than {MAX_DOCX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB"
+        )
+
+
+_SLIDE = re.compile(r"<!--\s*Slide number:\s*(\d+)\s*-->[ \t]*\n+(?:#+[ \t]*(.*)\n)?")
+
+
+def _slide_headings(text: str) -> str:
+    """MarkItDown marks a slide with an HTML comment before its title; make that one
+    heading per slide (``# Slide 2: Changes for Q4``) so a passage starts at a slide."""
+    def heading(m: re.Match) -> str:
+        title = (m.group(2) or "").strip()
+        return f"# Slide {m.group(1)}" + (f": {title}" if title else "") + "\n"
+
+    return _SLIDE.sub(heading, text)
+
+
+def _parse_with_markitdown(data: bytes, ext: str) -> str:
+    kind = ext.lstrip(".").upper()
+    _check_zip(data, kind)
+    try:
+        text = _markitdown(data, ext)
+        return _slide_headings(text) if ext == ".pptx" else text
+    except DocumentError:
+        raise
+    except Exception as e:
+        raise UnsupportedDocument(f"could not read this {kind} file ({type(e).__name__})") from e
+
+
+def _ocr_ready() -> bool:
+    if shutil.which(os.getenv("SPARKY_TESSERACT_CMD") or "tesseract") is None:
+        return False
+    try:
+        import pypdfium2  # noqa: F401
+        import pytesseract  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _ocr_pages(data: bytes, pages: Sequence[int]) -> Dict[int, str]:
+    """OCR text of the given 0-based pages; a page that fails is left out."""
+    import pypdfium2 as pdfium
+    import pytesseract
+
+    if os.getenv("SPARKY_TESSERACT_CMD"):
+        pytesseract.pytesseract.tesseract_cmd = os.environ["SPARKY_TESSERACT_CMD"]
+    out: Dict[int, str] = {}
+    pdf = pdfium.PdfDocument(data)
+    try:
+        for i in pages:
+            try:
+                page = pdf[i]
+                image = page.render(scale=OCR_DPI / 72).to_pil()
+                out[i] = pytesseract.image_to_string(image, timeout=60)
+            except Exception:
+                logger.warning("OCR of PDF page %d failed", i + 1, exc_info=True)
+    finally:
+        pdf.close()
+    return out
+
+
+def _clean_page(text: str) -> str:
+    text = _CID.sub("", text or "")
+    return re.sub(r"\n{3,}", "\n\n", text.replace("\x0c", "\n")).strip()
+
+
+def _pdf_layer_pages(data: bytes) -> List[str]:
     try:
         from pypdf import PdfReader
     except ImportError as e:
@@ -156,7 +291,85 @@ def _parse_pdf(data: bytes) -> str:
         raise
     except Exception as e:
         raise UnsupportedDocument(f"could not read this PDF ({type(e).__name__})") from e
-    return "\n\n".join(p for p in pages if p)
+    return pages
+
+
+def _markitdown_pdf_pages(data: bytes, count: int) -> Optional[List[str]]:
+    """MarkItDown's reading of each page, or None when it fails or its pages do not line up."""
+    try:
+        text = _markitdown(data, ".pdf")
+    except Exception:
+        logger.info("MarkItDown could not read a PDF", exc_info=True)
+        return None
+    pages = text.split("\x0c")
+    if pages and not pages[-1].strip() and len(pages) == count + 1:
+        pages = pages[:-1]
+    return pages if len(pages) == count else None
+
+
+def _better(a: str, b: str) -> str:
+    """The reading of a page with more readable letters and digits; ``a`` wins a tie."""
+    return b if text_quality(b)[1] > text_quality(a)[1] else a
+
+
+def _unmapped_font_pages(data: bytes) -> set:
+    """0-based pages using a composite or Type3 font with no ``ToUnicode`` map: their
+    text layer cannot be turned back into characters, whatever it looks like."""
+    from pypdf import PdfReader
+
+    found = set()
+    try:
+        for i, page in enumerate(PdfReader(io.BytesIO(data)).pages):
+            res = page.get("/Resources")
+            res = res.get_object() if res is not None else {}
+            fonts = res.get("/Font")
+            fonts = fonts.get_object() if fonts is not None else {}
+            for ref in fonts.values():
+                font = ref.get_object()
+                if font.get("/Subtype") in ("/Type0", "/Type3") and "/ToUnicode" not in font:
+                    found.add(i)
+                    break
+    except Exception:
+        logger.info("could not inspect the fonts of a PDF", exc_info=True)
+    return found
+
+
+def _parse_pdf(data: bytes) -> str:
+    """Every page read up to three ways, the one with the most readable letters and digits
+    kept: pypdf's text layer, MarkItDown's, and OCR (Tesseract) of the rendered page.
+    OCR runs on a page whose text reads poorly (``OCR_MIN_QUALITY``) or barely at all (a
+    scan), that uses a font with no character map, and on every page of a short PDF, where
+    a font can silently drop glyphs. A readable text layer is replaced only when OCR finds
+    clearly more (``OCR_GAIN``). Without Tesseract the best text layer is used."""
+    layer = _pdf_layer_pages(data)
+    md = _markitdown_pdf_pages(data, len(layer))
+    best = [_better(p, _clean_page(md[i])) if md else p for i, p in enumerate(layer)]
+
+    short = len(best) <= _env_int("SPARKY_DOCUMENTS_OCR_SHORT_PDF_PAGES", DEFAULT_OCR_SHORT_PDF_PAGES)
+    unmapped = _unmapped_font_pages(data)
+
+    def poor(text: str) -> bool:
+        share, chars = text_quality(text)
+        return share < OCR_MIN_QUALITY or chars < 20
+
+    weak = [i for i, p in enumerate(best) if short or i in unmapped or poor(p)]
+    weak = weak[: _env_int("SPARKY_DOCUMENTS_OCR_MAX_PAGES", DEFAULT_OCR_MAX_PAGES)]
+    if weak and _ocr_ready():
+        for i, ocr in _ocr_pages(data, weak).items():
+            ocr = _clean_page(ocr)
+            (q_ocr, n_ocr), n_now = text_quality(ocr), text_quality(best[i])[1]
+            if poor(best[i]) or i in unmapped:
+                take = n_ocr > n_now
+            else:
+                take = q_ocr >= OCR_MIN_QUALITY and n_ocr > n_now * OCR_GAIN
+            if take:
+                best[i] = ocr
+    elif weak:
+        logger.info("OCR is not available (install tesseract-ocr); using the PDF text layer")
+    text = "\n\n".join(p for p in best if p)
+    if len(text) > MAX_TEXT_CHARS:
+        raise DocumentTooLarge(_too_much_text())
+    return text
 
 
 def _parse_docx(data: bytes) -> str:
@@ -195,8 +408,9 @@ def _parse_docx(data: bytes) -> str:
 
 
 def parse_document(filename: str, data: bytes) -> str:
-    """The plain text of a file: txt, md, markdown, rst, csv (as text), pdf (pypdf),
-    docx (python-docx). Line endings are normalised to ``\\n`` so chunk offsets refer
+    """The plain text of a file: txt, md, markdown, rst, csv (as text), pdf (the most
+    readable of pypdf, MarkItDown and OCR, page by page), docx (python-docx), and pptx,
+    xlsx, epub (MarkItDown, as Markdown). Line endings are normalised to ``\\n`` so chunk offsets refer
     to this exact string. Raises ``UnsupportedDocument`` (never returns empty text)."""
     ext = _extension(filename)
     if ext in TEXT_EXTENSIONS or ext in _files.EXTRA_TEXT_EXTENSIONS:
@@ -205,6 +419,8 @@ def parse_document(filename: str, data: bytes) -> str:
         text = _parse_pdf(data)
     elif ext == ".docx":
         text = _parse_docx(data)
+    elif ext in MARKITDOWN_EXTENSIONS:
+        text = _parse_with_markitdown(data, ext)
     else:
         raise UnsupportedDocument(
             f"unsupported file type {ext or '(none)'!r}; supported: " + ", ".join(ALLOWED_EXTENSIONS)
@@ -218,6 +434,10 @@ def parse_document(filename: str, data: bytes) -> str:
 
 
 # -- chunking ---------------------------------------------------------------------
+
+
+# keys of a document's provenance that only the ingest code sets
+RESERVED_PROVENANCE = frozenset({"collection_id", "doc_hash", "origin", "source", "team_id"})
 
 
 @dataclass(frozen=True)
@@ -409,6 +629,7 @@ async def ingest_document(
     chunk_kind: Optional[str] = None,
     extra_provenance: Optional[Dict[str, Any]] = None,
     allow_empty: bool = False,
+    team_write_ok: bool = False,
 ) -> IngestResult:
     """Parse, chunk, embed and store one file for ``user_id``.
 
@@ -454,8 +675,11 @@ async def ingest_document(
             int(existing.get("chunks") or 0), int(existing.get("chars") or 0),
             collection_id=prov.get("collection_id") or None,
         )
-    if collection_id and await store.get_collection(user_id, uuid.UUID(str(collection_id))) is None:
-        raise CollectionNotFound("collection not found")
+    if collection_id:
+        found = await store.get_collection(user_id, uuid.UUID(str(collection_id)))
+        # a team's collection only when the caller has already checked team.documents.write
+        if found is None or (found.get("team_id") and not team_write_ok):
+            raise CollectionNotFound("collection not found")
 
     if parsed_text is not None:
         text = parsed_text
@@ -499,7 +723,8 @@ async def ingest_document(
             if source == "chat_upload":
                 provenance["chat_ids"] = [base]
     if extra_provenance:
-        provenance.update(extra_provenance)
+        # filing is decided above, never by a caller's extras
+        provenance.update({k: v for k, v in extra_provenance.items() if k not in RESERVED_PROVENANCE})
     # the original goes to disk BEFORE the transaction; it is dropped again on any outcome
     # that leaves no document row pointing at it
     stored = await _keep_original(user_id, doc_hash, data)
@@ -551,11 +776,18 @@ async def _drop_unreferenced(user_id: str, doc_hash: str, store: Any) -> None:
         logger.warning("could not clean up an unreferenced original", exc_info=True)
 
 
-async def remove_document(user_id: str, doc_id: Any, *, store: Any) -> bool:
-    """Delete one of the caller's documents, its passages and its original file. Deleting a
-    plan (its current version) deletes every version of it; deleting a proposed edit or an
-    older version deletes only that version."""
-    doc = await store.get_document(user_id, doc_id)
+async def remove_document(
+    user_id: str, doc_id: Any, *, store: Any, owner_only: bool = False
+) -> bool:
+    """Delete one document of ``user_id`` (the UPLOADER, for a team document a teammate with
+    ``team.documents.write`` removes: the route authorises, then passes the uploader here with
+    ``owner_only``), its passages and its original file. Deleting a plan (its current version)
+    deletes every version of it; deleting a proposed edit or an older version deletes only that
+    version."""
+    doc = await (
+        store.get_document(user_id, doc_id, owner_only=True) if owner_only
+        else store.get_document(user_id, doc_id)
+    )
     if doc is None:
         return False
     versions = [doc]
@@ -589,6 +821,13 @@ def min_similarity() -> float:
 def default_search_mode() -> str:
     mode = (os.getenv("SPARKY_DOCUMENT_SEARCH_MODE") or "hybrid").strip().lower()
     return mode if mode in ("vector", "hybrid") else "hybrid"
+
+
+def collection_label(c: Dict[str, Any]) -> str:
+    """How a collection is named to the model and in citations: ``Team / Name`` for a team's
+    (so the team shows up in results), the plain name for a personal one."""
+    team = " ".join(str(c.get("team_name") or "").split())
+    return f"{team} / {c['name']}" if team else str(c["name"])
 
 
 def format_hits(hits: Sequence[dict], collection_names: Optional[Dict[str, str]] = None) -> str:
@@ -655,14 +894,24 @@ async def search_documents(
         names: Dict[str, str] = {}
         lister = getattr(store, "list_collections", None)
         if lister is not None:
-            names = {str(c["id"]): c["name"] for c in await lister(user_id)}
+            colls = await lister(user_id)
+            names = {str(c["id"]): collection_label(c) for c in colls}
+            plain = [(str(c["id"]), c["name"]) for c in colls if not c.get("team_id")]
+            team_plain = [(str(c["id"]), c["name"]) for c in colls if c.get("team_id")]
+        else:
+            plain, team_plain = [], []
         scope: Optional[str] = None
         wanted = " ".join((collection or "").split())
         if wanted:
             if wanted.lower() == "unsorted":
                 scope = "unsorted"
             else:
-                scope = next((i for i, n in names.items() if n.lower() == wanted.lower()), None)
+                scope = next((i for i, n in plain if n.lower() == wanted.lower()), None) or next(
+                    (i for i, n in names.items() if n.lower() == wanted.lower()), None
+                )
+                if scope is None:  # a team collection by its plain name, when only one has it
+                    same = [i for i, n in team_plain if n.lower() == wanted.lower()]
+                    scope = same[0] if len(same) == 1 else None
                 if scope is None:
                     listing = ", ".join([*sorted(names.values(), key=str.lower), "Unsorted"])
                     return (
@@ -688,6 +937,28 @@ async def search_documents(
 
 # -- documents Sparky writes ------------------------------------------------------------
 
+
+async def team_documents_writer(user_id: str, team_id: str) -> bool:
+    """Does the user hold ``team.documents.write`` in this team (``teams.manage`` holders do
+    everywhere)? A failing lookup is a no."""
+    try:
+        from database.database import get_database_manager
+        from services.permissions import resolve_site_permissions
+        from services.teams import get_membership, resolve_team_permissions
+
+        manager = get_database_manager()
+        if not manager.engine:
+            await manager.connect()
+        async with manager.get_session() as db:
+            if await get_membership(db, team_id, user_id) is None:
+                return False  # the agent only writes where the user can also read
+            granted = await resolve_team_permissions(db, user_id, team_id)
+            return "team.documents.write" in granted
+    except Exception:
+        logger.warning("team permission lookup failed", exc_info=True)
+        return False
+
+
 ARTIFACTS_COLLECTION = "Artifacts"
 MAX_GENERATED_CHARS = 200_000
 MAX_TITLE_CHARS = 120
@@ -709,9 +980,12 @@ async def save_generated_document(
     store: Any,
     embed_batch: Callable[[List[str]], List[List[float]]],
     delegate: bool = False,
+    can_write_team: Optional[Callable[[str, str], Awaitable[bool]]] = None,
 ) -> str:
     """Store markdown Sparky wrote as a ``generated`` document (reviewed = false). Returns a
-    message for the model; never raises."""
+    message for the model; never raises. ``collection`` may name a team's collection
+    (``Team / Name``, or its plain name when unambiguous) only when ``can_write_team(user_id,
+    team_id)`` says the user holds ``team.documents.write`` there."""
     if not user_id:
         return "Error: there is no user in this run, so there is nowhere to save a document."
     if delegate:
@@ -730,14 +1004,27 @@ async def save_generated_document(
             wanted = ""  # the default collection by name: create it on first use too
         if wanted and wanted.lower() != "unsorted":
             colls = await store.list_collections(user_id)
-            match = next((c for c in colls if c["name"].lower() == wanted.lower()), None)
+            match = next(
+                (c for c in colls if not c.get("team_id") and c["name"].lower() == wanted.lower()), None
+            ) or next((c for c in colls if collection_label(c).lower() == wanted.lower()), None)
             if match is None:
-                listing = ", ".join(sorted((c["name"] for c in colls), key=str.lower)) or "none yet"
+                same = [c for c in colls if c.get("team_id") and c["name"].lower() == wanted.lower()]
+                match = same[0] if len(same) == 1 else None
+            if match is not None and match.get("team_id"):
+                check = can_write_team or team_documents_writer
+                if not await check(user_id, str(match["team_id"])):
+                    return (
+                        f"Error: the user may read the team collection '{collection_label(match)}' but "
+                        "does not have permission to add documents to it. Nothing was saved; "
+                        "use one of their own collections."
+                    )
+            if match is None:
+                listing = ", ".join(sorted((collection_label(c) for c in colls), key=str.lower)) or "none yet"
                 return (
                     f"Error: there is no collection named '{wanted[:60]}'. The user's collections: "
                     f"{listing}. Nothing was saved; use one of these names or leave it empty."
                 )
-            cid, cname = str(match["id"]), match["name"]
+            cid, cname = str(match["id"]), collection_label(match)
         elif wanted:
             cid, cname = None, "Unsorted"
         else:
@@ -746,7 +1033,7 @@ async def save_generated_document(
         filename = slugify_title(title)
         result = await ingest_document(
             user_id, filename, content.encode("utf-8"), store=store, embed_batch=embed_batch,
-            collection_id=cid, source="generated", thread_id=thread_id,
+            collection_id=cid, source="generated", thread_id=thread_id, team_write_ok=True,
         )
     except DocumentError as e:
         return f"Error: could not save the document ({e})."

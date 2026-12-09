@@ -63,6 +63,8 @@ class KGNode(Base):
         _JSON, nullable=False, default=dict, server_default=sa.text("'{}'")
     )
     user_id = sa.Column(sa.String(255), nullable=True)
+    # Migration 031: set only on a TEAM NOTE (domain, user_id = 'team:<team_id>').
+    team_id = sa.Column(sa.String, nullable=True)
     created_at = sa.Column(
         sa.DateTime(timezone=True),
         nullable=False,

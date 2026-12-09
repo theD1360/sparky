@@ -75,6 +75,8 @@ Events carry no content, they only say what to refetch. `App.js` handles them be
 | `tool_cache` | `qk.admin.toolCache()`, `qk.userMcpServers(userId)` |
 | `scheduled_task` | `qk.scheduledTasks(userId)`, `qk.scheduledTaskRunFeed(userId)` |
 | `scheduled_task_run` | `qk.scheduledTasks(userId)`, `qk.scheduledTaskRuns(userId)` (prefix: every task's run list), `qk.scheduledTaskRunFeed(userId)`, `qk.chats.all(userId)` |
+| `team`, `team_member` | `qk.teams(userId)` (prefix: list, detail, members, invites); admin scope also `qk.admin.teams()` |
+| `invite` | `qk.teams(userId)`; admin scope also `qk.admin.invites()` |
 | `knowledge` | nothing yet (hook point in `invalidationsFor`) |
 | anything else | ignored, never throws |
 

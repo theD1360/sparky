@@ -29,13 +29,25 @@ A collection is a named folder for your documents. **Unsorted** holds documents 
 - Choose the **⋮** beside a collection to **Rename** or **Delete** it. Deleting a collection does not delete its documents: they move to **Unsorted**.
 - Move a document with **Move to…** in its **⋮** menu.
 
+## Team documents
+
+A team can keep a shared library. When you belong to a team, its collections appear on this page under the team's name, next to **Personal**, and every row shows a team badge and who uploaded it.
+
+- Every member can read, search, cite and download a team's documents. Sparky cites them with the team name.
+- Adding, moving, changing or deleting them needs the **team.documents.write** permission. Without it the team's collections are read-only for you.
+- When you create a collection, choose **Personal** or one of your teams.
+- Moving one of your documents into a team collection shares it with the whole team. The page asks you to confirm. Only the person who uploaded a team document can move it back to a personal collection.
+- A team's documents also appear on the [Brain map](brain.md#what-the-map-shows) of every member when **Show documents** is on, with faint lines to related notes. Their text never does.
+- Access follows membership. If you leave or are removed, you stop seeing the team's documents at once, including ones you uploaded. Deleting a team deletes its collections, documents and original files; the confirmation shows the counts.
+- Plans and chat attachments stay personal. Sparky can save a document into a team collection only when you hold the write permission, and never from a delegated chat.
+
 ## Supported files and limits
 
 | Limit | Value |
 |-------|-------|
-| Types | `txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx` |
+| Types | `txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx`, `pptx` (slides), `xlsx` (workbooks, each sheet as a table), `epub` |
 | Largest file | 10 MB |
-| PDF | Up to 500 pages. |
+| PDF | Up to 500 pages. Each page is read from its text and, when that text is unreadable or missing (a scan, or a font without a character map), with OCR. Short PDFs (10 pages or fewer) are always checked with OCR, and the more complete reading is kept. At most 100 pages per PDF are OCR'd, about a second each, so a large scan takes a while to upload. |
 | Text per document | Up to 3,000,000 characters. |
 | Passages per document | Up to 2,000. |
 | Documents per user | 200 (`SPARKY_DOCUMENTS_MAX`). |

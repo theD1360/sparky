@@ -85,8 +85,10 @@ def in_process_tool_names() -> frozenset:
     """Names of Sparky's own in-process tools (memory and scheduling)."""
     names: Set[str] = {"search_knowledge", "get_knowledge_node", "remember", "forget_memory",
                    "note_finding", "reflect", "list_self_model", "link_views",
-                   "outside_view", "grounding_report", "search_documents", "save_document"}
-    names |= {"save_plan", "update_plan_text", "note_plan_step", "list_documents", "get_document", "delete_document"}
+                   "outside_view", "grounding_report", "search_documents", "save_document",
+                   "search_chats", "read_chat"}
+    names |= {"save_plan", "update_plan_text", "note_plan_step", "list_documents", "get_document", "delete_document",
+              "note_team_knowledge", "update_team_knowledge", "delete_team_knowledge"}
     names.add("draft_skill")
     names |= {"list_schedules", "create_schedule", "update_schedule", "delete_schedule",
               "run_schedule_now"}

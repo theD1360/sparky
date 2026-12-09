@@ -72,3 +72,9 @@ export function OriginLabel({ item }) {
 }
 
 export default OriginBadges;
+
+/** A chip with the team's name for a document or collection a team shares; nothing for personal ones. */
+export function TeamBadge({ item }) {
+  if (!item || !item.team_id) return null;
+  return <Chip size="small" color="primary" variant="outlined" label={`Team: ${item.team_name || 'team'}`} />;
+}

@@ -84,7 +84,7 @@ Choose **+** or drag files onto the box. Each file is uploaded when you add it a
 | Limit | Value |
 |-------|-------|
 | Largest file | 10 MB |
-| Documents and text | `txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx` |
+| Documents and text | `txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx`, `pptx`, `xlsx`, `epub` |
 | Data and config | `json`, `xml`, `yaml`, `yml`, `toml`, `ini`, `cfg`, `conf`, `log` |
 | Code and markup | `py`, `js`, `ts`, `java`, `c`, `cpp`, `h`, `hpp`, `go`, `rs`, `rb`, `php`, `sh`, `sql`, `html`, `css` |
 | Images | `png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp` |

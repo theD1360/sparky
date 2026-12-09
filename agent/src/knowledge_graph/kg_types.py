@@ -77,16 +77,27 @@ NODE_TYPES: Tuple[NodeTypeSpec, ...] = (
     NodeTypeSpec(
         "document", DOMAIN, emittable=False,
         description=(
-            "an uploaded file (written by document ingestion only; private to the "
-            "uploader, never merged, never shown in the per-turn context)"
+            "an uploaded file (written by document ingestion only; readable by the "
+            "uploader, or by the current members of a team whose collection holds it; "
+            "never merged, never shown in the per-turn context; on the Brain map only "
+            "with include_documents, linked by meaning and never with its text)"
         ),
     ),
     NodeTypeSpec(
         "doc_chunk", DOMAIN, emittable=False,
         description=(
             "one passage of an uploaded document (written by document ingestion "
-            "only; private to the uploader, never merged, read only by "
+            "only; readable like its document, never merged, read only by "
             "search_documents)"
+        ),
+    ),
+    NodeTypeSpec(
+        "chat_chunk", DOMAIN, emittable=False,
+        description=(
+            "one passage (a user message with Sparky's reply) of one of the user's own "
+            "chats (written by chat indexing only; private to that user, never merged, "
+            "never in the per-turn context or on the Brain map, read only by "
+            "search_chats and read_chat)"
         ),
     ),
     # -- persona (per user)

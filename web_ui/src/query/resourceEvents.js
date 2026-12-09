@@ -9,7 +9,7 @@ import { qk } from './keys';
  * invalidates everything after each WebSocket reconnect (see App.js).
  */
 
-export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run'];
+export const RESOURCES = ['chat', 'chat_list', 'mcp_server', 'user', 'env', 'tool_cache', 'knowledge', 'oauth_app', 'scheduled_task', 'scheduled_task_run', 'team', 'team_member', 'invite', 'team_collection', 'team_skill', 'team_mcp_server', 'team_knowledge'];
 export const ACTIONS = ['created', 'updated', 'deleted', 'archived', 'unarchived', 'reloaded'];
 
 /** A burst of `knowledge` events (one chat can write many facts) refetches the brain map once. */
@@ -62,8 +62,33 @@ export function invalidationsFor(event, { userId } = {}) {
       else if (userId) keys.push(qk.userMcpServers(userId));
       break;
     case 'user':
-      if (admin) keys.push(qk.admin.users());
+      if (admin) keys.push(qk.admin.users(), qk.admin.roles());
       else keys.push(qk.me());
+      break;
+    case 'team':
+    case 'team_member':
+      // Membership and roles shape the user's teams (list, detail, members); admins also see every team.
+      if (admin) keys.push(qk.admin.teams());
+      if (userId) keys.push(qk.teams(userId));
+      break;
+    case 'invite':
+      if (admin) keys.push(qk.admin.invites());
+      if (userId) keys.push(qk.teams(userId));
+      break;
+    // Content a team shares with its members: their documents, skills or tools change under them.
+    case 'team_collection':
+      if (admin) keys.push(qk.admin.teams());
+      if (userId) keys.push(qk.documents(userId), qk.teams(userId));
+      break;
+    case 'team_skill':
+      if (userId) keys.push(qk.skills(userId), qk.teams(userId));
+      break;
+    case 'team_mcp_server':
+      if (userId) keys.push(qk.userMcpServers(userId), qk.teams(userId));
+      break;
+    case 'team_knowledge':
+      // A team's notes: its Knowledge tab, and the brain map and search that show them.
+      if (userId) keys.push(qk.teams(userId), qk.brain(userId));
       break;
     case 'env':
       keys.push(qk.admin.env());

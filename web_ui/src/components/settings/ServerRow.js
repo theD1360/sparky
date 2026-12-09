@@ -54,9 +54,10 @@ function Summary({ server }) {
 
 /**
  * One MCP server: status dot, name, description, tool count. Click to expand the tool list (or the error).
- * Personal servers (`onEdit`/`onRemove`) get an options menu; system servers say "Always on".
+ * Personal servers (`onEdit`/`onRemove`) get an options menu; system servers say "Always on"; a server
+ * shared by a team (`team`, its name) says where it comes from and is read-only here.
  */
-export default function ServerRow({ server, system = false, onEdit, onRemove, disabled = false }) {
+export default function ServerRow({ server, system = false, team = '', onEdit, onRemove, disabled = false }) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState(null);
   const tools = server.tools || [];
@@ -83,6 +84,7 @@ export default function ServerRow({ server, system = false, onEdit, onRemove, di
         {system ? (
           <Typography sx={{ fontSize: 12, color: 'text.muted' }}>Always on</Typography>
         ) : null}
+        {team ? <Typography sx={{ fontSize: 12, color: 'text.muted' }}>{`Team: ${team}`}</Typography> : null}
       </Box>
       {expandable ? (
         <ExpandMoreIcon

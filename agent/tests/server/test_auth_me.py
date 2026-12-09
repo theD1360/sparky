@@ -37,7 +37,10 @@ def _me(client, **overrides):
         setattr(user, key, value)
     app.dependency_overrides[get_current_active_user] = lambda: user
     service = MagicMock(get_user_roles=AsyncMock(return_value=["user"]))
-    with patch("servers.chat.routes.auth.UserManagementService", return_value=service):
+    with patch("servers.chat.routes.auth.UserManagementService", return_value=service), patch(
+        "services.permissions.resolve_site_permissions",
+        new=AsyncMock(return_value={"users.view", "mcp.manage"}),
+    ):
         return client.get("/api/auth/me")
 
 
@@ -64,6 +67,20 @@ def test_me_exposes_only_the_documented_fields(client):
         "is_active",
         "is_verified",
         "roles",
+        "permissions",
         "created_at",
         "last_login",
     }
+
+
+def test_me_returns_effective_site_permissions_and_keeps_roles():
+    async def _db():
+        yield object()
+
+    app.dependency_overrides[get_db] = _db
+    try:
+        body = _me(TestClient(app)).json()
+    finally:
+        app.dependency_overrides.clear()
+    assert body["roles"] == ["user"]
+    assert body["permissions"] == ["mcp.manage", "users.view"]

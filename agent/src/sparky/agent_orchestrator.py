@@ -144,6 +144,8 @@ class AgentOrchestrator:
         # Who sent the message being processed when it is not the web UI
         # (e.g. {"kind": "mcp", "client": "Claude Code"}); stored on the user message.
         self._current_source: Optional[Dict[str, Any]] = None
+        # Trust of the current MCP source, resolved once per turn (None: not resolved)
+        self._current_source_trusted: Optional[bool] = None
         self._last_add_task_time = None
         self._thread_id: Optional[str] = None  # LangGraph thread (chat id)
         self._user_id: Optional[str] = None
@@ -1104,8 +1106,30 @@ class AgentOrchestrator:
         return self._self_store
 
     def _is_mcp_source(self) -> bool:
-        source = self._current_source
-        return isinstance(source, dict) and source.get("kind") == "mcp"
+        """An MCP-sourced turn that is not from a trusted client (see
+        ``sparky.mcp_trust``); a trusted one counts like a live chat turn."""
+        from .mcp_trust import is_untrusted_mcp_source
+
+        return is_untrusted_mcp_source(
+            self._current_source,
+            trusted=getattr(self, "_current_source_trusted", None),
+        )
+
+    async def _set_current_source(self, source: Optional[Dict[str, Any]]) -> None:
+        """Set this turn's source and resolve, once, whether an MCP client may teach
+        Sparky for this user (env override or the user's per-app setting). Re-derived
+        from the user id and client id, never from the source's own ``trusted`` field."""
+        self._current_source = source
+        self._current_source_trusted = None
+        from .mcp_trust import is_mcp_source, mcp_client_can_teach
+
+        if is_mcp_source(source):
+            client_id = source.get("client_id")
+            self._current_source_trusted = (
+                await mcp_client_can_teach(self._context_user_id(), client_id)
+                if isinstance(client_id, str) and client_id
+                else False
+            )
 
     def _self_writes_allowed(self) -> bool:
         """May ``remember(about="self")`` or ``reflect`` write during this turn? Only
@@ -1250,8 +1274,8 @@ class AgentOrchestrator:
 
             # Store file_id temporarily for use by event handlers
             self._current_file_id = await self._checked_file_id(file_id)
-            self._current_source = source
-            if isinstance(source, dict) and source.get("kind") == "mcp":
+            await self._set_current_source(source)
+            if self._is_mcp_source():  # untrusted MCP client only (sparky.mcp_trust)
                 await self._taint_self_evidence()
 
             # Research mode is decided before middlewares so `/research` is not
@@ -1390,6 +1414,7 @@ class AgentOrchestrator:
                 seed_messages = await self._seed_messages()
                 self._current_file_id = await self._checked_file_id(file_id)
                 self._current_source = source
+                self._current_source_trusted = None
                 await self.events.async_dispatch(BotEvents.MESSAGE_SENT, message)
             record = getattr(self.provider, "record_unstarted_turn", None)
             if record is not None:
@@ -1406,6 +1431,7 @@ class AgentOrchestrator:
         finally:
             self._current_file_id = None
             self._current_source = None
+            self._current_source_trusted = None
 
     async def _run_provider_turn(self, mode: str, call: Any) -> str:
         """Run ``call`` (a provider turn or resume) with the turn's ContextVars set, then
@@ -1457,6 +1483,7 @@ class AgentOrchestrator:
             await self._drain_writer()
             self._current_file_id = None
             self._current_source = None
+            self._current_source_trusted = None
             raise
         finally:
             CURRENT_USER_ID.reset(user_token)
@@ -1511,6 +1538,7 @@ class AgentOrchestrator:
         # Clear file_id after processing
         self._current_file_id = None
         self._current_source = None
+        self._current_source_trusted = None
 
         return text
 
@@ -1561,7 +1589,7 @@ class AgentOrchestrator:
         if not self._chat_started:
             raise ValueError("Chat not initialized - call start_chat() first")
         await self._drain_writer()
-        self._current_source = source
+        await self._set_current_source(source)
         self.pending_interrupt = None
         if self._is_mcp_source():
             await self._taint_self_evidence()
@@ -1594,6 +1622,7 @@ class AgentOrchestrator:
         self.pending_interrupt = None
         self._current_file_id = None
         self._current_source = None
+        self._current_source_trusted = None
         return await self.provider.abandon_pending(self._thread_id, message)
 
     # -- background graph compilation -----------------------------------------

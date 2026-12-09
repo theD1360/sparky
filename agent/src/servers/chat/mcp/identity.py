@@ -8,6 +8,7 @@ from typing import List, Optional
 from sqlalchemy import select
 
 from database.auth_models import User
+from services.permissions import resolve_site_permissions
 from services.user_management_service import UserManagementService
 
 from . import store
@@ -19,6 +20,7 @@ class UserState:
     username: str
     is_active: bool
     roles: List[str] = field(default_factory=list)
+    permissions: List[str] = field(default_factory=list)
 
 
 async def load_user_state(user_id: str) -> Optional[UserState]:
@@ -33,4 +35,5 @@ async def load_user_state(user_id: str) -> Optional[UserState]:
             username=user.username,
             is_active=bool(user.is_active),
             roles=list(roles),
+            permissions=sorted(await resolve_site_permissions(s, user_id)),
         )

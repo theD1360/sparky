@@ -62,7 +62,7 @@ async def db(migrated_db_url, monkeypatch):
     async with manager.get_session() as s:
         await s.execute(
             text(
-                "TRUNCATE oauth_clients, oauth_pending, oauth_codes, oauth_tokens, mcp_audit"
+                "TRUNCATE oauth_clients, oauth_pending, oauth_codes, oauth_tokens, mcp_audit, mcp_client_trust"
             )
         )
     try:

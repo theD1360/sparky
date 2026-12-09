@@ -41,7 +41,7 @@ curl http://localhost:8000/health
 
 The answer includes `startup_error`. If it is not `null`, the server could not initialize and the message says why. Docker Compose runs the same check every 30 seconds.
 
-On the admin page, **System info** shows uptime, memory, disk and active connections, and **Cache management** shows how many tool servers are loaded (see [Accounts, roles and the admin page](../user-guide/accounts-and-admin.md#the-admin-page)).
+On the admin page, the **System** section shows uptime, memory, disk and active connections, and how many tool servers are loaded (see [Accounts, roles and the admin page](../user-guide/accounts-and-admin.md#the-admin-page)).
 
 With admin MCP tools enabled (`SPARKY_MCP_ADMIN_TOOLS=true`), an admin client can read scrubbed log lines through the `get_logs` tool.
 

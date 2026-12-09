@@ -41,6 +41,21 @@ def _client_label() -> str:
     return p.client_name or p.client_id
 
 
+async def _turn_source() -> dict:
+    """The audit source of a turn. ``trusted`` is derived here from the server's
+    ``SPARKY_TRUSTED_MCP_CLIENTS``, the user's per-app setting and the authenticated
+    client id, never from input."""
+    from sparky.mcp_trust import mcp_client_can_teach
+
+    p = principal()
+    return {
+        "kind": "mcp",
+        "client": _client_label(),
+        "client_id": p.client_id,
+        "trusted": await mcp_client_can_teach(p.user_id, p.client_id),
+    }
+
+
 async def _wait(task: "asyncio.Task", seconds: float, ctx: Optional[Context], label: str) -> bool:
     """Wait up to ``seconds`` for a turn task; True when it finished.
 
@@ -157,7 +172,7 @@ async def send_message(
             p.user_id,
             chat_id,
             text,
-            source={"kind": "mcp", "client": _client_label()},
+            source=await _turn_source(),
             supersede=interrupt,
         )
     except TurnBusy as busy:

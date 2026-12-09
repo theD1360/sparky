@@ -268,7 +268,7 @@ class TestWithDatabase:
             store=store, redis_client=fakeredis.FakeRedis(),
             embedder=lambda t: VEC["msg"],
         ).assemble(ALICE, "what does Walken drink?")
-        assert "tea" not in block.lower() and "walken" not in block.lower()
+        assert "prefers tea" not in block.lower() and "walken" not in block.lower()
 
     async def test_repeated_inferred_sightings_never_promote_it(
         self, store, users, db_manager

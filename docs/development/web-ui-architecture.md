@@ -51,7 +51,10 @@ Barrel files (`index.js`) in `components/*`, `pages/`, `hooks/` and `query/` re-
 | `/tasks` | Scheduled tasks | signed in |
 | `/brain` | Brain | signed in |
 | `/oauth/consent` | OAuth consent | signed in |
-| `/admin`, `/admin/*` | Admin | signed in and `admin` role |
+| `/admin`, `/admin/*` | Admin | signed in and any site permission (`requireAnyPermission`) |
+| `/admin/users`, `/roles`, `/teams`, `/invites`, `/mcp`, `/skills`, `/settings`, `/system`, `/audit` | Admin sections (nested routes in `pages/Admin.js`) | the section's permission, else a "No access" state |
+
+`pages/Admin.js` is only the layout: a section menu (`components/admin/AdminNav.js`) and one routed pane per section from `components/admin/adminSections.js`, which maps each section to its permission (`users.view`, `roles.manage`, `teams.manage`, `invites.manage`, `mcp.manage`, `skills.manage`, `settings.manage`, `system.view`, `audit.view`). The Audit log section (`AuditPane`) has two tabs, admin and team events and MCP app calls, built from shared pieces in `components/admin/auditUi.js` (filter bar, expandable tables, paged list) and the cursor-paged hooks in `query/hooks/useAudit.js`; the team page reuses them for its Activity tab (`components/teams/TeamActivityTab.js`, needs `team.settings.manage`). The CSV export is fetched as a Blob and saved with `saveBlob`, because the bearer header rules out a plain link. `/admin` redirects to the first visible section. Permission checks read `user.permissions` through `utils/permissions.js` (`hasPermission`, `hasAnyPermission`) and `usePermissions()`; the sidebar item and Ctrl+Shift+A use the same check.
 
 ## State
 

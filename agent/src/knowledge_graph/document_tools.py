@@ -112,18 +112,27 @@ async def _collections(store: Any, user_id: str) -> Dict[str, str]:
     lister = getattr(store, "list_collections", None)
     if lister is None:
         return {}
-    return {str(c["id"]): c["name"] for c in await lister(user_id)}
+    return {str(c["id"]): _documents.collection_label(c) for c in await lister(user_id)}
 
 
 async def _own_visible(store: Any, user_id: str, chat_id: Optional[str]) -> List[Dict[str, Any]]:
     return [r for r in await store.list_documents(user_id) if _visible(r, chat_id)]
 
 
+def _team_part(row: Dict[str, Any]) -> str:
+    """`` | team X, uploaded by Y`` for a document shared with a team, else empty."""
+    if not row.get("team_id"):
+        return ""
+    team = clean_name(row.get("team_name"), 60) or "a team"
+    who = clean_name(row.get("uploader"), 60) or "a deleted user"
+    return f" | team {team}, uploaded by {who}"
+
+
 def _row_line(row: Dict[str, Any], names: Dict[str, str], chat_id: Optional[str]) -> str:
     return (
         f"- {clean_name(row.get('filename')) or '(unnamed)'} | id {row['id']} | "
         f"{_collection_name(row, names)} | {kind_of(row)}, {status_of(row, chat_id)} | "
-        f"{int(row.get('chunks') or 0)} passages | {_size(row)} | {_day(row)}"
+        f"{int(row.get('chunks') or 0)} passages | {_size(row)} | {_day(row)}{_team_part(row)}"
     )
 
 
@@ -231,7 +240,9 @@ async def list_documents_text(
         head = (
             f"The user's documents, newest first ({len(shown)} of {len(rows)}"
             + (f"; filtered from {everything}" if len(rows) != everything else "")
-            + "). Read one with search_documents; get_document shows its outline. "
+            + "). A line ending in `team X, uploaded by Y` is shared with that team (every member "
+            + "can read it); the others are the user's own. "
+            + "Read one with search_documents; get_document shows its outline. "
             + DATA_NOTE
         )
         lines = [head, *(_row_line(r, names, chat_id) for r in shown)]
@@ -393,6 +404,12 @@ async def delete_document_text(
                 + DATA_NOTE
             )
         row = found[0]
+        if row.get("team_id"):
+            return (
+                f"Nothing was deleted: '{clean_name(row.get('filename'))}' belongs to the team "
+                f"'{clean_name(row.get('team_name'), 60)}', and team documents are removed by people "
+                "with permission from the Documents page, not by me. Tell the user."
+            )
         actual_kind, actual_coll = kind_of(row), _collection_name(row, names)
         if kind and " ".join(kind.split()).lower() != actual_kind:
             return (
