@@ -112,7 +112,8 @@ test('saving without a role change does not call the roles endpoint', async () =
 test('deleting asks first and shows a 409 last-admin message', async () => {
   api.deleteAdminUser.mockRejectedValue(err('This would leave the server without an active admin.', 409));
   renderPane();
-  await userEvent.click(await screen.findByRole('button', { name: 'Delete bob' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'More actions for bob' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
   expect(api.deleteAdminUser).not.toHaveBeenCalled();
   await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
   expect(await screen.findByText(/without an active admin/)).toBeInTheDocument();
@@ -122,7 +123,8 @@ test('deleting asks first and shows a 409 last-admin message', async () => {
 test('deactivating is confirmed and sends is_active false', async () => {
   api.updateAdminUser.mockResolvedValue(user({ is_active: false }));
   renderPane();
-  await userEvent.click(await screen.findByRole('button', { name: 'Deactivate alice' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'More actions for alice' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Deactivate' }));
   await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
   await waitFor(() => expect(api.updateAdminUser).toHaveBeenCalledWith('u1', { is_active: false }));
 });

@@ -98,7 +98,7 @@ export default function AuditPane() {
         title="Audit log"
         description="Who changed what, newest first. Secrets, passwords, invitation links and note or document text are never recorded."
       />
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} aria-label="Audit log sections" sx={{ mb: 2, borderBottom: 1, borderColor: 'border.default' }}>
+      <Tabs value={tab} onChange={(_, v) => setTab(v)} aria-label="Audit log sections" sx={{ mb: 2, minHeight: 40, borderBottom: 1, borderColor: 'border.default', '& .MuiTab-root': { minHeight: 40, textTransform: 'none', fontSize: 14 } }}>
         <Tab value="events" label="Admin & team activity" id="audit-tab-events" aria-controls="audit-panel" />
         <Tab value="mcp" label="MCP app calls" id="audit-tab-mcp" aria-controls="audit-panel" />
       </Tabs>

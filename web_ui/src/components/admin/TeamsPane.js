@@ -1,24 +1,11 @@
 import React, { useState } from 'react';
-import {
-  Box,
-  Button,
-  IconButton,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TextField,
-  Tooltip,
-  Typography,
-} from '@mui/material';
-import { Add as AddIcon, Delete as DeleteIcon, OpenInNew as OpenIcon } from '@mui/icons-material';
+import { Box, Button, ButtonBase, IconButton, InputAdornment, TextField, Tooltip, Typography } from '@mui/material';
+import { Add as AddIcon, Delete as DeleteIcon, Search as SearchIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../common';
 import { announce } from '../chat/announce';
 import { useAdminTeams, useCreateTeam, useDeleteTeam } from '../../query/hooks/useTeams';
 import TeamDetail from '../teams/TeamDetail';
-import { ActionMessage, EmptyRow, LoadError, Loading, PaneHeader, errorText, tableSx } from './adminUi';
+import { ActionMessage, LoadError, Loading, PaneHeader, errorText, surfaceSx } from './adminUi';
 
 /** Admin → Teams: every team on the server (needs teams.manage), with create, delete and a detail view. */
 export default function TeamsPane() {
@@ -30,6 +17,7 @@ export default function TeamsPane() {
   const [name, setName] = useState('');
   const [toDelete, setToDelete] = useState(null);
   const [message, setMessage] = useState(null);
+  const [search, setSearch] = useState('');
 
   const handleCreate = async () => {
     setMessage(null);
@@ -86,44 +74,94 @@ export default function TeamsPane() {
       ) : query.isLoading ? (
         <Loading label="Loading teams" />
       ) : (
-        <TableContainer sx={tableSx}>
-          <Table sx={{ minWidth: 560 }} aria-label="Teams">
-            <TableHead>
-              <TableRow>
-                <TableCell>Team</TableCell>
-                <TableCell>Members</TableCell>
-                <TableCell align="right">Actions</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {query.teams.length === 0 ? (
-                <EmptyRow colSpan={3}>No teams yet.</EmptyRow>
-              ) : (
-                query.teams.map((team) => (
-                  <TableRow key={team.id}>
-                    <TableCell sx={{ maxWidth: 360 }}>
-                      <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{team.name}</Typography>
-                      {team.description ? <Typography sx={{ fontSize: 13, color: 'text.muted' }}>{team.description}</Typography> : null}
-                    </TableCell>
-                    <TableCell>{team.member_count}</TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                      <Tooltip title="Open">
-                        <IconButton aria-label={`Open ${team.name}`} onClick={() => setOpenId(team.id)}>
-                          <OpenIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
+        <>
+          <TextField
+            size="small"
+            label="Search teams"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            sx={{ mb: 2, width: '100%', maxWidth: 360 }}
+            slotProps={{
+              input: {
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" />
+                  </InputAdornment>
+                ),
+              },
+            }}
+          />
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 1.5 }}>
+            {query.teams
+              .filter((t) => !search.trim() || t.name.toLowerCase().includes(search.trim().toLowerCase()))
+              .map((team) => (
+                <Box key={team.id} sx={{ ...surfaceSx, p: 2.25, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                  <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'flex-start' }}>
+                    <Box
+                      aria-hidden="true"
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: '10px',
+                        flex: 'none',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontWeight: 600,
+                        color: 'primary.main',
+                        bgcolor: 'surface.selected',
+                      }}
+                    >
+                      {(team.name.trim()[0] || '?').toUpperCase()}
+                    </Box>
+                    <Box sx={{ minWidth: 0, flex: 1 }}>
+                      <Typography sx={{ fontSize: 15, fontWeight: 600 }} noWrap>
+                        {team.name}
+                      </Typography>
+                      <Typography sx={{ fontSize: 13, color: 'text.muted' }} noWrap>
+                        {team.description || 'No description'}
+                      </Typography>
+                    </Box>
+                  </Box>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 'auto' }}>
+                    <Typography sx={{ fontSize: 13, color: 'text.muted' }}>
+                      {team.member_count} {team.member_count === 1 ? 'member' : 'members'}
+                    </Typography>
+                    <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
+                      <Button size="small" variant="outlined" aria-label={`Open ${team.name}`} onClick={() => setOpenId(team.id)}>
+                        Open
+                      </Button>
                       <Tooltip title="Delete">
                         <IconButton aria-label={`Delete ${team.name}`} color="error" onClick={() => setToDelete(team)}>
                           <DeleteIcon fontSize="small" />
                         </IconButton>
                       </Tooltip>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </TableContainer>
+                    </Box>
+                  </Box>
+                </Box>
+              ))}
+            <ButtonBase
+              aria-label="Create a new team"
+              onClick={() => setCreating(true)}
+              sx={{
+                border: '1px dashed',
+                borderColor: 'border.default',
+                borderRadius: '14px',
+                minHeight: 120,
+                flexDirection: 'column',
+                gap: 0.5,
+                color: 'text.muted',
+                '&:hover': { bgcolor: 'surface.hover', color: 'primary.main' },
+              }}
+            >
+              <AddIcon />
+              <Typography sx={{ fontSize: 14, fontWeight: 500, color: 'inherit' }}>Create team</Typography>
+            </ButtonBase>
+          </Box>
+          {query.teams.length === 0 ? (
+            <Typography sx={{ fontSize: 14, color: 'text.muted', mt: 2 }}>No teams yet.</Typography>
+          ) : null}
+        </>
       )}
       <ConfirmDialog
         open={Boolean(toDelete)}

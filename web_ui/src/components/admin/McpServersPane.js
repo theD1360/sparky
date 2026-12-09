@@ -2,21 +2,15 @@ import React, { useState } from 'react';
 import {
   Box,
   Button,
-  Chip,
   IconButton,
   Switch,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
   Tooltip,
   Typography,
 } from '@mui/material';
 import {
   Add as AddIcon,
   Delete as DeleteIcon,
+  Dns as DnsIcon,
   Edit as EditIcon,
   Refresh as RefreshIcon,
 } from '@mui/icons-material';
@@ -30,9 +24,11 @@ import {
   useToggleAdminMcpServer,
 } from '../../query/hooks/useAdmin';
 import McpServerDialog from './McpServerDialog';
-import { ActionMessage, EmptyRow, LoadError, Loading, PaneHeader, errorText, tableSx } from './adminUi';
+import { ActionMessage, EmptyState, LoadError, Loading, PaneHeader, Pill, SectionCard, errorText, surfaceSx, toolbarSx } from './adminUi';
 
 const NONE = [];
+const target = (server) =>
+  server.url ? server.url : `${server.command || ''} ${(server.args || []).join(' ')}`.trim();
 
 /** Admin → MCP servers: the system catalog of tool servers (needs mcp.manage). */
 export default function McpServersPane() {
@@ -103,10 +99,10 @@ export default function McpServersPane() {
         description="The tool servers every user's agent can call. Changes are written to mcp.json and active chats reload their tools."
         actions={
           <>
-            <Button startIcon={<RefreshIcon />} onClick={handleReloadAll} disabled={reloadAll.isPending}>
+            <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleReloadAll} disabled={reloadAll.isPending}>
               Reload tools
             </Button>
-            <Button startIcon={<RefreshIcon />} onClick={() => query.refetch()} disabled={query.isFetching}>
+            <Button variant="outlined" startIcon={<RefreshIcon />} onClick={() => query.refetch()} disabled={query.isFetching}>
               Refresh
             </Button>
             <Button variant="contained" startIcon={<AddIcon />} onClick={() => setDialog({ open: true, server: null })}>
@@ -129,93 +125,102 @@ export default function McpServersPane() {
       ) : query.isLoading ? (
         <Loading label="Loading MCP servers" />
       ) : (
-        <TableContainer sx={tableSx}>
-          <Table sx={{ minWidth: 720 }} aria-label="MCP servers">
-            <TableHead>
-              <TableRow>
-                <TableCell>Name</TableCell>
-                <TableCell>Transport</TableCell>
-                <TableCell>Target</TableCell>
-                <TableCell>Status</TableCell>
-                <TableCell align="right">Actions</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {servers.length === 0 ? (
-                <EmptyRow colSpan={5}>No MCP servers configured. Add a stdio or remote server to get started.</EmptyRow>
-              ) : (
-                servers.map((server) => (
-                  <TableRow key={server.name}>
-                    <TableCell>
+        <Box sx={{ ...surfaceSx, overflow: 'hidden' }}>
+          <Box sx={{ ...toolbarSx, justifyContent: 'space-between', borderBottom: servers.length ? 1 : 0, borderColor: 'border.default' }}>
+            <Typography sx={{ fontSize: 13, color: 'text.muted' }}>
+              {servers.length} {servers.length === 1 ? 'server' : 'servers'} · {servers.filter((s) => !s.disabled).length} enabled
+            </Typography>
+          </Box>
+          {servers.length === 0 ? (
+            <EmptyState icon={DnsIcon} title="No MCP servers configured">
+              Add a stdio or remote server to get started.
+            </EmptyState>
+          ) : (
+            <Box component="ul" aria-label="MCP servers" sx={{ listStyle: 'none', m: 0, p: 0 }}>
+              {servers.map((server, index) => (
+                <Box
+                  component="li"
+                  key={server.name}
+                  sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 2,
+                    flexWrap: 'wrap',
+                    px: 2.5,
+                    py: 1.75,
+                    borderTop: index > 0 ? 1 : 0,
+                    borderColor: 'border.default',
+                    '&:hover': { bgcolor: 'surface.hover' },
+                  }}
+                >
+                  <Box sx={{ flex: '1 1 220px', minWidth: 0 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                       <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{server.name}</Typography>
-                      {server.description ? (
-                        <Typography sx={{ fontSize: 13, color: 'text.muted' }}>{server.description}</Typography>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>
-                      <Chip
-                        label={server.url ? server.transport || server.type || 'http' : 'stdio'}
-                        size="small"
-                        variant="outlined"
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Typography sx={{ fontFamily: (t) => t.typography.fontFamilyMono, fontSize: 13, overflowWrap: 'anywhere' }}>
-                        {server.url ? server.url : `${server.command || ''} ${(server.args || []).join(' ')}`.trim()}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>
-                      <Chip
-                        label={server.disabled ? 'Disabled' : 'Enabled'}
-                        size="small"
-                        variant="outlined"
-                        color={server.disabled ? 'default' : 'success'}
-                      />
-                    </TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                      <Switch
-                        checked={!server.disabled}
-                        onChange={() => handleToggle(server)}
-                        inputProps={{ 'aria-label': `${server.disabled ? 'Enable' : 'Disable'} ${server.name}` }}
-                      />
-                      <Tooltip title="Edit">
-                        <IconButton
-                          aria-label={`Edit ${server.name}`}
-                          onClick={() => setDialog({ open: true, server })}
-                        >
-                          <EditIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Reload toolchains">
-                        <IconButton
-                          aria-label={`Reload toolchains for ${server.name}`}
-                          onClick={() => handleReloadServer(server.name)}
-                        >
-                          <RefreshIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Delete">
-                        <IconButton aria-label={`Delete ${server.name}`} color="error" onClick={() => setToDelete(server)}>
-                          <DeleteIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </TableContainer>
+                      <Pill tone={server.url ? 'info' : 'neutral'}>
+                        {server.url ? server.transport || server.type || 'http' : 'stdio'}
+                      </Pill>
+                      {server.disabled ? <Pill>Disabled</Pill> : null}
+                    </Box>
+                    {server.description ? (
+                      <Typography sx={{ fontSize: 13, color: 'text.muted', mt: 0.25 }}>{server.description}</Typography>
+                    ) : null}
+                  </Box>
+                  <Box
+                    title={target(server)}
+                    sx={{
+                      flex: '1 1 260px',
+                      minWidth: 0,
+                      px: 1.25,
+                      py: 0.75,
+                      borderRadius: '8px',
+                      border: 1,
+                      borderColor: 'border.default',
+                      bgcolor: 'surface.code',
+                    }}
+                  >
+                    <Typography noWrap sx={{ fontFamily: (t) => t.typography.fontFamilyMono, fontSize: 12.5, color: 'text.secondary' }}>
+                      {target(server)}
+                    </Typography>
+                  </Box>
+                  <Box sx={{ display: 'flex', alignItems: 'center', whiteSpace: 'nowrap', ml: 'auto' }}>
+                    <Switch
+                      checked={!server.disabled}
+                      onChange={() => handleToggle(server)}
+                      inputProps={{ 'aria-label': `${server.disabled ? 'Enable' : 'Disable'} ${server.name}` }}
+                    />
+                    <Tooltip title="Edit">
+                      <IconButton aria-label={`Edit ${server.name}`} onClick={() => setDialog({ open: true, server })}>
+                        <EditIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Reload toolchains">
+                      <IconButton aria-label={`Reload toolchains for ${server.name}`} onClick={() => handleReloadServer(server.name)}>
+                        <RefreshIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Delete">
+                      <IconButton aria-label={`Delete ${server.name}`} color="error" onClick={() => setToDelete(server)}>
+                        <DeleteIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  </Box>
+                </Box>
+              ))}
+            </Box>
+          )}
+        </Box>
       )}
 
-      <Box
-        component="ul"
-        sx={{ mt: 3, mb: 0, pl: 2.5, fontSize: 13, color: 'text.muted', display: 'flex', flexDirection: 'column', gap: 0.5 }}
-      >
-        <li>Add local stdio servers (command and args) or remote HTTP, SSE or streamable HTTP servers.</li>
-        <li>Changes are written to mcp.json and active chat toolchains are reloaded.</li>
-        <li>Disable a server to keep its config without exposing its tools to the agent.</li>
-      </Box>
+      <SectionCard title="How servers run" sx={{ mt: 3, bgcolor: 'surface.code' }}>
+        <Box
+          component="ul"
+          sx={{ mt: 0, mb: 0, px: 2.5, pb: 2.25, pl: 5, fontSize: 13, color: 'text.muted', display: 'flex', flexDirection: 'column', gap: 0.5 }}
+        >
+          <li>Add local stdio servers (command and args) or remote HTTP, SSE or streamable HTTP servers.</li>
+          <li>Changes are written to mcp.json and active chat toolchains are reloaded.</li>
+          <li>Disable a server to keep its config without exposing its tools to the agent.</li>
+        </Box>
+      </SectionCard>
 
       <McpServerDialog
         open={dialog.open}

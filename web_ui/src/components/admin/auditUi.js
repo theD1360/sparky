@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Box,
   Button,
-  Chip,
   IconButton,
   MenuItem,
   Table,
@@ -15,7 +14,7 @@ import {
   Typography,
 } from '@mui/material';
 import { ExpandLess as ExpandLessIcon, ExpandMore as ExpandMoreIcon } from '@mui/icons-material';
-import { EmptyRow, LoadError, Loading, tableSx } from './adminUi';
+import { EmptyRow, LoadError, Loading, NameAvatar, Pill, surfaceSx, tableHeadSx, tableSx, toolbarSx } from './adminUi';
 
 /** Readable labels of the recorded actions; an unknown action falls back to its own words. */
 export const ACTION_LABELS = {
@@ -112,6 +111,43 @@ export const dayBoundary = (value, end) => {
 
 const mono = (t) => t.typography.fontFamilyMono;
 
+const dayKey = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+};
+
+/** "Today", "Yesterday" or the date, for the day header rows. */
+export const dayLabel = (iso, now = new Date()) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso || '');
+  const key = dayKey(iso);
+  if (key === dayKey(now)) return 'Today';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (key === dayKey(yesterday)) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+};
+
+const ActionKey = ({ children }) => (
+  <Box
+    component="span"
+    sx={{
+      display: 'inline-block',
+      px: 0.75,
+      py: 0.125,
+      borderRadius: '6px',
+      bgcolor: 'surface.code',
+      border: 1,
+      borderColor: 'border.default',
+      color: 'text.muted',
+      fontFamily: mono,
+      fontSize: 11.5,
+    }}
+  >
+    {children}
+  </Box>
+);
+
 /** `fields`: [{ name, label, type?: 'select', options?, width? }]. Applies on submit; `onChange(applied filters)`. */
 export function FilterBar({ fields, onChange, actions }) {
   const empty = Object.fromEntries(fields.map((f) => [f.name, '']));
@@ -130,7 +166,7 @@ export function FilterBar({ fields, onChange, actions }) {
       role="search"
       aria-label="Filters"
       onSubmit={apply}
-      sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, alignItems: 'flex-start', mb: 2 }}
+      sx={{ ...surfaceSx, ...toolbarSx, mb: 2, gap: 1, alignItems: 'center' }}
     >
       {fields.map((f) => (
         <TextField
@@ -153,13 +189,13 @@ export function FilterBar({ fields, onChange, actions }) {
             : null}
         </TextField>
       ))}
-      <Button type="submit" variant="contained" size="medium">
+      <Button type="submit" variant="contained" size="small">
         Apply filters
       </Button>
-      <Button type="button" onClick={clear}>
+      <Button type="button" size="small" onClick={clear}>
         Clear
       </Button>
-      {actions ? <Box sx={{ ml: { sm: 'auto' } }}>{actions}</Box> : null}
+      {actions ? <Box sx={{ ml: 'auto' }}>{actions}</Box> : null}
     </Box>
   );
 }
@@ -197,7 +233,7 @@ function ExpandableTable({ label, rows, columns, details, empty, rowLabel }) {
     });
   return (
     <TableContainer sx={tableSx}>
-      <Table aria-label={label} size="small">
+      <Table aria-label={label} size="small" sx={{ minWidth: 720, ...tableHeadSx }}>
         <TableHead>
           <TableRow>
             {columns.map((c) => (
@@ -210,10 +246,22 @@ function ExpandableTable({ label, rows, columns, details, empty, rowLabel }) {
           {rows.length === 0 ? (
             <EmptyRow colSpan={columns.length + 1}>{empty}</EmptyRow>
           ) : (
-            rows.map((row) => {
+            rows.map((row, index) => {
               const expanded = open.has(row.id);
+              const day = dayKey(row.at);
+              const newDay = day !== '' && (index === 0 || day !== dayKey(rows[index - 1].at));
               return (
                 <React.Fragment key={row.id}>
+                  {newDay ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={columns.length + 1}
+                        sx={{ py: 0.75, bgcolor: 'surface.code', fontSize: 12, fontWeight: 600, color: 'text.muted' }}
+                      >
+                        {dayLabel(row.at)}
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
                   <TableRow hover>
                     {columns.map((c) => (
                       <TableCell key={c.label} sx={{ verticalAlign: 'top' }}>
@@ -233,7 +281,7 @@ function ExpandableTable({ label, rows, columns, details, empty, rowLabel }) {
                   </TableRow>
                   {expanded ? (
                     <TableRow>
-                      <TableCell colSpan={columns.length + 1} sx={{ bgcolor: 'background.default' }}>
+                      <TableCell colSpan={columns.length + 1} sx={{ bgcolor: 'surface.code' }}>
                         {details(row)}
                       </TableCell>
                     </TableRow>
@@ -263,9 +311,12 @@ export function EventsTable({ events, label = 'Audit events', empty = 'No matchi
         {
           label: 'Who',
           render: (e) => (
-            <Typography sx={{ fontSize: 14 }}>
-              {e.actor_name || (e.actor_id ? 'Deleted user' : 'System or signed out')}
-            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+              <NameAvatar name={e.actor_name || '?'} size={26} />
+              <Typography sx={{ fontSize: 14 }}>
+                {e.actor_name || (e.actor_id ? 'Deleted user' : 'System or signed out')}
+              </Typography>
+            </Box>
           ),
         },
         {
@@ -273,7 +324,7 @@ export function EventsTable({ events, label = 'Audit events', empty = 'No matchi
           render: (e) => (
             <>
               <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{actionLabel(e.action)}</Typography>
-              <Typography sx={{ fontSize: 12, color: 'text.muted', fontFamily: mono }}>{e.action}</Typography>
+              <ActionKey>{e.action}</ActionKey>
             </>
           ),
         },
@@ -306,7 +357,7 @@ export function McpCallsTable({ calls }) {
         { label: 'Tool', render: (c) => <Typography sx={{ fontSize: 14, fontFamily: mono }}>{c.tool}</Typography> },
         {
           label: 'Result',
-          render: (c) => <Chip size="small" color={c.ok ? 'success' : 'error'} variant="outlined" label={c.ok ? 'OK' : 'Failed'} />,
+          render: (c) => <Pill tone={c.ok ? 'success' : 'danger'}>{c.ok ? 'OK' : 'Failed'}</Pill>,
         },
         {
           label: 'Time',

@@ -30,12 +30,20 @@ import {
   CheckCircle as CheckCircleIcon,
   Download as DownloadIcon,
   Delete as DeleteIcon,
+  TuneOutlined as GeneralIcon,
+  PaletteOutlined as AppearanceIcon,
+  BuildOutlined as ToolsIcon,
+  AutoAwesomeOutlined as SkillsIcon,
+  ExtensionOutlined as AppsIcon,
+  GroupsOutlined as TeamsIcon,
+  ShieldOutlined as PrivacyIcon,
 } from '@mui/icons-material';
 import { useSettings } from '../../hooks';
 import { ACCENTS, resolveAccent } from '../../styles/themes';
 import * as tts from '@diffusionstudio/vits-web';
 import { useAuth } from '../auth/AuthProvider';
 import { ConfirmDialog } from '../common';
+import { NameAvatar } from '../admin/adminUi';
 import ConnectedAppsPane from './ConnectedAppsPane';
 import ToolsPane from '../settings/ToolsPane';
 import SkillsPane from '../settings/SkillsPane';
@@ -43,6 +51,7 @@ import TeamsPane from '../settings/TeamsPane';
 import { useNavigate } from 'react-router-dom';
 
 const SECTIONS = ['General', 'Appearance', 'Tools', 'Skills', 'Connected apps', 'Teams', 'Privacy'];
+const SECTION_ICONS = [GeneralIcon, AppearanceIcon, ToolsIcon, SkillsIcon, AppsIcon, TeamsIcon, PrivacyIcon];
 const SKILLS_TAB = 3;
 const CONNECTED_APPS_TAB = 4;
 const TEAMS_TAB = 5;
@@ -60,7 +69,7 @@ const SPEECH_LANGUAGES = [
   ['zh-CN', 'Chinese (Simplified)'],
 ];
 
-/** One setting: label and description on the left, control on the right. */
+/** One setting: title and helper text on the left, control on the right. Lives inside a SettingCard. */
 function SettingRow({ label, description, children, id }) {
   return (
     <Box
@@ -69,10 +78,9 @@ function SettingRow({ label, description, children, id }) {
         alignItems: 'center',
         flexWrap: 'wrap',
         gap: 1.5,
+        px: 2.25,
         py: 1.5,
         minHeight: 64,
-        borderBottom: 1,
-        borderColor: 'border.default',
       }}
     >
       <Box sx={{ flex: '1 1 200px', minWidth: 0 }}>
@@ -92,14 +100,35 @@ function SettingRow({ label, description, children, id }) {
   );
 }
 
-function GroupHeading({ children }) {
+/** A bordered card that holds setting rows separated by dividers. */
+function SettingCard({ children }) {
   return (
-    <Typography
-      component="h3"
-      sx={{ fontSize: 13, fontWeight: 500, color: 'text.muted', pt: 3, pb: 0.5 }}
+    <Box
+      sx={{
+        border: 1,
+        borderColor: 'border.default',
+        borderRadius: '14px',
+        bgcolor: 'surface.paper',
+        overflow: 'hidden',
+        '& > * + *': { borderTop: 1, borderColor: 'border.default' },
+      }}
     >
       {children}
-    </Typography>
+    </Box>
+  );
+}
+
+/** A section header with its card. */
+function SettingGroup({ title, children }) {
+  return (
+    <Box component="section" sx={{ mb: 3 }}>
+      {title ? (
+        <Typography component="h3" sx={{ fontSize: 13, fontWeight: 600, color: 'text.muted', mb: 1.25 }}>
+          {title}
+        </Typography>
+      ) : null}
+      <SettingCard>{children}</SettingCard>
+    </Box>
   );
 }
 
@@ -354,6 +383,7 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
 
   const renderGeneral = () => (
     <Box>
+      <SettingGroup title="Notifications">
       <SettingRow label="Notifications" description="Get notified about new messages and updates">
         {settings.notifications && (
           <Button size="small" variant="outlined" onClick={handleTestNotification}>
@@ -364,14 +394,6 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
           checked={Boolean(settings.notifications)}
           onChange={() => handleSettingChange('notifications')}
           inputProps={{ 'aria-label': 'Notifications' }}
-        />
-      </SettingRow>
-
-      <SettingRow label="Auto-save chats" description="Save chat history automatically">
-        <Switch
-          checked={Boolean(settings.autoSave)}
-          onChange={() => handleSettingChange('autoSave')}
-          inputProps={{ 'aria-label': 'Auto-save chats' }}
         />
       </SettingRow>
 
@@ -387,9 +409,19 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
           inputProps={{ 'aria-label': 'Sound effects' }}
         />
       </SettingRow>
+      </SettingGroup>
 
-      <GroupHeading>Voice</GroupHeading>
+      <SettingGroup title="Chats">
+      <SettingRow label="Auto-save chats" description="Save chat history automatically">
+        <Switch
+          checked={Boolean(settings.autoSave)}
+          onChange={() => handleSettingChange('autoSave')}
+          inputProps={{ 'aria-label': 'Auto-save chats' }}
+        />
+      </SettingRow>
+      </SettingGroup>
 
+      <SettingGroup title="Voice">
       <SettingRow
         label="Auto-speak responses"
         description={
@@ -467,11 +499,13 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
           Browse voices
         </Button>
       </SettingRow>
+      </SettingGroup>
     </Box>
   );
 
   const renderAppearance = () => (
     <Box>
+      <SettingGroup title="Appearance">
       <SettingRow
         id="theme-label"
         label="Theme"
@@ -557,6 +591,7 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
           })}
         </Stack>
       </SettingRow>
+      </SettingGroup>
     </Box>
   );
 
@@ -574,6 +609,7 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
 
   const renderPrivacy = () => (
     <Box>
+      <SettingGroup title="Analytics">
       <SettingRow
         label="Usage analytics"
         description="Sparky does not currently collect usage analytics, so this setting has no effect yet. It is saved in this browser."
@@ -584,14 +620,16 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
           inputProps={{ 'aria-label': 'Usage analytics' }}
         />
       </SettingRow>
+      </SettingGroup>
 
-      <GroupHeading>How your data is handled</GroupHeading>
+      <SettingGroup title="How your data is handled">
       <Box
         component="ul"
         sx={{
           m: 0,
-          py: 1,
-          pl: 2.5,
+          py: 2,
+          pl: 5,
+          pr: 2.25,
           display: 'flex',
           flexDirection: 'column',
           gap: 1.5,
@@ -615,6 +653,7 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
         </li>
         <li>The settings on this page are stored in this browser.</li>
       </Box>
+      </SettingGroup>
     </Box>
   );
 
@@ -753,34 +792,20 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
       <Dialog
         open={isOpen}
         onClose={onClose}
-        maxWidth="md"
         fullWidth
         fullScreen={isXs}
-        aria-labelledby="settings-title"
+        aria-label="Settings"
         PaperProps={{
-          sx: { height: { sm: 640 }, maxHeight: { sm: 'calc(100% - 64px)' } },
+          sx: {
+            maxWidth: { sm: 920 },
+            width: { sm: 'calc(100% - 32px)' },
+            height: { sm: 640 },
+            maxHeight: { sm: 'calc(100% - 64px)' },
+            overflow: 'hidden',
+          },
         }}
       >
-        <DialogTitle
-          id="settings-title"
-          sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', pr: 1 }}
-        >
-          Settings
-          <IconButton aria-label="Close settings" onClick={onClose}>
-            <CloseIcon fontSize="small" />
-          </IconButton>
-        </DialogTitle>
-
-        <Box
-          sx={{
-            flex: 1,
-            minHeight: 0,
-            display: 'flex',
-            flexDirection: { xs: 'column', sm: 'row' },
-            borderTop: 1,
-            borderColor: 'border.default',
-          }}
-        >
+        <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: { xs: 'column', sm: 'row' } }}>
           {isXs ? (
             <Tabs
               value={currentTab}
@@ -796,66 +821,107 @@ function SettingsModal({ isOpen, onClose, onAppearanceChange }) {
             </Tabs>
           ) : (
             <Box
-              component="nav"
-              aria-label="Settings sections"
               sx={{
-                width: 200,
+                width: 240,
                 flex: 'none',
-                p: 1.5,
+                boxSizing: 'border-box',
+                bgcolor: 'surface.sidebar',
                 borderRight: 1,
                 borderColor: 'border.default',
+                px: 1.5,
+                py: 2.5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2.25,
                 overflowY: 'auto',
               }}
             >
-              <List disablePadding>
-                {SECTIONS.map((label, index) => (
-                  <ListItemButton
-                    key={label}
-                    selected={currentTab === index}
-                    aria-current={currentTab === index ? 'page' : undefined}
-                    onClick={() => setCurrentTab(index)}
-                    sx={{
-                      minHeight: 44,
-                      mb: 0.5,
-                      '&.Mui-selected, &.Mui-selected:hover': { bgcolor: 'surface.hover' },
-                    }}
-                  >
-                    <ListItemText
-                      primary={label}
-                      primaryTypographyProps={{
-                        fontSize: 14,
-                        fontWeight: currentTab === index ? 600 : 500,
-                      }}
-                    />
-                  </ListItemButton>
-                ))}
-              </List>
+              {user ? (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 1, minWidth: 0 }}>
+                  <NameAvatar name={user.username || user.email || '?'} size={40} />
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography noWrap sx={{ fontWeight: 600, fontSize: 14 }}>
+                      {user.username}
+                    </Typography>
+                    {user.email ? (
+                      <Typography noWrap sx={{ fontSize: 12, color: 'text.muted' }}>
+                        {user.email}
+                      </Typography>
+                    ) : null}
+                  </Box>
+                </Box>
+              ) : null}
+              <Box component="nav" aria-label="Settings sections">
+                <List disablePadding>
+                  {SECTIONS.map((label, index) => {
+                    const Icon = SECTION_ICONS[index];
+                    const active = currentTab === index;
+                    return (
+                      <ListItemButton
+                        key={label}
+                        selected={active}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => setCurrentTab(index)}
+                        sx={{
+                          minHeight: 40,
+                          mb: 0.25,
+                          gap: 1.25,
+                          borderRadius: '10px',
+                          color: active ? 'text.primary' : 'text.secondary',
+                          '&.Mui-selected, &.Mui-selected:hover': { bgcolor: 'surface.hover' },
+                        }}
+                      >
+                        <Icon sx={{ fontSize: 20, color: active ? 'primary.main' : 'text.muted' }} />
+                        <ListItemText
+                          primary={label}
+                          primaryTypographyProps={{ fontSize: 14, fontWeight: active ? 600 : 500 }}
+                        />
+                      </ListItemButton>
+                    );
+                  })}
+                </List>
+              </Box>
             </Box>
           )}
 
-          <Box
-            component="section"
-            aria-label={SECTIONS[currentTab]}
-            sx={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: 'auto', px: { xs: 2, sm: 3 }, pb: 2 }}
-          >
-            {panes[currentTab]()}
+          <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', px: { xs: 2, sm: 3.5 }, pt: 2.5, pb: 1.5 }}>
+              <Typography id="settings-title" component="h2" sx={{ fontSize: 20, fontWeight: 600, flexGrow: 1 }}>
+                {SECTIONS[currentTab]}
+              </Typography>
+              <IconButton aria-label="Close settings" onClick={onClose} sx={{ color: 'text.muted' }}>
+                <CloseIcon fontSize="small" />
+              </IconButton>
+            </Box>
+            <Box
+              component="section"
+              aria-label={SECTIONS[currentTab]}
+              sx={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: 'auto', px: { xs: 2, sm: 3.5 }, pb: 2 }}
+            >
+              {panes[currentTab]()}
+            </Box>
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1,
+                px: { xs: 2, sm: 3.5 },
+                py: 1.75,
+                borderTop: 1,
+                borderColor: 'border.default',
+              }}
+            >
+              <Typography sx={{ fontSize: 13, color: 'text.muted', display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+                <CheckCircleIcon sx={{ fontSize: 16, color: 'success.main' }} />
+                Settings are saved automatically
+              </Typography>
+              <Button onClick={onClose} variant={toolsFormOpen ? 'outlined' : 'contained'}>
+                Done
+              </Button>
+            </Box>
           </Box>
         </Box>
-
-        <DialogActions
-          sx={{
-            justifyContent: 'space-between',
-            borderTop: 1,
-            borderColor: 'border.default',
-          }}
-        >
-          <Typography sx={{ fontSize: 13, color: 'text.muted' }}>
-            Settings are saved automatically
-          </Typography>
-          <Button onClick={onClose} variant={toolsFormOpen ? 'outlined' : 'contained'}>
-            Done
-          </Button>
-        </DialogActions>
       </Dialog>
 
       {voicesDialog}

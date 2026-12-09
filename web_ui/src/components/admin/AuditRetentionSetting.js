@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Box, Button, TextField, Typography } from '@mui/material';
+import { Box, Button, TextField } from '@mui/material';
 import { announce } from '../chat/announce';
 import { useAdminSettings, useUpdateAdminSettings } from '../../query/hooks/useTeams';
-import { ActionMessage, LoadError, Loading, errorText, surfaceSx } from './adminUi';
+import { ActionMessage, LoadError, Loading, SectionCard, errorText } from './adminUi';
+import { SettingRow } from './SignUpSettings';
 
 export const MIN_RETENTION_DAYS = 30;
 export const MAX_RETENTION_DAYS = 3650;
@@ -36,37 +37,45 @@ export default function AuditRetentionSetting() {
   };
 
   return (
-    <Box component="section" aria-label="Audit log" sx={{ mb: 4 }}>
-      <Typography component="h3" sx={{ fontSize: 16, fontWeight: 600 }}>
-        Audit log
-      </Typography>
-      <Typography sx={{ fontSize: 13, color: 'text.muted', mb: 1.5 }}>How long the record of admin and team changes is kept.</Typography>
-      <ActionMessage message={message} onClose={() => setMessage(null)} />
+    <SectionCard title="Audit log" description="How long the record of admin and team changes is kept." sx={{ mb: 3 }}>
+      <Box sx={{ px: message ? 2.5 : 0 }}>
+        <ActionMessage message={message} onClose={() => setMessage(null)} />
+      </Box>
       {query.isError && !settings ? (
-        <LoadError error={query.error} fallback="Failed to load audit settings" onRetry={() => query.refetch()} />
+        <Box sx={{ px: 2.5, pb: 2.5 }}>
+          <LoadError error={query.error} fallback="Failed to load audit settings" onRetry={() => query.refetch()} />
+        </Box>
       ) : !settings ? (
         <Loading label="Loading audit settings" />
       ) : (
-        <Box component="form" onSubmit={save} sx={{ ...surfaceSx, p: 2.5, display: 'flex', gap: 1.5, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-          <TextField
-            label="Keep audit events for (days)"
-            type="number"
-            value={days}
-            onChange={(e) => setDays(e.target.value)}
-            error={days !== '' && !valid}
-            helperText={
+        <Box sx={{ borderTop: 1, borderColor: 'border.default' }}>
+          <SettingRow
+            first
+            component="form"
+            onSubmit={save}
+            title="Retention period"
+            description={
               days !== '' && !valid
                 ? `Enter ${MIN_RETENTION_DAYS} to ${MAX_RETENTION_DAYS} days.`
                 : `At least ${MIN_RETENTION_DAYS} days. Older events are deleted automatically.`
             }
-            slotProps={{ htmlInput: { min: MIN_RETENTION_DAYS, max: MAX_RETENTION_DAYS } }}
-            sx={{ width: 280 }}
-          />
-          <Button type="submit" variant="contained" disabled={!valid || unchanged || update.isPending} sx={{ mt: 0.5 }}>
-            Save retention
-          </Button>
+          >
+            <TextField
+              size="small"
+              label="Keep audit events for (days)"
+              type="number"
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
+              error={days !== '' && !valid}
+              slotProps={{ htmlInput: { min: MIN_RETENTION_DAYS, max: MAX_RETENTION_DAYS } }}
+              sx={{ width: { xs: 'auto', sm: 240 }, flex: { xs: 1, sm: 'none' } }}
+            />
+            <Button type="submit" variant="contained" disabled={!valid || unchanged || update.isPending}>
+              Save retention
+            </Button>
+          </SettingRow>
         </Box>
       )}
-    </Box>
+    </SectionCard>
   );
 }

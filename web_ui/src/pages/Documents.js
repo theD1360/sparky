@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { alpha } from '@mui/material/styles';
 import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
 import FileTile from '../components/documents/FileTile';
 import {
@@ -27,6 +28,7 @@ import {
   Typography,
 } from '@mui/material';
 import {
+  Add as AddIcon,
   CheckCircleOutline as DoneIcon,
   DescriptionOutlined as DocIcon,
   ClearOutlined as ClearIcon,
@@ -40,6 +42,7 @@ import {
 import { OriginLabel, TeamBadge } from '../components/documents/OriginBadges';
 import { useMyTeams } from '../query/hooks/useTeams';
 import { ConfirmDialog } from '../components/common';
+import { Pill } from '../components/admin/adminUi';
 import { announce } from '../components/chat/announce';
 import { CollectionsPanel, CollectionDialog, ALL, UNSORTED } from '../components/documents/CollectionsPanel';
 import {
@@ -70,6 +73,20 @@ const ACCEPT = DOCUMENT_EXTENSIONS.map((e) => `.${e}`).join(',');
 
 const POLICY =
   'Files here are private to you. Sparky splits them into passages it can search and cite. Supported: txt, md, markdown, rst, csv, pdf and docx, up to 10 MB each. Documents Sparky writes are not used as sources in its answers until you mark them reviewed, and unreviewed ones are deleted with the chat they came from. Files attached in chats are deleted with their chat unless you keep them.';
+
+/** "Today", "Yesterday" or the date, for the day header over a group of rows; '' when the date is unknown. */
+const dayKey = (value) => {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+};
+const dayLabel = (value) => {
+  const key = dayKey(value);
+  if (!key) return '';
+  const now = new Date();
+  if (key === dayKey(now)) return 'Today';
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  return key === dayKey(yesterday) ? 'Yesterday' : formatUploaded(value);
+};
 
 const rowSx = { display: 'flex', alignItems: 'center', gap: 1.5, py: 1, px: 1.5, minWidth: 0 };
 
@@ -372,18 +389,17 @@ function Documents() {
 
   const chooseFiles = () => inputRef.current && inputRef.current.click();
   const count = submitted ? scopedDocuments.length : shownDocuments.length;
+  const unreviewed = documents.filter((d) => inTeamFilter(d) && d.source === 'generated' && d.kind !== 'plan' && d.reviewed === false).length;
   const mutedBtn = { color: 'text.muted', textTransform: 'none' };
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-      <Box sx={{ width: '100%', maxWidth: 980, mx: 'auto', px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 3 }, boxSizing: 'border-box' }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2.5, minWidth: 0 }}>
-          <Typography component="h1" sx={{ fontSize: 20, fontWeight: 600 }}>
+      <Box sx={{ width: '100%', maxWidth: 1180, mx: 'auto', px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 3 }, boxSizing: 'border-box' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2.5, minWidth: 0, flexWrap: 'wrap' }}>
+          <Typography component="h1" sx={{ fontSize: 24, fontWeight: 600, letterSpacing: '-0.01em' }}>
             Documents
           </Typography>
-          {!isPending && !isError && (
-            <Typography sx={{ fontSize: 14, color: 'text.muted' }}>{count}</Typography>
-          )}
+          {!isPending && !isError && <Pill>{count}</Pill>}
           <Tooltip title={POLICY} enterTouchDelay={0} leaveTouchDelay={8000}>
             <IconButton size="small" sx={{ color: 'text.muted' }} aria-label="About documents">
               <InfoIcon fontSize="small" />
@@ -395,6 +411,9 @@ function Documents() {
               {`Uploading to ${uploadLabel}`}
             </Typography>
           )}
+          <Button variant="outlined" startIcon={<AddIcon />} onClick={() => setCollectionDialog({ open: true, collection: null })} sx={{ flexShrink: 0 }}>
+            New collection
+          </Button>
           <Button variant="contained" startIcon={<UploadIcon />} disabled={busy} onClick={chooseFiles} sx={{ flexShrink: 0 }}>
             Upload
           </Button>
@@ -410,19 +429,32 @@ function Documents() {
           />
         </Box>
 
+        {unreviewed > 0 && (
+          <Box
+            role="status"
+            sx={(theme) => ({
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1,
+              mb: 2,
+              px: 1.75,
+              py: 1,
+              borderRadius: '10px',
+              fontSize: 13.5,
+              color: 'warning.main',
+              bgcolor: alpha(theme.palette.warning.main, 0.12),
+              border: 1,
+              borderColor: alpha(theme.palette.warning.main, 0.3),
+            })}
+          >
+            <Box component="span" sx={{ fontWeight: 600 }}>Needs review</Box>
+            <Box component="span" sx={{ color: 'text.secondary' }}>
+              {`· ${unreviewed} ${unreviewed === 1 ? 'document' : 'documents'} written by Sparky ${unreviewed === 1 ? 'is' : 'are'} waiting for you`}
+            </Box>
+          </Box>
+        )}
+
         <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: { xs: 1.5, md: 3 }, alignItems: { md: 'flex-start' } }}>
-          <CollectionsPanel
-            collections={shownCollections}
-            selected={selected}
-            onSelect={selectCollection}
-            allCount={documents.filter(inTeamFilter).length}
-            unsortedCount={teamFilter ? 0 : documents.filter((d) => !d.collection_id).length}
-            hideUnsorted={Boolean(teamFilter)}
-            canManage={canWrite}
-            onCreate={() => setCollectionDialog({ open: true, collection: null })}
-            onRename={(c) => setCollectionDialog({ open: true, collection: c })}
-            onDelete={setDeleteTarget}
-          />
           <Box
             data-testid="drop-zone"
             onDragEnter={onDragEnter}
@@ -552,7 +584,7 @@ function Documents() {
                   <Box
                     component="ul"
                     aria-label="Matching passages"
-                    sx={{ listStyle: 'none', m: 0, p: 0, border: '1px solid', borderColor: 'divider', borderRadius: '10px', overflow: 'hidden', '& > li + li': { borderTop: '1px solid', borderColor: 'divider' } }}
+                    sx={{ listStyle: 'none', m: 0, p: 0, border: 1, borderColor: 'border.default', borderRadius: '14px', bgcolor: 'surface.paper', overflow: 'hidden', '& > li + li': { borderTop: 1, borderColor: 'border.default' } }}
                   >
                     {search.hits.map((hit) => (
                       <SearchHit
@@ -587,18 +619,24 @@ function Documents() {
             )}
 
             {!submitted && !isPending && !isError && (items.length > 0 || shownDocuments.length > 0) && (
-              <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: '10px', overflow: 'hidden', '& > ul + ul': { borderTop: '1px solid', borderColor: 'divider' } }}>
+              <Box sx={{ border: 1, borderColor: 'border.default', borderRadius: '14px', bgcolor: 'surface.paper', overflow: 'hidden', '& > ul + ul': { borderTop: 1, borderColor: 'border.default' } }}>
                 {items.length > 0 && (
-                  <Box component="ul" aria-label="Uploads" sx={{ listStyle: 'none', m: 0, p: 0, '& > li + li': { borderTop: '1px solid', borderColor: 'divider' } }}>
+                  <Box component="ul" aria-label="Uploads" sx={{ listStyle: 'none', m: 0, p: 0, '& > li + li': { borderTop: 1, borderColor: 'border.default' } }}>
                     {items.map((item) => (
                       <UploadRow key={item.key} item={item} />
                     ))}
                   </Box>
                 )}
                 {shownDocuments.length > 0 && (
-                  <Box component="ul" aria-label="Documents" sx={{ listStyle: 'none', m: 0, p: 0, '& > li + li': { borderTop: '1px solid', borderColor: 'divider' } }}>
-                    {shownDocuments.map((doc) => (
-                      <Box component="li" key={doc.id} sx={{ ...rowSx, '&:hover': { bgcolor: 'surface.hover' } }}>
+                  <Box component="ul" aria-label="Documents" sx={{ listStyle: 'none', m: 0, p: 0, '& > li + li': { borderTop: 1, borderColor: 'border.default' } }}>
+                    {shownDocuments.map((doc, i) => (
+                      <Box component="li" key={doc.id} sx={{ minWidth: 0 }}>
+                      {dayLabel(doc.uploaded_at) && (i === 0 || dayKey(doc.uploaded_at) !== dayKey(shownDocuments[i - 1].uploaded_at)) && (
+                        <Box aria-hidden="true" sx={{ px: 1.5, pt: 1.25, pb: 0.5, fontSize: 12, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'text.muted', bgcolor: 'surface.sidebar' }}>
+                          {dayLabel(doc.uploaded_at)}
+                        </Box>
+                      )}
+                      <Box sx={{ ...rowSx, py: 1.25, '&:hover': { bgcolor: 'surface.hover' } }}>
                         <FileTile name={doc.filename} />
                         <Box sx={{ minWidth: 0, flex: 1 }}>
                           <Typography
@@ -609,7 +647,7 @@ function Documents() {
                           >
                             {doc.filename}
                           </Typography>
-                          <Typography noWrap sx={{ fontSize: 12, color: 'text.muted' }}>
+                          <Typography noWrap sx={{ fontSize: 12.5, color: 'text.muted' }}>
                             {`${doc.chunks} ${doc.chunks === 1 ? 'passage' : 'passages'} · ${typeof doc.bytes === 'number' ? formatBytes(doc.bytes) : `${formatChars(doc.chars)} characters`} · ${formatUploaded(doc.uploaded_at)}`}
                             {doc.team_id ? ` · uploaded by ${doc.uploader || 'deleted user'}` : ''}
                           </Typography>
@@ -626,6 +664,7 @@ function Documents() {
                             <MoreIcon fontSize="small" />
                           </IconButton>
                         </Box>
+                      </Box>
                       </Box>
                     ))}
                   </Box>
@@ -648,6 +687,17 @@ function Documents() {
               </Box>
             )}
           </Box>
+          <CollectionsPanel
+            collections={shownCollections}
+            selected={selected}
+            onSelect={selectCollection}
+            allCount={documents.filter(inTeamFilter).length}
+            unsortedCount={teamFilter ? 0 : documents.filter((d) => !d.collection_id).length}
+            hideUnsorted={Boolean(teamFilter)}
+            canManage={canWrite}
+            onRename={(c) => setCollectionDialog({ open: true, collection: c })}
+            onDelete={setDeleteTarget}
+          />
         </Box>
       </Box>
 

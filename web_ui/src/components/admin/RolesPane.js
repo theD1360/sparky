@@ -1,24 +1,11 @@
 import React, { useState } from 'react';
-import {
-  Box,
-  Button,
-  Chip,
-  IconButton,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Tooltip,
-  Typography,
-} from '@mui/material';
+import { Box, Button, IconButton, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
 import { Add as AddIcon, Delete as DeleteIcon, Edit as EditIcon } from '@mui/icons-material';
 import { ConfirmDialog } from '../common';
 import { announce } from '../chat/announce';
 import { useAdminPermissions, useAdminRoles, useDeleteAdminRole } from '../../query/hooks/useAdminRoles';
 import RoleDialog from './RoleDialog';
-import { ActionMessage, EmptyRow, LoadError, Loading, PaneHeader, errorText, tableSx } from './adminUi';
+import { ActionMessage, LoadError, Loading, PaneHeader, Pill, errorText, surfaceSx } from './adminUi';
 
 const GROUPS = [
   { scope: 'site', title: 'Site roles', description: 'Given to users; they apply across the whole server.' },
@@ -42,6 +29,7 @@ export default function RolesPane() {
   const [dialog, setDialog] = useState({ open: false, role: null });
   const [toDelete, setToDelete] = useState(null);
   const [message, setMessage] = useState(null);
+  const [scope, setScope] = useState('site');
 
   const handleDelete = async () => {
     const role = toDelete;
@@ -82,52 +70,47 @@ export default function RolesPane() {
       ) : roles.isLoading ? (
         <Loading label="Loading roles" />
       ) : (
-        GROUPS.map((group) => {
-          const items = roles.items.filter((r) => r.scope === group.scope);
-          return (
-            <Box key={group.scope} component="section" aria-label={group.title} sx={{ mb: 4 }}>
-              <Typography component="h3" sx={{ fontSize: 16, fontWeight: 600 }}>
-                {group.title}
-              </Typography>
-              <Typography sx={{ fontSize: 13, color: 'text.muted', mb: 1.5 }}>{group.description}</Typography>
-              <TableContainer sx={tableSx}>
-                <Table sx={{ minWidth: 640 }} aria-label={group.title}>
-                  <TableHead>
-                    <TableRow>
-                      <TableCell>Role</TableCell>
-                      <TableCell>Permissions</TableCell>
-                      <TableCell>Members</TableCell>
-                      <TableCell align="right">Actions</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {items.length === 0 ? (
-                      <EmptyRow colSpan={4}>No {group.scope} roles yet.</EmptyRow>
-                    ) : (
-                      items.map((role) => {
-                        const blocker = deleteBlocker(role);
-                        return (
-                          <TableRow key={role.id}>
-                            <TableCell sx={{ maxWidth: 360 }}>
+        <>
+          <ToggleButtonGroup
+            exclusive
+            size="small"
+            value={scope}
+            onChange={(_, v) => v && setScope(v)}
+            aria-label="Role scope"
+            sx={{ mb: 2 }}
+          >
+            {GROUPS.map((g) => (
+              <ToggleButton key={g.scope} value={g.scope} sx={{ textTransform: 'none', px: 2 }}>
+                {g.title} ({roles.items.filter((r) => r.scope === g.scope).length})
+              </ToggleButton>
+            ))}
+          </ToggleButtonGroup>
+          {(() => {
+            const group = GROUPS.find((g) => g.scope === scope);
+            const items = roles.items.filter((r) => r.scope === scope);
+            return (
+              <Box component="section" aria-label={group.title}>
+                <Typography sx={{ fontSize: 13, color: 'text.muted', mb: 1.5 }}>{group.description}</Typography>
+                {items.length === 0 ? (
+                  <Typography sx={{ fontSize: 14, color: 'text.muted', py: 2 }}>No {scope} roles yet.</Typography>
+                ) : (
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5 }}>
+                    {items.map((role) => {
+                      const blocker = deleteBlocker(role);
+                      const count = role.permissions.length;
+                      return (
+                        <Box key={role.id} sx={{ ...surfaceSx, p: 2.25, display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+                          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+                            <Box sx={{ flex: 1, minWidth: 0 }}>
                               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                                <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{role.name}</Typography>
-                                {role.builtin ? <Chip label="Built-in" size="small" variant="outlined" /> : null}
+                                <Typography sx={{ fontSize: 15, fontWeight: 600 }}>{role.name}</Typography>
+                                {role.builtin ? <Pill>Built-in</Pill> : null}
                               </Box>
-                              {role.description ? (
-                                <Typography sx={{ fontSize: 13, color: 'text.muted' }}>{role.description}</Typography>
-                              ) : null}
-                            </TableCell>
-                            <TableCell>
-                              {role.permissions.length === 0 ? (
-                                <Typography sx={{ fontSize: 13, color: 'text.muted' }}>None</Typography>
-                              ) : (
-                                <Typography sx={{ fontSize: 13 }}>
-                                  {role.permissions.length} {role.permissions.length === 1 ? 'permission' : 'permissions'}
-                                </Typography>
-                              )}
-                            </TableCell>
-                            <TableCell>{role.scope === 'site' ? role.user_count : '-'}</TableCell>
-                            <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                              <Typography sx={{ fontSize: 13, color: 'text.muted', mt: 0.5 }}>
+                                {role.description || 'No description'}
+                              </Typography>
+                            </Box>
+                            <Box sx={{ display: 'flex', flex: 'none' }}>
                               <Tooltip title="Edit">
                                 <IconButton aria-label={`Edit ${role.name}`} onClick={() => setDialog({ open: true, role })}>
                                   <EditIcon fontSize="small" />
@@ -145,17 +128,49 @@ export default function RolesPane() {
                                   </IconButton>
                                 </span>
                               </Tooltip>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </Box>
-          );
-        })
+                            </Box>
+                          </Box>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                            <Typography sx={{ fontSize: 13, mr: 0.5 }}>
+                              {count === 0 ? 'No permissions' : `${count} ${count === 1 ? 'permission' : 'permissions'}`}
+                            </Typography>
+                            {role.permissions.slice(0, 4).map((p) => (
+                              <Box
+                                key={p}
+                                component="span"
+                                sx={{
+                                  fontFamily: 'monospace',
+                                  fontSize: 11.5,
+                                  px: 0.875,
+                                  py: 0.25,
+                                  borderRadius: '6px',
+                                  bgcolor: 'surface.selected',
+                                  color: 'text.secondary',
+                                }}
+                              >
+                                {p}
+                              </Box>
+                            ))}
+                            {count > 4 ? (
+                              <Typography component="span" sx={{ fontSize: 12, color: 'text.muted' }}>
+                                +{count - 4} more
+                              </Typography>
+                            ) : null}
+                          </Box>
+                          {role.scope === 'site' ? (
+                            <Typography sx={{ fontSize: 12, color: 'text.muted' }}>
+                              {role.user_count} {role.user_count === 1 ? 'member' : 'members'}
+                            </Typography>
+                          ) : null}
+                        </Box>
+                      );
+                    })}
+                  </Box>
+                )}
+              </Box>
+            );
+          })()}
+        </>
       )}
 
       <RoleDialog

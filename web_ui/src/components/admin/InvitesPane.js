@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Box, Button } from '@mui/material';
+import { Box, Button, ToggleButton, ToggleButtonGroup } from '@mui/material';
 import { Add as AddIcon } from '@mui/icons-material';
 import { announce } from '../chat/announce';
 import { useAuth } from '../auth/AuthProvider';
@@ -7,7 +7,7 @@ import { useAdminRoles } from '../../query/hooks/useAdminRoles';
 import { useAdminInvites, useAdminTeams, useCreateAdminInvite, useRevokeAdminInvite, useTeamRoles } from '../../query/hooks/useTeams';
 import { hasPermission } from '../../utils/permissions';
 import CreateInviteDialog from '../teams/CreateInviteDialog';
-import { InvitesTable } from '../teams/inviteUi';
+import { InvitesTable, STATUS_LABELS } from '../teams/inviteUi';
 import { ActionMessage, LoadError, Loading, PaneHeader, errorText } from './adminUi';
 
 /** Admin → Invites: server invitations (needs invites.manage). The link of a new one is shown once. */
@@ -23,6 +23,7 @@ export default function InvitesPane() {
   const revoke = useRevokeAdminInvite();
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState(null);
+  const [filter, setFilter] = useState('all');
 
   const siteRoleNames = canListRoles ? siteRoles.items.filter((r) => r.scope === 'site').map((r) => r.name) : ['user'];
 
@@ -53,7 +54,42 @@ export default function InvitesPane() {
       ) : query.isLoading ? (
         <Loading label="Loading invitations" />
       ) : (
-        <InvitesTable invites={query.invites} showTeam onRevoke={handleRevoke} />
+        <>
+          {query.invites.length > 0 ? (
+            <ToggleButtonGroup
+              exclusive
+              size="small"
+              value={filter}
+              onChange={(_, v) => v && setFilter(v)}
+              aria-label="Filter invitations"
+              sx={{ mb: 2 }}
+            >
+              {['active', 'expired', 'revoked', 'all'].map((f) => (
+                <ToggleButton key={f} value={f} sx={{ textTransform: 'none', px: 2, borderRadius: 999 }}>
+                  {f === 'all' ? 'All' : STATUS_LABELS[f]}
+                </ToggleButton>
+              ))}
+            </ToggleButtonGroup>
+          ) : null}
+          <InvitesTable
+            invites={filter === 'all' ? query.invites : query.invites.filter((i) => i.status === filter)}
+            showTeam
+            onRevoke={handleRevoke}
+            emptyTitle={query.invites.length ? 'No matching invitations' : 'No invitations yet'}
+            emptyText={
+              query.invites.length
+                ? 'No invitations have this status.'
+                : 'Create an invitation link to let people join the server, and optionally a team.'
+            }
+            emptyAction={
+              query.invites.length ? null : (
+                <Button variant="contained" startIcon={<AddIcon />} onClick={() => setOpen(true)}>
+                  Create invitation
+                </Button>
+              )
+            }
+          />
+        </>
       )}
       <CreateInviteDialog
         open={open}

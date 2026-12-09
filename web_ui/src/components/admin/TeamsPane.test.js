@@ -33,8 +33,8 @@ beforeEach(() => {
 
 test('lists every team with its member count', async () => {
   renderPane();
-  const row = (await screen.findByText('Alpha')).closest('tr');
-  expect(within(row).getByText('3')).toBeInTheDocument();
+  await screen.findByText('Alpha');
+  expect(screen.getByText('3 members')).toBeInTheDocument();
   expect(screen.getByText('Beta')).toBeInTheDocument();
 });
 

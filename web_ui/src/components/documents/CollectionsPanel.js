@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Box, Button, ButtonBase, IconButton, Menu, MenuItem, TextField, Typography, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
-import { Add as AddIcon, MoreVert as MoreIcon } from '@mui/icons-material';
+import { MoreVert as MoreIcon } from '@mui/icons-material';
 
 export const ALL = 'all';
 export const UNSORTED = 'unsorted';
@@ -22,9 +22,9 @@ const itemSx = (active) => ({
 
 /**
  * Collection selector: a column on wide screens, a horizontally scrolling row on narrow ones (same markup).
- * `onCreate()`, `onRename(collection)` and `onDelete(collection)` open the page's dialogs.
+ * `onRename(collection)` and `onDelete(collection)` open the page's dialogs.
  */
-export function CollectionsPanel({ collections, selected, onSelect, allCount, unsortedCount, onCreate, onRename, onDelete, hideUnsorted = false, canManage = () => true }) {
+export function CollectionsPanel({ collections, selected, onSelect, allCount, unsortedCount, onRename, onDelete, hideUnsorted = false, canManage = () => true }) {
   const [menu, setMenu] = useState({ anchor: null, collection: null });
   // "Personal" and one group per team, with headings only once a team's collections exist.
   const personal = collections.filter((c) => !c.team_id);
@@ -48,14 +48,21 @@ export function CollectionsPanel({ collections, selected, onSelect, allCount, un
     </Box>
   );
   return (
-    <Box component="nav" aria-label="Collections" sx={{ width: { xs: '100%', md: 190 }, flexShrink: 0, minWidth: 0 }}>
+    <Box
+      component="nav"
+      aria-label="Collections"
+      sx={{ width: { xs: '100%', md: 220 }, flexShrink: 0, minWidth: 0, boxSizing: 'border-box', pl: { md: 2.5 }, borderLeft: { md: 1 }, borderColor: { md: 'border.default' } }}
+    >
+      <Typography component="h2" sx={{ fontSize: 12, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'text.muted', px: 1.25, mb: 1 }}>
+        Collections
+      </Typography>
       <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0, display: 'flex', flexDirection: { xs: 'row', md: 'column' }, overflowX: { xs: 'auto', md: 'visible' }, gap: 0.5 }}>
         {entry(ALL, 'All', allCount)}
         {hideUnsorted ? null : entry(UNSORTED, 'Unsorted', unsortedCount)}
         {groups.map((g) => (
           <React.Fragment key={g.key}>
             {grouped ? (
-              <Typography component="li" sx={{ fontSize: 12, fontWeight: 600, color: 'text.muted', px: 1.25, pt: 1, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+              <Typography component="li" sx={{ fontSize: 12, fontWeight: 600, color: 'text.muted', px: 1.25, pt: 1.5, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
                 {g.label}
               </Typography>
             ) : null}
@@ -74,9 +81,6 @@ export function CollectionsPanel({ collections, selected, onSelect, allCount, un
           </React.Fragment>
         ))}
       </Box>
-      <Button size="small" color="inherit" startIcon={<AddIcon />} onClick={onCreate} sx={{ mt: 0.5, color: 'text.muted', textTransform: 'none', fontWeight: 400, '&:hover': { bgcolor: 'surface.hover' } }}>
-        New collection
-      </Button>
       <Menu anchorEl={menu.anchor} open={Boolean(menu.anchor)} onClose={closeMenu}>
         <MenuItem onClick={() => { const c = menu.collection; closeMenu(); onRename(c); }}>Rename</MenuItem>
         <MenuItem onClick={() => { const c = menu.collection; closeMenu(); onDelete(c); }}>Delete</MenuItem>

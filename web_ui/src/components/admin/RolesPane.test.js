@@ -51,7 +51,8 @@ test('groups roles by scope with a built-in badge and member counts', async () =
   expect(within(site).getByText('auditor')).toBeInTheDocument();
   expect(within(site).getAllByText('Built-in')).toHaveLength(2);
   expect(within(site).getByText('3 permissions')).toBeInTheDocument();
-  const team = screen.getByRole('region', { name: 'Team roles' });
+  await userEvent.click(screen.getByRole('button', { name: /Team roles/ }));
+  const team = await screen.findByRole('region', { name: 'Team roles' });
   expect(within(team).getByText('owner')).toBeInTheDocument();
 });
 

@@ -46,7 +46,7 @@ const renderPane = () => {
 const open = async () => {
   renderPane();
   await userEvent.click(await screen.findByText('Alpha'));
-  await screen.findByRole('table', { name: 'Team members' });
+  await screen.findByRole('list', { name: 'Team members' });
 };
 
 beforeEach(() => {

@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Box,
   Button,
-  Chip,
   IconButton,
   Table,
   TableBody,
@@ -14,12 +13,12 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { Block as BlockIcon, ContentCopy as CopyIcon } from '@mui/icons-material';
+import { Block as BlockIcon, ContentCopy as CopyIcon, LinkOutlined as LinkIcon } from '@mui/icons-material';
 import { copyText } from '../chat/clipboard';
-import { EmptyRow, tableSx } from '../admin/adminUi';
+import { EmptyState, StatusDot, surfaceSx, tableHeadSx } from '../admin/adminUi';
 
 export const STATUS_LABELS = { active: 'Active', expired: 'Expired', revoked: 'Revoked', used_up: 'Used up' };
-const STATUS_COLORS = { active: 'success', expired: 'default', revoked: 'default', used_up: 'default' };
+const STATUS_TONES = { active: 'success', expired: 'neutral', revoked: 'danger', used_up: 'neutral' };
 
 /** The absolute URL of an invite link (the API returns the path). */
 export const inviteUrl = (link) => `${window.location.origin}${link}`;
@@ -61,11 +60,28 @@ export function InviteLink({ link }) {
 }
 
 /** A table of invitations with status and a revoke action. `showTeam` adds the team column. */
-export function InvitesTable({ invites, onRevoke, showTeam = false, label = 'Invitations' }) {
-  const cols = showTeam ? 7 : 6;
+export function InvitesTable({
+  invites,
+  onRevoke,
+  showTeam = false,
+  label = 'Invitations',
+  bare = false,
+  emptyTitle = 'No open invitations',
+  emptyText = 'Create an invitation link to let people join.',
+  emptyAction = null,
+}) {
+  if (invites.length === 0) {
+    return (
+      <Box sx={bare ? undefined : surfaceSx}>
+        <EmptyState icon={LinkIcon} title={emptyTitle} action={emptyAction}>
+          {emptyText}
+        </EmptyState>
+      </Box>
+    );
+  }
   return (
-    <TableContainer sx={tableSx}>
-      <Table sx={{ minWidth: 640 }} aria-label={label}>
+    <TableContainer sx={bare ? undefined : { ...surfaceSx, overflowX: 'auto' }}>
+      <Table sx={{ minWidth: 640, ...tableHeadSx }} aria-label={label}>
         <TableHead>
           <TableRow>
             <TableCell>Status</TableCell>
@@ -78,18 +94,11 @@ export function InvitesTable({ invites, onRevoke, showTeam = false, label = 'Inv
           </TableRow>
         </TableHead>
         <TableBody>
-          {invites.length === 0 ? (
-            <EmptyRow colSpan={cols}>No invitations yet.</EmptyRow>
-          ) : (
+          {(
             invites.map((invite) => (
               <TableRow key={invite.id}>
                 <TableCell>
-                  <Chip
-                    size="small"
-                    label={STATUS_LABELS[invite.status] || invite.status}
-                    color={STATUS_COLORS[invite.status] || 'default'}
-                    variant={invite.status === 'active' ? 'filled' : 'outlined'}
-                  />
+                  <StatusDot tone={STATUS_TONES[invite.status] || 'neutral'}>{STATUS_LABELS[invite.status] || invite.status}</StatusDot>
                 </TableCell>
                 {showTeam ? <TableCell>{invite.team_name || '-'}</TableCell> : null}
                 <TableCell>
