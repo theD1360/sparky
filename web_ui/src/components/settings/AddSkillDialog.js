@@ -99,6 +99,12 @@ export default function AddSkillDialog({ open, onClose, onSaved, scope = 'user',
   };
 
   const handleUrl = () => runPreview({ url: url.trim() });
+  const handleUrlEnter = (e) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing || busy || !url.trim()) return;
+    e.preventDefault();
+    if (choices && choices.length) handleChoice();
+    else handleUrl();
+  };
   const handleChoice = () => runPreview({ url: url.trim(), path: chosen });
 
   const handleFile = (e) => {
@@ -223,6 +229,7 @@ export default function AddSkillDialog({ open, onClose, onSaved, scope = 'user',
                     setUrl(e.target.value);
                     setChoices(null);
                   }}
+                  onKeyDown={handleUrlEnter}
                   placeholder="https://github.com/owner/repo"
                   helperText="Public https addresses only."
                   slotProps={{ htmlInput: { autoCapitalize: 'none', spellCheck: false } }}

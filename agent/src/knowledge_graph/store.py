@@ -201,6 +201,7 @@ _DOC_FULL_SELECT = """
                    provenance->>'risks' AS risks,
                    provenance->>'success_criteria' AS success_criteria,
                    provenance->>'step_seq' AS step_seq,
+                   provenance->'run_log' AS run_log,
                    created_at AS created_at_ts,
 """ + _TEAM_COLS
 
@@ -3088,6 +3089,33 @@ class KGStore(TeamNotesMixin):
                         "ORDER BY created_at DESC LIMIT 1"
                     ),
                     {"user_id": user_id, "chat": str(chat_id).split(":task:", 1)[0]},
+                )
+            ).first()
+        return row[0] if row else None
+
+    async def find_finished_plan_for_chat(
+        self, user_id: str, chat_id: str, within_seconds: int = 600, *, session: Any = None
+    ) -> Optional[uuid.UUID]:
+        """The id of the caller's plan that ``chat_id`` ran and that finished (``done``) within the last
+        ``within_seconds`` seconds, or None. For the per-turn context of the chat that just finished it."""
+        if not user_id or not chat_id:
+            return None
+        base = str(chat_id).split(":task:", 1)[0]
+        async with self.session(session) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT id FROM kg_nodes WHERE namespace = CAST('domain' AS kg_namespace) "
+                        "AND user_id = :user_id AND node_type = 'document' "
+                        "AND provenance->>'kind' = 'plan' AND provenance->>'plan_status' = 'done' "
+                        "AND COALESCE(provenance->>'superseded_by', '') = '' "
+                        "AND COALESCE(provenance->>'proposed_for', '') = '' "
+                        "AND provenance->>'finished_at' IS NOT NULL "
+                        "AND (provenance->>'finished_at')::timestamptz >= now() - make_interval(secs => :secs) "
+                        "AND provenance->'chats' @> CAST(:chats AS jsonb) "
+                        "ORDER BY (provenance->>'finished_at')::timestamptz DESC LIMIT 1"
+                    ),
+                    {"user_id": user_id, "secs": int(within_seconds), "chats": json.dumps([{"chat_id": base}])},
                 )
             ).first()
         return row[0] if row else None

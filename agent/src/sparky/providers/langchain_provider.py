@@ -45,6 +45,8 @@ from ..chat_models import (
     split_model_name,
 )
 from ..context_assembler import SAFETY_DIRECTIVES
+from ..plan_budget import PlanResearchBudgetMiddleware
+from ..edit_hints import EditDiagnosticMiddleware
 from ..plan_sync import PlanSyncMiddleware
 from ..runtime_status import CURRENT_TURN_STATUS
 from ..gemini_schema import (
@@ -486,6 +488,8 @@ class LangChainProvider(LLMProvider):
             # File and git tools share one path language (``/`` = the workspace); the
             # translation runs before the approval gates and permission rules.
             middleware.append(WorkspacePathMiddleware(wrapped_tools))
+            # edit_file misses (old_string not found / not unique) get a hint saying why
+            middleware.append(self._edit_hints(self.config.backend_mode, self.config.unattended))
 
             # Per-run tool/model call limits: end the run with a final message
             # instead of raising (see sparky.agent_runtime).
@@ -496,6 +500,8 @@ class LangChainProvider(LLMProvider):
             middleware.extend(planning_middleware())
             # writes `write_todos` progress back to the plan the chat is running (if any)
             middleware.append(PlanSyncMiddleware())
+            # /make-plan turns only: a research budget before save_plan (a no-op otherwise)
+            middleware.append(PlanResearchBudgetMiddleware())
 
             if ToolRetryMiddleware is not None:
                 middleware.append(
@@ -550,7 +556,9 @@ class LangChainProvider(LLMProvider):
                 model=llm,
                 tools=wrapped_tools,
                 middleware=middleware,
-                subagents=self._resolve_subagents(subagents, wrapped_tools),
+                subagents=self._resolve_subagents(
+                    subagents, wrapped_tools, self._edit_hints(self.config.backend_mode, self.config.unattended)
+                ),
                 backend=build_backend(backend_mode),
                 permissions=build_permissions(backend_mode),
                 skills=list(SKILL_SOURCES),
@@ -593,8 +601,16 @@ class LangChainProvider(LLMProvider):
             raise
 
     @staticmethod
+    def _edit_hints(backend_mode: Optional[str], unattended: bool) -> EditDiagnosticMiddleware:
+        """The edit_file diagnostic, reading through the same backend kind and permissions as the file tools."""
+        mode = effective_backend_mode(backend_mode, unattended)
+        return EditDiagnosticMiddleware(lambda: build_backend(mode), build_permissions(mode))
+
+    @staticmethod
     def _resolve_subagents(
-        subagents: Optional[List[Dict[str, Any]]], wrapped_tools: List[BaseTool]
+        subagents: Optional[List[Dict[str, Any]]],
+        wrapped_tools: List[BaseTool],
+        edit_hints: Optional[EditDiagnosticMiddleware] = None,
     ) -> List[Dict[str, Any]]:
         """Fill in the ``researcher`` sub-agent's tools (web search/fetch only)."""
         specs = (
@@ -655,7 +671,9 @@ class LangChainProvider(LLMProvider):
                 spec["tools"] = [*spec["tools"], *(t for t in read_tools if t.name not in have)]
             if spec.get("name") != RESEARCHER_SUBAGENT_NAME:  # it has no workspace
                 spec["middleware"] = [
-                    *(spec.get("middleware") or []), WorkspacePathMiddleware(spec["tools"])
+                    *(spec.get("middleware") or []),
+                    WorkspacePathMiddleware(spec["tools"]),
+                    *([edit_hints] if edit_hints is not None else []),
                 ]
             resolved.append(spec)
         if not any(sp.get("name") == GENERAL_PURPOSE_SUBAGENT["name"] for sp in resolved):
@@ -673,6 +691,7 @@ class LangChainProvider(LLMProvider):
                     [
                         *build_call_limits(subagent=True),
                         WorkspacePathMiddleware(general_tools),
+                        *([edit_hints] if edit_hints is not None else []),
                     ],
                 ),
             )

@@ -69,7 +69,7 @@ def test_the_memory_tools_are_exposed_and_recognised():
         "draft_skill", "search_knowledge", "get_knowledge_node", "remember", "forget_memory", "note_finding",
         "reflect", "list_self_model", "link_views", "outside_view", "grounding_report",
         "search_documents", "save_document",
-        "save_plan", "update_plan_text",
+        "save_plan", "update_plan_text", "note_plan_step",
         "list_documents", "get_document", "delete_document",
         "note_team_knowledge", "update_team_knowledge", "delete_team_knowledge",
     }
@@ -174,7 +174,7 @@ def test_no_subagent_receives_a_memory_writing_tool():
         assert not {
             "draft_skill", "remember", "forget_memory", "note_finding",
             "grounding_report", "save_document",
-            "save_plan", "update_plan_text", "delete_document", "reflect", "list_self_model",
+            "save_plan", "update_plan_text", "note_plan_step", "delete_document", "reflect", "list_self_model",
             "link_views", "outside_view",
         } & got
         if spec["name"] != "general-purpose":  # only general-purpose reads the user's documents and knowledge

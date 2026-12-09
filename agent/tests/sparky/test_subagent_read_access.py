@@ -35,7 +35,7 @@ from sparky.providers.langchain_provider import (
 
 READ = {"search_documents", "list_documents", "get_document", "search_knowledge", "get_knowledge_node"}
 WRITE = {
-    "save_document", "save_plan", "update_plan_text", "draft_skill", "delete_document", "remember",
+    "save_document", "save_plan", "update_plan_text", "note_plan_step", "draft_skill", "delete_document", "remember",
     "forget_memory", "note_finding", "reflect", "list_self_model", "link_views", "outside_view",
     "grounding_report", "list_schedules", "create_schedule", "update_schedule", "delete_schedule",
     "run_schedule_now",

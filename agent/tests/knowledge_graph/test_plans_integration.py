@@ -366,7 +366,7 @@ async def test_execute_plan_command_starts_the_plan_and_loads_its_steps(store, t
     ctx = await run_command(fake_bot(store), "/execute_plan MOVE-THE-BLOG.md")
     msg = ctx.modified_message
     assert 'Carry out the approved plan "Move the blog"' in msg and "write_todos" in msg
-    assert '- content: "Create the repo", status: in_progress' in msg and "## Goal" in msg
+    assert "- s1: Create the repo (pending)" in msg and "## Goal" in msg
     plan = await P.get_plan(store, ALICE, pid)
     assert plan["status"] == "in_progress" and plan["active_chat_id"] == "chat-a"
     assert (await store.find_plan_for_chat(ALICE, "chat-a")) is not None
@@ -401,3 +401,80 @@ async def test_execute_plan_prefers_the_most_recent_runnable_match(store, tools)
     assert "New step" in msg and "Old step" not in msg
     exact = (await run_command(fake_bot(store, chat="chat-z"), "/execute_plan Move blog")).modified_message
     assert "Old step" in exact and old
+
+
+# -- the run log --------------------------------------------------------------------------------
+
+
+async def noted(tools, user, thread, **args):
+    with As(user, thread):
+        return await tools["note_plan_step"].ainvoke(args)
+
+
+async def test_note_plan_step_records_notes_in_the_log_and_the_api_and_get_document_show_them(store, tools, client):
+    pid = await approved(store, tools)
+    await P.start_plan(store, ALICE, pid, "chat-a")
+    assert "No plan is running" in await noted(tools, ALICE, "chat-x", step="s1", note="x")
+    assert "No plan is running" in await noted(tools, BOB, "chat-a", step="s1", note="x")
+    assert (await noted(tools, ALICE, "chat-a", step="s1", note="Repo is blog-static", status="completed")).startswith("Noted")
+    assert (await noted(tools, ALICE, "chat-a", step="write the config", note="Config in site.toml")).startswith("Noted on step s2")
+
+    plan = await P.get_plan(store, ALICE, pid)
+    assert [s["status"] for s in plan["steps"]] == ["completed", "pending", "pending"]
+    assert [s["note"] for s in plan["steps"]] == ["Repo is blog-static", "Config in site.toml", ""]
+
+    detail = (await call(client, "get", f"/api/plans/{pid}")).json()
+    assert [(e["step_id"], e["step"], e["note"], e["status"], e["chat_id"]) for e in detail["log"]] == [
+        ("s2", "Write the config", "Config in site.toml", "", "chat-a"),
+        ("s1", "Create the repo", "Repo is blog-static", "completed", "chat-a"),
+    ]  # newest first
+    assert detail["log"][0]["at"] and detail["steps"][0]["note"] == "Repo is blog-static"
+
+    with As(ALICE, "chat-a"):
+        out = await tools["get_document"].ainvoke({"document": "Move the blog"})
+    assert "1. [completed] Create the repo (s1)" in out and "note: Repo is blog-static" in out
+    assert "run log (newest first" in out and "s2: Config in site.toml" in out and "s1 [completed]: Repo is blog-static" in out
+
+    client.who["id"] = BOB
+    assert (await call(client, "get", f"/api/plans/{pid}")).status_code == 404
+
+
+async def test_finishing_by_note_closes_the_plan_and_the_chat_still_finds_it_for_a_while(store, tools):
+    pid = await approved(store, tools, steps=["One", "Two"])
+    await P.start_plan(store, ALICE, pid, "chat-a")
+    await noted(tools, ALICE, "chat-a", step="s1", note="a", status="completed")
+    out = await noted(tools, ALICE, "chat-a", step="s2", note="b", status="completed")
+    assert "the plan is done" in out
+    plan = await P.get_plan(store, ALICE, pid)
+    assert plan["status"] == "done" and plan["active_chat_id"] is None and plan["chats"][0]["ended_at"]
+    uid = __import__("uuid").UUID(pid)
+    assert await store.find_plan_for_chat(ALICE, "chat-a") is None
+    assert await store.find_finished_plan_for_chat(ALICE, "chat-a", 600) == uid
+    assert await store.find_finished_plan_for_chat(ALICE, "chat-a:task:2", 600) == uid
+    assert await store.find_finished_plan_for_chat(ALICE, "chat-b", 600) is None
+    assert await store.find_finished_plan_for_chat(BOB, "chat-a", 600) is None
+    assert await store.find_finished_plan_for_chat(ALICE, "chat-a", 0) is None  # too long ago
+    assert "No plan is running" in await noted(tools, ALICE, "chat-a", step="s1", note="late")
+
+
+async def test_the_log_survives_an_edit_of_the_plan(store, tools):
+    pid = await approved(store, tools)
+    await P.start_plan(store, ALICE, pid, "chat-a")
+    await noted(tools, ALICE, "chat-a", step="s1", note="kept note", status="completed")
+    result = await P.edit_plan(
+        store, ALICE, pid, {"steps": ["Create the repo", "Write the config", "Deploy", "Announce"]},
+        author="user", embed_batch=lambda texts: [unit(0) for _ in texts],
+    )
+    assert result["changed"]
+    detail = await P.plan_detail(store, ALICE, result["plan"]["id"])
+    assert detail["id"] != pid and [e["note"] for e in detail["log"]] == ["kept note"]
+    assert detail["steps"][0]["note"] == "kept note" and detail["steps"][0]["status"] == "completed"
+    assert "No plan is running" not in await noted(tools, ALICE, "chat-a", step="s4", note="on the new version")
+
+
+async def test_a_delegate_chat_cannot_note_a_plan(store, tools):
+    pid = await approved(store, tools)
+    await P.start_plan(store, ALICE, pid, "delegate-chat")  # not possible through the command, but the tool must refuse too
+    out = await noted(tools, ALICE, "delegate-chat", step="s1", note="x")
+    assert "delegate" in out
+    assert (await P.plan_detail(store, ALICE, pid))["log"] == []

@@ -392,6 +392,11 @@ async def test_put_makes_a_version_and_the_versions_api_lists_them(store, tools,
     versions = (await call(client, "get", f"/api/plans/{plan['id']}/versions")).json()
     assert [(v["id"], v["version"], v["author"], v["is_latest"], v["step_count"]) for v in versions] == [
         (plan["id"], 2, "user", True, 3), (pid, 1, "sparky", False, 3)]
+    assert [v["status"] for v in versions] == ["approved", "superseded"] and old["status"] == "superseded"
+    assert old["status_at_replacement"] == "approved"
+    for verb in ("approve", "abandon"):
+        refused = await call(client, "post", f"/api/plans/{pid}/{verb}")
+        assert refused.status_code == 409, verb
     assert (await call(client, "get", f"/api/plans/{pid}/versions")).json() == versions  # a version id resolves to the plan
     # listings carry only the latest
     assert [p["id"] for p in (await call(client, "get", "/api/plans")).json()] == [plan["id"]]
@@ -469,7 +474,7 @@ async def test_a_scheduled_run_takes_only_an_approved_plan_and_notes_itself_in_t
     await P.approve_plan(store, ALICE, pid)
     msg = await run_command(fake_bot(store), f"/execute_plan {pid}")
     assert 'Carry out the approved plan "Move the blog"' in msg and "scheduled run the user set up" in msg
-    assert '- content: "Create the repo", status: in_progress' in msg
+    assert "- s1: Create the repo (pending)" in msg
     plan = await P.get_plan(store, ALICE, pid)
     assert plan["status"] == "in_progress" and plan["active_chat_id"] == "chat-sched"
     assert plan["chats"][0]["note"] == "scheduled run" and plan["chats"][0]["unattended"] is True
@@ -505,7 +510,7 @@ async def test_a_scheduled_run_restarts_a_finished_plan_but_never_an_abandoned_o
     # the attended command still refuses a finished plan
     assert "done, so it cannot be run" in await run_command(fake_bot(store, chat="c", autonomous=False), f"/execute_plan {pid}")
     msg = await run_command(fake_bot(store, chat="run-2"), f"/execute_plan {pid}")
-    assert 'Carry out the approved plan' in msg and '"One", status: in_progress' in msg and '"Two", status: pending' in msg
+    assert 'Carry out the approved plan' in msg and "- s1: One (pending)" in msg and "- s2: Two (pending)" in msg
     plan = await P.get_plan(store, ALICE, pid)
     assert plan["status"] == "in_progress" and all(s["status"] != "completed" for s in plan["steps"]) and plan["active_chat_id"] == "run-2"
     assert [c["chat_id"] for c in plan["chats"]] == ["run-1", "run-2"]
@@ -579,7 +584,7 @@ async def test_a_scheduled_plan_run_end_to_end_with_a_scripted_deep_agent(store,
     monkeypatch.setattr(recall, "_default_store", lambda: store)
     pid = await approved(store, tools, steps=["Fetch the data", "Write the report"])
     message = await run_command(fake_bot(store, chat="sched-chat"), f"/execute_plan {pid}")  # what the middleware hands the model
-    assert '- content: "Fetch the data", status: in_progress' in message
+    assert "- s1: Fetch the data (pending)" in message
 
     script = [
         todo_call([{"content": "Fetch the data", "status": "completed"}, {"content": "Write the report", "status": "in_progress"}], 1),

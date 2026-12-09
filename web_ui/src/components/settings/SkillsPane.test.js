@@ -300,6 +300,23 @@ test('from URL: fetch, read the review, save pinned to what was reviewed', async
   );
 });
 
+test('from URL: Enter in the field fetches, only with a non-empty address', async () => {
+  api.previewSkill.mockResolvedValue(preview({ source: 'url', source_ref: `https://github.com/o/r@${'a'.repeat(40)}`, pinned_url: 'https://github.com/o/r' }));
+  renderPane();
+  await screen.findByText('my-skill');
+  fireEvent.click(screen.getAllByRole('button', { name: /Add skill/ })[0]);
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('tab', { name: 'From URL' }));
+  const field = within(dialog).getByRole('textbox', { name: 'URL' });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(api.previewSkill).not.toHaveBeenCalled();
+  fireEvent.change(field, { target: { value: 'https://github.com/o/r' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(await within(dialog).findByText('Review new-skill')).toBeInTheDocument();
+  expect(api.previewSkill).toHaveBeenCalledTimes(1);
+  expect(api.previewSkill).toHaveBeenCalledWith({ url: 'https://github.com/o/r' });
+});
+
 test('from URL: several skills in one repository ask which one', async () => {
   api.previewSkill
     .mockRejectedValueOnce(

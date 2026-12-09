@@ -33,6 +33,8 @@ from .langchain_toolchain import LangChainToolchain
 from .logging_config import setup_logging
 from .middleware import BaseMiddleware, MiddlewareRegistry, ToolCallContext
 from .providers import LLMProvider
+from .plan_budget import CURRENT_PLAN_RESEARCH
+from .plan_budget import new_turn_state as new_plan_research_state
 from .runtime_status import CURRENT_TURN_STATUS
 from .tool_registry import ToolResult
 from .turn_notes import CURRENT_SPEAKER, CURRENT_TURN
@@ -164,6 +166,7 @@ class AgentOrchestrator:
         self._turn_system_context: Optional[str] = None
         self._turn_speaker: Optional[str] = None  # non-owner speaker of the turn in progress
         self._delegate_checked = False  # the first-message delegate check has run
+        self._turn_plan_research: Optional[Dict[str, Any]] = None  # /make-plan research budget state
         self._turn_resumed: bool = False  # the running turn continues after an approval
         self._turn_text: str = ""  # what the user typed in the paused/running turn
         self._turn_query: str = ""
@@ -1020,6 +1023,19 @@ class AgentOrchestrator:
             return None
         return self._user_id
 
+    def _plan_owner_id(self) -> Optional[str]:
+        """The user whose plan this chat may run, even in an unattended run (``CURRENT_PLAN_USER``):
+        the chat's own user unless it is synthetic."""
+        return self._user_id if self._user_id and self._user_id not in SYNTHETIC_USER_IDS else None
+
+    def _plan_context_kwargs(self) -> Dict[str, Any]:
+        """``plan_user_id`` for ``ContextAssembler.assemble`` when the run has no context user (an unattended
+        run) but has a plan owner; nothing otherwise, as the assembler uses the context user for the plan."""
+        if self._context_user_id():
+            return {}
+        owner = self._plan_owner_id()
+        return {"plan_user_id": owner} if owner else {}
+
     async def _chat_speaker(self, first_message: Optional[str] = None) -> Optional[str]:
         """Who is talking in this chat when it is not the account owner (set per
         chat by the owner, or a delegate the chat's first message introduced), else
@@ -1314,6 +1330,7 @@ class AgentOrchestrator:
                 extra_system_context=extra_system_context,
                 thread_id=self._thread_id,
                 runtime={**self._runtime_facts(mode), "speaker": self._turn_speaker},
+                **self._plan_context_kwargs(),
             )
         except (Exception, asyncio.CancelledError) as exc:
             # Cancelled or failed before the graph saw the message: the thread must still
@@ -1334,6 +1351,10 @@ class AgentOrchestrator:
         self.pending_interrupt = None
         self._turn_system_context = system_context
         self._turn_resumed = False
+        # a /make-plan turn gets a research budget before save_plan (sparky.plan_budget)
+        self._turn_plan_research = (
+            new_plan_research_state() if getattr(message_context, "make_plan", False) else None
+        )
         self._turn_text = research_question if research_question is not None else message
         self._turn_query = context_query
         self._turn_extra_context = extra_system_context
@@ -1435,9 +1456,7 @@ class AgentOrchestrator:
         # owner (an autonomous run): this is the only thing the id is used for.
         from knowledge_graph.plans import CURRENT_PLAN_USER
 
-        plan_user_token = CURRENT_PLAN_USER.set(
-            self._user_id if self._user_id and self._user_id not in SYNTHETIC_USER_IDS else None
-        )
+        plan_user_token = CURRENT_PLAN_USER.set(self._plan_owner_id())
         # What the user typed this turn (never attachments or tool output): the
         # `remember` tool only stores what this text supports.
         thread_token = CURRENT_THREAD_ID.set(self._thread_id)
@@ -1451,6 +1470,7 @@ class AgentOrchestrator:
         reflections_token = CURRENT_REFLECTIONS.set({"new": 0})
         speaker_token = CURRENT_SPEAKER.set(self._turn_speaker)
         status_token = CURRENT_TURN_STATUS.set(self._turn_status(mode))
+        research_budget_token = CURRENT_PLAN_RESEARCH.set(getattr(self, "_turn_plan_research", None))
         try:
             response = await call()
             response = await self._reject_pauses(response)
@@ -1476,6 +1496,7 @@ class AgentOrchestrator:
             CURRENT_REFLECTIONS.reset(reflections_token)
             CURRENT_SPEAKER.reset(speaker_token)
             CURRENT_TURN_STATUS.reset(status_token)
+            CURRENT_PLAN_RESEARCH.reset(research_budget_token)
         self._history_checked = True
 
         # Tool/thought rows are written in the background; wait (bounded) for them
@@ -1579,6 +1600,7 @@ class AgentOrchestrator:
             extra_system_context=self._turn_extra_context,
             thread_id=self._thread_id,
             runtime={**self._runtime_facts(), "speaker": self._turn_speaker},
+            **self._plan_context_kwargs(),
         )
         self._turn_system_context = system_context
         self._turn_resumed = True

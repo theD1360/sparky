@@ -150,15 +150,42 @@ describe('a plan the chat is running', () => {
     const link = within(progress).getByRole('link', { name: 'Move the blog' });
     expect(link).toHaveAttribute('href', '/documents/p-1');
     expect(within(progress).getByText('In progress')).toBeInTheDocument();
-    expect(within(progress).getByText('Build it')).toBeInTheDocument(); // the model's own list wins
+    expect(within(progress).getByText('Create the repo')).toBeInTheDocument();
+    expect(within(progress).getByText('Build it')).toBeInTheDocument(); // an extra todo that is not a plan step
   });
 
-  test('the plan steps stand in until the model has sent a todo list', () => {
+  test('the plan steps show without any write_todos call, and extra todos are added once without duplicates', () => {
     renderWithPlan({ ...deriveRail([{ role: 'user', text: 'go' }]), plan });
     const progress = screen.getByRole('region', { name: 'Progress' });
     expect(within(progress).getByText('Create the repo')).toBeInTheDocument();
     expect(within(progress).getByText('Deploy')).toBeInTheDocument();
     expect(within(progress).queryByText('No plan yet')).toBeNull();
+  });
+
+  test('plan steps come first, extra todos below, and a todo with a step text or id is not repeated', () => {
+    const msgs = [
+      call('write_todos', { todos: [
+        { content: 'Deploy', status: 'completed' },
+        { content: '  create   the REPO ', status: 'pending' },
+        { content: '[s2] Deploy now', status: 'pending' },
+        { content: 'Check the logs', status: 'in_progress' },
+      ] }, 'w1'),
+    ];
+    renderWithPlan({ ...deriveRail(msgs), plan });
+    const items = within(screen.getByRole('region', { name: 'Progress' })).getAllByRole('listitem').map((li) => li.textContent);
+    expect(items).toEqual(['Move the blogIn progress', 'Create the repo', 'PendingDeploy', 'Check the logs']);
+  });
+
+  test('only the latest in-progress step is current, a skipped step counts as done', () => {
+    const many = { ...plan, steps: [
+      { id: 's1', text: 'One', status: 'in_progress' },
+      { id: 's2', text: 'Two', status: 'in_progress' },
+      { id: 's3', text: 'Three', status: 'skipped' },
+    ] };
+    renderWithPlan({ ...deriveRail([]), plan: many });
+    const progress = screen.getByRole('region', { name: 'Progress' });
+    expect(within(progress).getAllByLabelText('In progress')).toHaveLength(1);
+    expect(within(progress).getByTitle('Completed')).toBeInTheDocument();
   });
 
   test('without a plan nothing is linked', () => {

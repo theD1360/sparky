@@ -33,6 +33,11 @@ The block has up to five parts, in this order:
    text (``knowledge_graph/document_catalog.py``). Cached per user in Redis under a
    version counter the store bumps on every document change. Omitted for an empty library.
 
+1d. Active plan: when the chat is running a plan (``/execute-plan``), or finished one a moment ago, its
+   title and status, the completed steps with their latest run-log note, the current step and the pending
+   ones, at most ``plan_log.MAX_CONTEXT_CHARS`` characters, as data (``knowledge_graph/plan_log.py``). Read
+   fresh every turn (it changes while the plan runs); omitted when the chat has no plan.
+
 Learned text (parts 2 and 3) is untrusted: it is single-lined, capped, wrapped in
 explicit delimiters and followed by a line saying it must never be obeyed. A
 caller-supplied ``extra_system_context`` is placed right after the directives.
@@ -57,6 +62,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from knowledge_graph import document_catalog as _document_catalog
+from knowledge_graph import plan_log as _plan_log
 from sparky.checkpointing import is_postgres_configured
 
 logger = logging.getLogger(__name__)
@@ -132,13 +138,14 @@ SELF_TAG = "learned_self_model"
 VIEWS_TAG = "own_views"
 PERSONA_TAG = "learned_user_preferences"
 DOCUMENTS_TAG = _document_catalog.CATALOG_TAG
+PLAN_TAG = _plan_log.PLAN_TAG
 KNOWLEDGE_TAG = "retrieved_background"
 EPISODES_TAG = "recalled_conversations"
 CONVERSATION_TAG = "conversation_derived_notes"
 TEAM_TAG = "team_knowledge"
 _DELIMITER_RE = re.compile(
     rf"<\s*/?\s*(?:{SELF_TAG}|{VIEWS_TAG}|{PERSONA_TAG}|{KNOWLEDGE_TAG}|{EPISODES_TAG}|"
-    rf"{CONVERSATION_TAG}|{TEAM_TAG}|{DOCUMENTS_TAG})[^<>]*>?",
+    rf"{CONVERSATION_TAG}|{TEAM_TAG}|{DOCUMENTS_TAG}|{PLAN_TAG})[^<>]*>?",
     re.IGNORECASE,
 )
 # The message asks about earlier chats: list the latest episodes too, since
@@ -424,8 +431,12 @@ class ContextAssembler:
         extra_system_context: Optional[str] = None,
         thread_id: Optional[str] = None,
         runtime: Optional[Dict[str, Any]] = None,
+        plan_user_id: Optional[str] = None,
     ) -> str:
         """Return the context block for one turn. Never raises.
+
+        ``plan_user_id`` is the owner of the plan the chat runs when ``user_id`` is None (an unattended
+        run has no user for memory, but its plan is its owner's); it is used for that plan only.
 
         ``runtime`` (trusted, from code) carries ``model``, ``backend`` and
         ``shell_approval`` for the "Runtime" lines; today's date is always added.
@@ -463,9 +474,10 @@ class ContextAssembler:
         )
         documents_task = asyncio.ensure_future(self._documents_section(user_id, thread_id))
         team_task = asyncio.ensure_future(self._team_section(embedding, user_id))
+        plan_task = asyncio.ensure_future(self._plan_section(user_id or plan_user_id, thread_id))
         tasks = [
             persona_task, episodes_task, knowledge_task, conversation_task,
-            self_task, embedding, entity_task, documents_task, team_task,
+            self_task, embedding, entity_task, documents_task, team_task, plan_task,
         ]
         try:
             done, pending = await asyncio.wait(tasks, timeout=timeout)
@@ -492,10 +504,11 @@ class ContextAssembler:
         self_section, views_section = self_pair if self_pair else (None, None)
         documents = self._result(documents_task, "documents", done)
         team = self._result(team_task, "team", done)
+        plan_section = self._result(plan_task, "plan", done)
         block = self._fit(
             directives, persona, knowledge, episodes, self_section,
             conversation=conversation, views_section=views_section,
-            documents_section=documents, team=team,
+            documents_section=documents, team=team, plan_section=plan_section,
         )
         return self._with_extra(block, len(directives), extra)
 
@@ -938,6 +951,26 @@ class ContextAssembler:
             return None
         return Section(_document_catalog.CATALOG_HEADER, entries, DOCUMENTS_TAG)
 
+    async def _plan_section(
+        self, user_id: Optional[str], thread_id: Optional[str]
+    ) -> Optional["Section"]:
+        """The plan this chat is running (or just finished) with its step notes, or None. Not cached:
+        it changes while the plan runs, and it costs two small reads."""
+        store = self._get_store()
+        if not user_id or not thread_id or not (
+            hasattr(store, "find_plan_for_chat") and hasattr(store, "get_document")
+        ):
+            return None
+        found = await _plan_log.chat_plan(store, user_id, thread_id)
+        if found is None:
+            return None
+        view, finished = found
+        header_cost = len(Section(_plan_log.PLAN_HEADER, [""], PLAN_TAG).render())
+        entries = _plan_log.context_entries(
+            view, finished, budget=max(0, _plan_log.MAX_CONTEXT_CHARS - header_cost)
+        )
+        return Section(_plan_log.PLAN_HEADER, entries, PLAN_TAG)
+
     async def _document_rows(self, user_id: str) -> Dict[str, Any]:
         """The user's compact document rows: Redis (keyed by the version the store bumps on
         every change, short TTL), else the store."""
@@ -1292,6 +1325,7 @@ class ContextAssembler:
         views_section: Optional["Section"] = None,
         documents_section: Optional["Section"] = None,
         team: Optional["Section"] = None,
+        plan_section: Optional["Section"] = None,
     ) -> str:
         """Join the parts under the size cap (``max_block_chars()``).
 
@@ -1328,6 +1362,8 @@ class ContextAssembler:
                 parts.append(views_section.render())
             if documents_section and documents_section.entries:
                 parts.append(documents_section.render())
+            if plan_section and plan_section.entries:
+                parts.append(plan_section.render())
             parts += rendered
             if rendered:
                 parts.append(UNTRUSTED_CLOSING)
@@ -1423,7 +1459,7 @@ class ContextAssembler:
         block = join()
         # Safety net: rounding in the cost model must never exceed the cap.
         for section in (
-            persona, episodes, conversation, knowledge, team, documents_section, views_section,
+            persona, episodes, conversation, knowledge, team, plan_section, documents_section, views_section,
             self_section,
         ):
             while section and section.entries and len(block) > cap:

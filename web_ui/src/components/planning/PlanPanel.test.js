@@ -166,9 +166,11 @@ describe('editing', () => {
 
 describe('versions', () => {
   test('an older version opens read-only with a link to the latest, and no buttons that change the plan', async () => {
-    api.fetchPlan.mockResolvedValue(plan({ is_latest: false, latest_id: 'p9', version: 1, version_count: 3, status: 'draft' }));
+    api.fetchPlan.mockResolvedValue(plan({ is_latest: false, latest_id: 'p9', version: 1, version_count: 3, status: 'superseded', status_at_replacement: 'approved' }));
     api.fetchPlanVersions.mockResolvedValue([]);
     renderPanel();
+    expect(await screen.findByText('Superseded')).toBeInTheDocument();
+    expect(screen.queryByText('Approved')).toBeNull();
     expect(await screen.findByText(/This is version 1 of 3, shown as it was. It is read-only./)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open the latest' })).toHaveAttribute('href', '/documents/p9');
     for (const name of ['Edit', 'Approve', 'Run in a new chat', 'Schedule...', 'Abandon']) {
@@ -180,7 +182,7 @@ describe('versions', () => {
     api.fetchPlan.mockResolvedValue(plan({ id: 'p1', version: 2, version_count: 2 }));
     api.fetchPlanVersions.mockResolvedValue([
       { id: 'p1', version: 2, created_at: '2026-12-03T10:00:00Z', author: 'user', status: 'approved', step_count: 3, is_latest: true, proposal: false, note: '' },
-      { id: 'p0', version: 1, created_at: '2026-12-01T10:00:00Z', author: 'sparky', status: 'draft', step_count: 2, is_latest: false, proposal: false, note: '' },
+      { id: 'p0', version: 1, created_at: '2026-12-01T10:00:00Z', author: 'sparky', status: 'superseded', step_count: 2, is_latest: false, proposal: false, note: '' },
     ]);
     renderPanel();
     const list = await screen.findByRole('list', { name: 'Versions' });
@@ -191,7 +193,7 @@ describe('versions', () => {
     expect(items[0]).toHaveTextContent('current');
     expect(within(items[1]).getByRole('link', { name: 'Version 1' })).toHaveAttribute('href', '/documents/p0');
     expect(items[1]).toHaveTextContent('Sparky');
-    expect(items[1]).toHaveTextContent('Draft');
+    expect(items[1]).toHaveTextContent('Superseded');
   });
 
   test('a plan with one version has no version list', async () => {
@@ -266,6 +268,51 @@ describe('scheduling', () => {
     renderPanel();
     const chats = await screen.findByRole('list', { name: 'Chats that worked on this plan' });
     expect(within(chats).getByRole('link', { name: /^Scheduled run started/ })).toHaveAttribute('href', '/chat/run-1');
+  });
+});
+
+describe('the run log', () => {
+  const log = [
+    { step_id: 's2', step: 'Write the config', note: 'Config is in <b>site.toml</b> # not bold', status: '', chat_id: 'chat-9', at: '2026-12-02T09:30:00Z' },
+    { step_id: 's1', step: 'Create the repo', note: 'Repo is blog-static', status: 'completed', chat_id: 'chat-9', at: '2026-12-02T09:00:00Z' },
+  ];
+
+  test('step notes show in the step list and the log is collapsed until opened', async () => {
+    api.fetchPlan.mockResolvedValue(
+      plan({ status: 'in_progress', steps: steps.map((s) => (s.id === 's1' ? { ...s, note: 'Repo is blog-static' } : s)), log })
+    );
+    renderPanel();
+    const list = await screen.findByRole('list', { name: 'Steps' });
+    expect(within(list).getByText('Repo is blog-static')).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: 'Run log (2)' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('list', { name: 'Run log' })).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const entries = within(screen.getByRole('list', { name: 'Run log' })).getAllByRole('listitem');
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toHaveTextContent('s2: Write the config');
+    expect(entries[1]).toHaveTextContent('s1: Create the repo · completed');
+    expect(within(entries[1]).getByText('Repo is blog-static')).toBeInTheDocument();
+    expect(within(entries[0]).getByRole('link')).toHaveAttribute('href', '/chat/chat-9');
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('list', { name: 'Run log' })).toBeNull();
+  });
+
+  test('a note is plain text: markup in it is shown, never rendered', async () => {
+    api.fetchPlan.mockResolvedValue(plan({ status: 'in_progress', log }));
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Run log (2)' }));
+    const entry = within(screen.getByRole('list', { name: 'Run log' })).getAllByRole('listitem')[0];
+    expect(within(entry).getByText('Config is in <b>site.toml</b> # not bold')).toBeInTheDocument();
+    expect(within(entry).queryByRole('heading')).toBeNull();
+  });
+
+  test('a plan without a log shows no Run log section', async () => {
+    api.fetchPlan.mockResolvedValue(plan({ log: [] }));
+    renderPanel();
+    await screen.findByRole('list', { name: 'Steps' });
+    expect(screen.queryByRole('button', { name: /^Run log/ })).toBeNull();
   });
 });
 
