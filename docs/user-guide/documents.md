@@ -45,9 +45,9 @@ A team can keep a shared library. When you belong to a team, its collections app
 
 | Limit | Value |
 |-------|-------|
-| Types | `txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx` |
+| Types | `txt`, `md`, `markdown`, `rst`, `csv`, `pdf`, `docx`, `pptx` (slides), `xlsx` (workbooks, each sheet as a table), `epub` |
 | Largest file | 10 MB |
-| PDF | Up to 500 pages. |
+| PDF | Up to 500 pages. Each page is read from its text and, when that text is unreadable or missing (a scan, or a font without a character map), with OCR. Short PDFs (10 pages or fewer) are always checked with OCR, and the more complete reading is kept. At most 100 pages per PDF are OCR'd, about a second each, so a large scan takes a while to upload. |
 | Text per document | Up to 3,000,000 characters. |
 | Passages per document | Up to 2,000. |
 | Documents per user | 200 (`SPARKY_DOCUMENTS_MAX`). |

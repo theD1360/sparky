@@ -2844,6 +2844,127 @@ class KGStore(TeamNotesMixin):
                 await s.execute(edge, edge_rows)
             return doc_id, "created"
 
+    @_bumps_document_catalog
+    async def replace_document_text(
+        self,
+        user_id: str,
+        doc_id: uuid.UUID,
+        *,
+        doc_update: Dict[str, Any],
+        chunks: Sequence[Dict[str, Any]],
+        session: Any = None,
+    ) -> bool:
+        """Rebuild the passages of one of ``user_id``'s own documents in ONE transaction, keeping
+        its id (collection, team, uploader and links stay). The old ``doc_chunk`` rows go (their
+        edges cascade); ``chunks`` (``label``, ``summary``, ``embedding``, ``provenance``) are
+        inserted with their ``PART_OF`` edges exactly as ``save_document`` does. ``doc_update``'s
+        ``summary`` and ``embedding`` replace the document row's own; every other key is merged
+        into its provenance (``chunks``, ``chars``). False when it is not the user's document."""
+        if not user_id:
+            raise ValueError("replace_document_text requires a user_id")
+        update = dict(doc_update)
+        summary = update.pop("summary", None)
+        embedding = update.pop("embedding", None)
+        async with self.session(session) as s:
+            await self.lock_scope("domain", user_id, private=True, session=s)
+            found = (
+                await s.execute(
+                    text(
+                        "SELECT 1 FROM kg_nodes WHERE id = :id AND user_id = :user_id "
+                        "AND namespace = CAST('domain' AS kg_namespace) "
+                        "AND node_type = 'document'"
+                    ),
+                    {"id": doc_id, "user_id": user_id},
+                )
+            ).first()
+            if not found:
+                return False
+            await s.execute(
+                text(
+                    "DELETE FROM kg_nodes WHERE namespace = CAST('domain' AS kg_namespace) "
+                    "AND user_id = :user_id AND node_type = 'doc_chunk' AND id IN "
+                    "(SELECT source_id FROM kg_edges WHERE target_id = :id "
+                    "AND relation = 'PART_OF')"
+                ),
+                {"id": doc_id, "user_id": user_id},
+            )
+            sets = ["provenance = provenance || CAST(:p AS jsonb)"]
+            params: Dict[str, Any] = {
+                "id": doc_id, "user_id": user_id, "p": json.dumps(update),
+            }
+            if summary is not None:
+                sets.append("summary = :summary")
+                params["summary"] = (summary or "")[:SUMMARY_CAP]
+            if embedding is not None:
+                sets.append("embedding = CAST(:embedding AS vector)")
+                params["embedding"] = vector_literal(embedding)
+            await s.execute(
+                text(
+                    f"UPDATE kg_nodes SET {', '.join(sets)} WHERE id = :id "
+                    "AND user_id = :user_id AND node_type = 'document' "
+                    "AND namespace = CAST('domain' AS kg_namespace)"
+                ),
+                params,
+            )
+            insert = text(
+                """
+                INSERT INTO kg_nodes
+                    (id, namespace, node_type, label, summary, embedding, provenance, user_id)
+                VALUES
+                    (:id, CAST('domain' AS kg_namespace), 'doc_chunk', :label, :summary,
+                     CAST(:embedding AS vector), CAST(:provenance AS jsonb), :user_id)
+                """
+            )
+            edge = text(
+                """
+                INSERT INTO kg_edges (source_id, target_id, namespace, relation, provenance)
+                VALUES (:source_id, :target_id, CAST('domain' AS kg_namespace), 'PART_OF',
+                        CAST(:provenance AS jsonb))
+                """
+            )
+            node_rows: List[Dict[str, Any]] = []
+            edge_rows: List[Dict[str, Any]] = []
+            for c in chunks:
+                cid = uuid.uuid4()
+                prov = {**c["provenance"], "doc_id": str(doc_id)}
+                node_rows.append(
+                    {
+                        "id": cid, "label": c["label"][:200],
+                        "summary": (c.get("summary") or "")[:SUMMARY_CAP],
+                        "embedding": vector_literal(c["embedding"]),
+                        "provenance": json.dumps(prov), "user_id": user_id,
+                    }
+                )
+                edge_rows.append(
+                    {
+                        "source_id": cid, "target_id": doc_id,
+                        "provenance": json.dumps({"origin": "document"}),
+                    }
+                )
+            if node_rows:
+                await s.execute(insert, node_rows)
+                await s.execute(edge, edge_rows)
+            return True
+
+    async def list_document_rows(
+        self, *, user_id: Optional[str] = None, session: Any = None
+    ) -> List[Dict[str, Any]]:
+        """Every document row (``id``, ``user_id``, ``filename``, ``provenance``,
+        ``chunks``), of one user or of all, for maintenance jobs. Not scoped to a caller."""
+        sql = text(
+            """
+            SELECT id, user_id, label AS filename, provenance,
+                   COALESCE((provenance->>'chunks')::int, 0) AS chunks
+            FROM kg_nodes
+            WHERE namespace = CAST('domain' AS kg_namespace) AND node_type = 'document'
+              AND (CAST(:u AS text) IS NULL OR user_id = :u)
+            ORDER BY user_id, created_at
+            """
+        )
+        async with self.session(session) as s:
+            rows = (await s.execute(sql, {"u": user_id})).mappings().all()
+        return [dict(r) for r in rows]
+
     async def list_documents(
         self, user_id: str, *, collection: Optional[str] = None,
         source: Optional[str] = None, kind: Optional[str] = None, session: Any = None,

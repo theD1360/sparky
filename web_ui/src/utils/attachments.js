@@ -1,6 +1,6 @@
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const ATTACHMENT_EXTENSIONS = [
-  'txt', 'md', 'markdown', 'rst', 'csv', 'pdf', 'docx', 'json', 'xml', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'log',
+  'txt', 'md', 'markdown', 'rst', 'csv', 'pdf', 'docx', 'pptx', 'xlsx', 'epub', 'json', 'xml', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'log',
   'py', 'js', 'ts', 'java', 'c', 'cpp', 'h', 'hpp', 'go', 'rs', 'rb', 'php', 'sh', 'sql', 'html', 'css',
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp',
 ];

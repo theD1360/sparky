@@ -17,13 +17,13 @@ const extOf = (doc) => {
   return String(raw || '').replace(/^\./, '').toLowerCase();
 };
 
-/** How the original can be shown: 'pdf' | 'image' | 'markdown' | 'text', or null for formats with no preview (docx). */
+/** How the original can be shown: 'pdf' | 'image' | 'markdown' | 'text', or null for formats with no preview (docx, pptx, xlsx, epub). */
 const previewKind = (doc) => {
   if (!doc || !doc.stored) return null;
   const ext = extOf(doc);
   if (ext === 'pdf') return 'pdf';
   if (IMAGE_EXTS.includes(ext)) return 'image';
-  if (ext === 'docx') return null;
+  if (['docx', 'pptx', 'xlsx', 'epub'].includes(ext)) return null;
   return MARKDOWN_EXTS.includes(ext) ? 'markdown' : 'text';
 };
 

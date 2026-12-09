@@ -141,6 +141,9 @@ Settings for the [document library](../user-guide/documents.md). None of them is
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `SPARKY_DOCUMENTS_MAX` | `200` | Documents one user may hold. At the limit an upload is refused with `409`. An invalid value falls back to `200`. |
+| `SPARKY_DOCUMENTS_OCR_MAX_PAGES` | `100` | Pages of one PDF that may be read with OCR. Needs `tesseract` on the server (the Docker image has it); without it PDFs are read from their text only. |
+| `SPARKY_DOCUMENTS_OCR_SHORT_PDF_PAGES` | `10` | PDFs with at most this many pages are checked with OCR on every page, to catch fonts that drop characters. `0` turns this off. |
+| `SPARKY_TESSERACT_CMD` | `tesseract` | Path of the Tesseract binary used for OCR. |
 | `SPARKY_CHAT_UPLOADS_MAX` | `500` | Chat attachments one user may hold that they have not kept. They do not count toward `SPARKY_DOCUMENTS_MAX`. |
 | `SPARKY_DOCUMENT_MIN_SIMILARITY` | `0.3` | Lowest vector similarity (cosine, 0 to 1) a passage needs to be returned by document search. An invalid value falls back to `0.3`. |
 | `SPARKY_DOCUMENT_SEARCH_MODE` | `hybrid` | `hybrid` (vector similarity plus full-text match) or `vector`. Any other value means `hybrid`. A request can override it with `mode`. |

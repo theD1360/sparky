@@ -33,8 +33,8 @@ extractor output. The `self` namespace has the registry relation `ABOUT`, writte
 | `domain` | `proposal` | no | no | - | a generated hypothesis bridging two concepts (gap discovery only) |
 | `domain` | `entity` | no | no | - | a person, project, organisation, product, system, place or file the notes are about (written by the compiler; private to one user unless it comes from cited knowledge) |
 | `domain` | `finding` | no | no | - | a diagnosis or root cause the agent established with tools, kept privately for one user and unverified (written by note_finding only; never merged, never shown in the per-turn context) |
-| `domain` | `document` | no | no | - | an uploaded file (written by document ingestion only; readable by the uploader, or by the current members of a team whose collection holds it; never merged, never shown in the per-turn context; on the Brain map only with `include_documents`, as a node with computed similar links and no text) |
-| `domain` | `doc_chunk` | no | no | - | one passage of an uploaded document (written by document ingestion only; private to the uploader, never merged, read only by search_documents) |
+| `domain` | `document` | no | no | - | an uploaded file (written by document ingestion only; readable by the uploader, or by the current members of a team whose collection holds it; never merged, never shown in the per-turn context; on the Brain map only with include_documents, with computed similar links and no text) |
+| `domain` | `doc_chunk` | no | no | - | one passage of an uploaded document (written by document ingestion only; readable like its document, never merged, read only by search_documents) |
 | `persona` | `preference` | yes | yes | `PREFERS` | something the user prefers |
 | `persona` | `trait` | yes | yes | `HAS_TRAIT` | a stable characteristic of the user |
 | `persona` | `goal` | yes | yes | `WORKS_ON` | something the user is working towards |

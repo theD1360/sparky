@@ -427,3 +427,98 @@ def test_pdf_page_cap_and_encryption():
 
 def test_filenames_are_one_line():
     assert D._clean_filename("a\nb\r\n.md") == "a b .md"
+
+
+# -- extraction quality: MarkItDown, OCR ----------------------------------------------
+
+
+def test_text_quality_flags_glyph_codes_and_mixed_scripts():
+    assert D.text_quality("Max LTV 130% | --- | GAP $900")[0] == 1.0
+    assert D.text_quality("Ελληνικά κείμενο")[0] == 1.0  # one script per word is fine
+    assert D.text_quality("/0 /1/2 /3")[0] == 0.0  # pypdf's unmapped glyphs
+    assert D.text_quality("(cid:3)(cid:4) rate")[0] == 0.5
+    assert D.text_quality("ϭ͘ϬϬй\x03ƌĂƚĞ add")[0] == 0.5  # a font with a broken map
+    assert D.text_quality("") == (0.0, 0)
+
+
+def _pdf_with(monkeypatch, layer, md=None, unmapped=(), ocr=None, ocr_ready=True):
+    seen = []
+    monkeypatch.setattr(D, "_pdf_layer_pages", lambda data: list(layer))
+    monkeypatch.setattr(D, "_markitdown_pdf_pages", lambda data, n: list(md) if md else None)
+    monkeypatch.setattr(D, "_unmapped_font_pages", lambda data: set(unmapped))
+    monkeypatch.setattr(D, "_ocr_ready", lambda: ocr_ready)
+
+    def fake_ocr(data, pages):
+        seen.extend(pages)
+        return {i: ocr[i] for i in pages if ocr and i in ocr}
+
+    monkeypatch.setattr(D, "_ocr_pages", fake_ocr)
+    return seen
+
+
+GOOD = "The loan maximum is two hundred thousand dollars for new and used vehicles."
+
+
+def test_a_page_whose_font_has_no_map_is_read_by_ocr(monkeypatch):
+    seen = _pdf_with(
+        monkeypatch, ["ϭ͘ϬϬй\x03ƌĂƚĞ GAP"], unmapped={0},
+        ocr={0: "1.00% rate add for models 5-8 years old. GAP $900"},
+    )
+    monkeypatch.setenv("SPARKY_DOCUMENTS_OCR_SHORT_PDF_PAGES", "0")
+    assert D.parse_document("a.pdf", b"%PDF") == "1.00% rate add for models 5-8 years old. GAP $900"
+    assert seen == [0]
+
+
+def test_a_readable_long_pdf_is_not_ocrd_and_markitdown_wins_only_with_more_text(monkeypatch):
+    monkeypatch.setenv("SPARKY_DOCUMENTS_OCR_SHORT_PDF_PAGES", "0")
+    seen = _pdf_with(monkeypatch, [GOOD, GOOD], md=[GOOD + " Extra words here.", "short"])
+    assert D.parse_document("a.pdf", b"%PDF") == GOOD + " Extra words here.\n\n" + GOOD
+    assert seen == []
+
+
+def test_a_short_pdf_takes_ocr_only_when_it_recovers_clearly_more(monkeypatch):
+    dropped = "Max LTV 1 0% 1 0% 659-6 0 and the rest of a perfectly readable page of text"
+    full = "Max LTV 130% 130% 659-640 and the rest of a perfectly readable page of text, GAP $900 cap"
+    _pdf_with(monkeypatch, [dropped], ocr={0: full})
+    assert D.parse_document("a.pdf", b"%PDF") == full
+    _pdf_with(monkeypatch, [GOOD], ocr={0: GOOD.replace("loan", "Ioan")})  # OCR typos: keep text
+    assert D.parse_document("a.pdf", b"%PDF") == GOOD
+
+
+def test_a_scan_without_tesseract_is_a_clear_error(monkeypatch):
+    _pdf_with(monkeypatch, [""], ocr_ready=False)
+    with pytest.raises(D.UnsupportedDocument, match="no text"):
+        D.parse_document("scan.pdf", b"%PDF")
+
+
+def test_pptx_and_xlsx_become_markdown():
+    pytest.importorskip("markitdown")
+    pptx = pytest.importorskip("pptx")
+    openpyxl = pytest.importorskip("openpyxl")
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "Q3 rate review"
+    slide.placeholders[1].text = "GAP cap rises to $1,000"
+    buf = io.BytesIO()
+    deck.save(buf)
+    text = D.parse_document("deck.pptx", buf.getvalue())
+    assert "Q3 rate review" in text and "GAP cap rises to $1,000" in text
+
+    wb = openpyxl.Workbook()
+    wb.active.append(["Tier", "Rate"])
+    wb.active.append(["A++", "5.19%"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    text = D.parse_document("rates.xlsx", buf.getvalue())
+    assert "| Tier | Rate |" in text and "5.19%" in text
+
+
+def test_office_zip_bombs_and_garbage_are_refused(monkeypatch):
+    with pytest.raises(D.UnsupportedDocument, match="damaged"):
+        D.parse_document("deck.pptx", b"not a zip")
+    openpyxl = pytest.importorskip("openpyxl")
+    buf = io.BytesIO()
+    openpyxl.Workbook().save(buf)
+    monkeypatch.setattr(D, "MAX_DOCX_UNCOMPRESSED_BYTES", 10)
+    with pytest.raises(D.DocumentTooLarge):
+        D.parse_document("rates.xlsx", buf.getvalue())

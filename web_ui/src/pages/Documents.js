@@ -72,7 +72,7 @@ import {
 const ACCEPT = DOCUMENT_EXTENSIONS.map((e) => `.${e}`).join(',');
 
 const POLICY =
-  'Files here are private to you. Sparky splits them into passages it can search and cite. Supported: txt, md, markdown, rst, csv, pdf and docx, up to 10 MB each. Documents Sparky writes are not used as sources in its answers until you mark them reviewed, and unreviewed ones are deleted with the chat they came from. Files attached in chats are deleted with their chat unless you keep them.';
+  'Files here are private to you. Sparky splits them into passages it can search and cite. Supported: txt, md, markdown, rst, csv, pdf, docx, pptx, xlsx and epub, up to 10 MB each. Scanned PDFs are read with OCR. Documents Sparky writes are not used as sources in its answers until you mark them reviewed, and unreviewed ones are deleted with the chat they came from. Files attached in chats are deleted with their chat unless you keep them.';
 
 /** "Today", "Yesterday" or the date, for the day header over a group of rows; '' when the date is unknown. */
 const dayKey = (value) => {

@@ -9,6 +9,7 @@ from cli.chat import chat
 from cli.client import client
 from cli.db import db
 from cli.docs import docs
+from cli.documents import documents
 from cli.generate import app as generate_app
 from cli.models import app as models_app
 from cli.user import user
@@ -32,6 +33,7 @@ app.add_typer(agent, name="agent")
 app.add_typer(db, name="db")
 app.add_typer(user, name="user")
 app.add_typer(docs, name="docs")
+app.add_typer(documents, name="documents")
 
 # Add single commands as subcommands
 app.command("generate", help="Generate a one-off response from a prompt")(

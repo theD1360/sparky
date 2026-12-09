@@ -77,15 +77,17 @@ NODE_TYPES: Tuple[NodeTypeSpec, ...] = (
     NodeTypeSpec(
         "document", DOMAIN, emittable=False,
         description=(
-            "an uploaded file (written by document ingestion only; private to the "
-            "uploader, never merged, never shown in the per-turn context)"
+            "an uploaded file (written by document ingestion only; readable by the "
+            "uploader, or by the current members of a team whose collection holds it; "
+            "never merged, never shown in the per-turn context; on the Brain map only "
+            "with include_documents, with computed similar links and no text)"
         ),
     ),
     NodeTypeSpec(
         "doc_chunk", DOMAIN, emittable=False,
         description=(
             "one passage of an uploaded document (written by document ingestion "
-            "only; private to the uploader, never merged, read only by "
+            "only; readable like its document, never merged, read only by "
             "search_documents)"
         ),
     ),
