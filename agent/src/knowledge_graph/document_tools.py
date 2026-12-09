@@ -119,11 +119,20 @@ async def _own_visible(store: Any, user_id: str, chat_id: Optional[str]) -> List
     return [r for r in await store.list_documents(user_id) if _visible(r, chat_id)]
 
 
+def _team_part(row: Dict[str, Any]) -> str:
+    """`` | team X, uploaded by Y`` for a document shared with a team, else empty."""
+    if not row.get("team_id"):
+        return ""
+    team = clean_name(row.get("team_name"), 60) or "a team"
+    who = clean_name(row.get("uploader"), 60) or "a deleted user"
+    return f" | team {team}, uploaded by {who}"
+
+
 def _row_line(row: Dict[str, Any], names: Dict[str, str], chat_id: Optional[str]) -> str:
     return (
         f"- {clean_name(row.get('filename')) or '(unnamed)'} | id {row['id']} | "
         f"{_collection_name(row, names)} | {kind_of(row)}, {status_of(row, chat_id)} | "
-        f"{int(row.get('chunks') or 0)} passages | {_size(row)} | {_day(row)}"
+        f"{int(row.get('chunks') or 0)} passages | {_size(row)} | {_day(row)}{_team_part(row)}"
     )
 
 
@@ -231,7 +240,9 @@ async def list_documents_text(
         head = (
             f"The user's documents, newest first ({len(shown)} of {len(rows)}"
             + (f"; filtered from {everything}" if len(rows) != everything else "")
-            + "). Read one with search_documents; get_document shows its outline. "
+            + "). A line ending in `team X, uploaded by Y` is shared with that team (every member "
+            + "can read it); the others are the user's own. "
+            + "Read one with search_documents; get_document shows its outline. "
             + DATA_NOTE
         )
         lines = [head, *(_row_line(r, names, chat_id) for r in shown)]

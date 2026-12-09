@@ -379,3 +379,17 @@ async def test_filing_in_a_team_collection_is_decided_server_side_only(client, s
     assert (await upload(client, BOB, coll["id"])).status_code == 403
     assert (await call(client, "patch", f"/api/documents/{r.doc_id}", BOB, json={"collection_id": coll["id"]})).status_code == 403
     assert (await upload(client, CAROL, coll["id"])).status_code == 404
+
+
+async def test_list_documents_tool_marks_team_documents_and_their_uploader(store, world, client):
+    from knowledge_graph import document_tools
+
+    coll = await team_collection(client)
+    await upload(client, ALICE, coll["id"])
+    await upload(client, BOB, None, name="mine.md")
+    out = await document_tools.list_documents_text(user_id=BOB, store=store)
+    team_line = next(l for l in out.splitlines() if "handbook.md" in l)
+    own_line = next(l for l in out.splitlines() if "mine.md" in l)
+    assert team_line.endswith(f"| team Eng, uploaded by {ALICE}") and "Eng / Handbook" in team_line
+    assert "team " not in own_line.split("|")[-1]
+    assert "is shared with that team" in out
