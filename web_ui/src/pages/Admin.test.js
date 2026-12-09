@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { ThemeProvider } from '@mui/material/styles';
 import { createAppTheme } from '../styles/themes';
@@ -43,7 +43,7 @@ const renderAt = (path, permissions) => {
 };
 
 const nav = () => screen.getByRole('navigation', { name: 'Admin sections' });
-const linkNames = () => Array.from(nav().querySelectorAll('a')).map((a) => a.textContent);
+const linkNames = () => within(nav()).getAllByRole('link').map((a) => a.textContent);
 
 test('lists only the sections the permissions allow', () => {
   renderAt('/admin/users', ['users.view', 'system.view']);

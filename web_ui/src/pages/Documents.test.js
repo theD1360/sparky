@@ -16,12 +16,12 @@ const doc = (over = {}) => ({ id: 'd1', filename: 'report.pdf', chunks: 12, char
 
 const Where = () => <div data-testid="where">{useLocation().pathname}</div>;
 
-const renderPage = () => {
+const renderPage = (path = '/documents') => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <ThemeProvider theme={createAppTheme({ mode: 'dark', accent: 'spark' })}>
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/documents']}>
+        <MemoryRouter initialEntries={[path]}>
           <Documents />
           <Routes>
             <Route path="/chat/:id" element={<Where />} />
@@ -529,6 +529,18 @@ describe('team collections', () => {
     expect(screen.getAllByText('Acme').length).toBeGreaterThan(0);
     expect(screen.getByText('Team: Acme')).toBeInTheDocument();
     expect(screen.getByText(/uploaded by Ann/)).toBeInTheDocument();
+  });
+
+  test('a team filter from the URL shows a chip that clears it', async () => {
+    api.fetchDocumentCollections.mockResolvedValue([mine, teamColl]);
+    api.fetchDocuments.mockResolvedValue([]);
+    api.fetchMyTeams.mockResolvedValue({ teams: [{ id: 't1', name: 'Acme', my_permissions: [] }] });
+    renderPage('/documents?team=t1');
+    expect(await screen.findByText('Showing Acme only')).toBeInTheDocument();
+    expect(screen.queryByText('Notes')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Show all documents'));
+    expect(await screen.findByText('Notes')).toBeInTheDocument();
+    expect(screen.queryByText('Showing Acme only')).not.toBeInTheDocument();
   });
 
   test('a team collection the user cannot write to has no options menu', async () => {

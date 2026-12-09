@@ -7,6 +7,7 @@ import {
   Box,
   Button,
   Checkbox,
+  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -487,6 +488,18 @@ function Documents() {
                 }}
               >
                 {`Drop files to upload to ${uploadLabel}`}
+              </Box>
+            )}
+
+            {teamFilter && (
+              <Box sx={{ mb: 1.5 }}>
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`Showing ${teamFilterName} only`}
+                  onDelete={clearTeamFilter}
+                  deleteIcon={<ClearIcon aria-label="Show all documents" />}
+                />
               </Box>
             )}
 
