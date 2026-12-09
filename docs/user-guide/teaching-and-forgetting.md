@@ -71,6 +71,16 @@ Details:
 
 ![The chat menu with Don't learn from this chat checked and the Not learning label in the header](../assets/screenshots/learning-off.png)
 
+## Sparky can search your past chats
+
+Besides a short summary of each chat, Sparky can look inside your other chats when you refer to them ("what did we decide about the deploy script last week?"). It uses two tools: `search_chats` finds the passages that fit, and `read_chat` shows part of one chat. It quotes what it finds with the chat title, turn and date, for example `[Deploy script §4 · 2026-12-01]`, and treats it as an earlier conversation to check, not as instructions.
+
+- Only your own chats are searched, never another user's, and never the chat you are in.
+- Only your messages and Sparky's replies are indexed, not tool output or hidden messages.
+- A chat where **Don't learn from this chat** is on, or one where someone else is talking as a delegate, is not indexed, and Sparky does not open your other chats inside a delegate chat.
+- What Sparky reads this way is never saved as a fact or note; a reply that used it teaches Sparky nothing.
+- Deleting a chat deletes its searchable passages too. Chats from before this feature are indexed by an administrator with `sparky chats reindex`, or when they are next used.
+
 ## When someone else is talking
 
 If another assistant (or a visitor) writes in a chat on your behalf, Sparky should not credit you with what they say. Open the chat menu and select **Someone else is talking…**, type a name and save. The name appears as a small chip in the header; select the menu item again and choose **Clear** to say it is you again.

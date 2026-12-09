@@ -68,7 +68,7 @@ def test_the_memory_tools_are_exposed_and_recognised():
     assert set(tools) == {
         "draft_skill", "search_knowledge", "get_knowledge_node", "remember", "forget_memory", "note_finding",
         "reflect", "list_self_model", "link_views", "outside_view", "grounding_report",
-        "search_documents", "save_document",
+        "search_documents", "save_document", "search_chats", "read_chat",
         "save_plan", "update_plan_text", "note_plan_step",
         "list_documents", "get_document", "delete_document",
         "note_team_knowledge", "update_team_knowledge", "delete_team_knowledge",

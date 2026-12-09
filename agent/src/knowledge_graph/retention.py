@@ -128,6 +128,7 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
     result["grounding_deleted"] = 0
     result["generated_documents_deleted"] = 0
     result["chat_uploads_deleted"] = 0
+    result["chat_passages_deleted"] = 0
     if _postgres_configured():
         try:
             from database.database import get_database_manager
@@ -188,6 +189,8 @@ async def purge_chat(chat_id: str, user_id: Optional[str] = None) -> Dict[str, A
             kg = KGStore(db_manager)
             # Documents Sparky wrote in this chat and the user never reviewed go with it
             # (reviewed ones are the user's now and stay), with their original files.
+            # The passages of the chat that search_chats reads go with it.
+            result["chat_passages_deleted"] = await kg.delete_chat_passages(chat_id)
             gone_docs = await kg.delete_generated_documents_for_chat(chat_id)
             result["generated_documents_deleted"] = len(gone_docs)
             # Files attached in this chat and not kept go too, unless another chat attached
@@ -306,6 +309,7 @@ async def purge_user(user_id: str, chat_ids: Iterable[str]) -> Dict[str, Any]:
             # what they shared with a team stays with the team (rows and original files)
             team_hashes = await kg.team_doc_hashes_for_user(user_id)
             result["document_nodes_deleted"] = await kg.delete_documents_for_user(user_id)
+            result["chat_passages_deleted"] = await kg.delete_chat_passages_for_user(user_id)
             result["document_collections_deleted"] = await kg.delete_collections_for_user(user_id)
             from knowledge_graph import document_files
 

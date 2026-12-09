@@ -765,11 +765,14 @@ def _assistant_turn_is_local(messages: Sequence[Any], index: int) -> bool:
             # Findings are tool-derived: a tool result that shows one (search,
             # node read, forget) makes the turn's text unusable as a conversation
             # note, or a restated finding would be laundered into one.
+            from knowledge_graph.chat_index import output_shows_chat
             from knowledge_graph.documents import output_shows_document
             from knowledge_graph.findings import output_shows_finding
 
-            if output_shows_finding(_message_text(m)) or output_shows_document(
-                _message_text(m)
+            if (
+                output_shows_finding(_message_text(m))
+                or output_shows_document(_message_text(m))
+                or output_shows_chat(_message_text(m))
             ):
                 return False
         elif role == "human":
@@ -785,6 +788,7 @@ def _messages_all_local(messages: Sequence[Any]) -> bool:
     ``messages`` (web fetch or search, a user MCP tool, a sub-agent, the shell...) and
     no tool result shows a finding. Fails closed: a tool call or result whose name
     cannot be read counts as not local."""
+    from knowledge_graph.chat_index import output_shows_chat
     from knowledge_graph.documents import output_shows_document
     from knowledge_graph.findings import output_shows_finding
 
@@ -801,8 +805,10 @@ def _messages_all_local(messages: Sequence[Any]) -> bool:
                     name = m.get("name")
                 if not isinstance(name, str) or name not in CONVERSATION_SAFE_TOOLS:
                     return False
-                if output_shows_finding(_message_text(m)) or output_shows_document(
-                    _message_text(m)
+                if (
+                    output_shows_finding(_message_text(m))
+                    or output_shows_document(_message_text(m))
+                    or output_shows_chat(_message_text(m))
                 ):
                     return False
         return True
@@ -1519,8 +1525,31 @@ class GraphCompiler:
             )
         if status == "compiled":
             await self._publish_compile_changes(redis, user_id, result)
+        if status in ("compiled", "skipped") and mode != "research" and user_id:
+            await self._index_chat(thread_id, user_id)
         self._log_result(thread_id, checkpoint_id, mode, user_id, result, started)
         return result
+
+    async def _index_chat(self, thread_id: str, user_id: str) -> None:
+        """Index the chat's new turns for ``search_chats`` / ``read_chat`` (see
+        ``chat_index``). Cheap and idempotent; a failure is logged and never fails the
+        compile."""
+        if ":task:" in str(thread_id) or getattr(self.store, "chat_owner_info", None) is None:
+            return
+        try:
+            from knowledge_graph.chat_index import index_chat
+
+            result = await asyncio.wait_for(
+                index_chat(self.store, thread_id, self.embedder, user_id=user_id),
+                _embed_timeout() * 4,
+            )
+            if result.get("status") == "indexed":
+                logger.info(
+                    "kg chat index thread=%s turns=%d passages=%d",
+                    thread_id, result.get("turns", 0), result.get("passages", 0),
+                )
+        except Exception:
+            logger.warning("kg chat index failed thread=%s", thread_id, exc_info=True)
 
     async def _chat_speaker(self, thread_id: str) -> Optional[str]:
         """Who drives the chat when it is not the owner. Errors propagate so a

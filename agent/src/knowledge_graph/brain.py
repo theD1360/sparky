@@ -264,8 +264,9 @@ def _scope_predicate(
             f"AND ({p}user_id IS NULL OR {p}user_id = :user_id OR {p}team_id IN "
             f"(SELECT tm.team_id FROM team_members tm WHERE tm.user_id = :user_id)) "
             # uploaded documents and their chunks are searched with search_documents
-            # only: never drawn on the map (a file is thousands of rows)
-            f"AND {p}node_type NOT IN ('document', 'doc_chunk'))"
+            # only: never drawn on the map (a file is thousands of rows); passages of
+            # past chats (search_chats) likewise
+            f"AND {p}node_type NOT IN ('document', 'doc_chunk', 'chat_chunk'))"
         )
     if "persona" in namespaces:
         parts.append(

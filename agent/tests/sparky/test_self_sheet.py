@@ -92,7 +92,7 @@ def test_concurrent_renders_agree_and_restore_the_environment(sheet):
 
 
 def test_sheet_shape(sheet):
-    assert sheet.count("\n") < 210
+    assert sheet.count("\n") < 216
     for heading in (
         "## What I am", "## My tools", "## My memory", "## My self-model",
         "## Clean and local", "## Approvals and permissions", "## What I cannot do",
@@ -303,7 +303,7 @@ def test_sheet_leaves_out_every_similarity_and_merge_threshold(sheet):
     for line in rest.splitlines():
         if re.search(r"\bmerg", line):
             assert line.startswith(
-                ("  - `finding`", "  - `document`", "  - `doc_chunk`", "| `remember`")
+                ("  - `finding`", "  - `document`", "  - `doc_chunk`", "  - `chat_chunk`", "| `remember`")
             ), line
     for env in re.findall(r"`(SPARKY_[A-Z_]+)`", sheet):
         assert not re.search(r"SIM|THRESH|DUP|MERGE|JUDGE", env), env

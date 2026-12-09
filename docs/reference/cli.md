@@ -146,6 +146,12 @@ Generated documentation. Needs no database or network.
 |---|---|---|
 | `documents reextract` | `--user ID`, `--ext .pdf`, `--dry-run` | Rebuilds the passages of stored documents from their original files (after text extraction improves). The document keeps its id, so collections, team sharing and Brain links stay. Prints one line per document with the old and new passage count. Skips documents without a stored original, plans, generated documents and images. `--dry-run` parses and counts but writes nothing. |
 
+## `sparky chats`
+
+| Command | Options | What it does |
+|---|---|---|
+| `chats reindex` | `--user ID`, `--chat ID`, `--dry-run` | Rebuilds the passages `search_chats` and `read_chat` read from the stored chats (new turns are indexed when a chat is compiled, so this is for backfilling older chats or after changing the embedding model). Prints one line per chat with its turns and passages. Skips delegate chats and chats with learning turned off. `--dry-run` counts but writes nothing. |
+
 ## Single commands
 
 | Command | Purpose |

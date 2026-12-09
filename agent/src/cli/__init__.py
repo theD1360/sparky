@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from sparky.logging_config import setup_logging
 from cli.agent import agent
 from cli.chat import chat
+from cli.chats import chats
 from cli.client import client
 from cli.db import db
 from cli.docs import docs
@@ -28,6 +29,7 @@ app = typer.Typer(
 
 # Add command groups
 app.add_typer(chat, name="chat")
+app.add_typer(chats, name="chats")
 app.add_typer(client, name="client")
 app.add_typer(agent, name="agent")
 app.add_typer(db, name="db")

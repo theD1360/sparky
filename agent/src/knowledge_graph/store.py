@@ -23,6 +23,7 @@ from knowledge_graph import claims as _claims
 from knowledge_graph import document_catalog as _document_catalog
 from knowledge_graph import kg_types as _kg_types
 from knowledge_graph import relevance as _relevance
+from knowledge_graph.chat_store import ChatPassagesMixin
 from knowledge_graph.team_notes import TeamNotesMixin
 from knowledge_graph.summaries import adds_information
 from knowledge_graph.schema import (
@@ -379,7 +380,7 @@ class CollectionNameTaken(ValueError):
     """The user already has a document collection with this name."""
 
 
-class KGStore(TeamNotesMixin):
+class KGStore(TeamNotesMixin, ChatPassagesMixin):
     """Persistence operations for kg_nodes and kg_edges."""
 
     def __init__(self, db_manager: Any, redis_client: Any = None):
@@ -1168,7 +1169,7 @@ class KGStore(TeamNotesMixin):
             JOIN kg_nodes t ON t.id = e.target_id
             WHERE e.relation = '{ABOUT_RELATION}' AND e.target_id = ANY(:ids)
               AND n.node_type NOT IN ('{ENTITY_NODE_TYPE}', 'user', 'episode', 'proposal',
-                                      'document', 'doc_chunk')
+                                      'document', 'doc_chunk', 'chat_chunk')
               AND {note_scope} AND {ent_scope}
             ORDER BY relevance DESC, e.last_reinforced_at DESC, n.id
             """
@@ -4465,7 +4466,7 @@ class KGStore(TeamNotesMixin):
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM kg_nodes
             WHERE namespace = CAST('domain' AS kg_namespace)
-              AND node_type NOT IN ('entity', 'finding', 'document', 'doc_chunk')
+              AND node_type NOT IN ('entity', 'finding', 'document', 'doc_chunk', 'chat_chunk')
               AND {scope}
               {origin_sql}
               AND (COALESCE(provenance->>'origin', '') <> 'conversation'
@@ -4512,7 +4513,7 @@ class KGStore(TeamNotesMixin):
                     SELECT {_relevance.relevance_sql("u", "a", "n")} AS relevance
                 ) rel
                 WHERE {neighbor_scope}
-                  AND n.node_type NOT IN ('finding', 'document', 'doc_chunk')
+                  AND n.node_type NOT IN ('finding', 'document', 'doc_chunk', 'chat_chunk')
                   AND rel.relevance >= :min_relevance
             ) ranked
             WHERE rn <= 5
