@@ -22,6 +22,8 @@ Some items are diamonds. A diamond is a **thing**: a person, project, organizati
 
 Lines are of two kinds. A solid line is a relation Sparky recorded, such as "supports" or "depends on". A faint line joins items with similar meaning; it is what ties Sparky's views of itself together into one cluster. A view that is about a thing you share with Sparky, such as a project, also has a solid **about** line to that thing. Switch faint lines off with **Similar links**.
 
+Turn on **Show documents** to add your documents to the map as cubes: your personal ones and those of teams you belong to (see [Team documents](documents.md#team-documents)). A team document shows the team name in its details. Faint lines join a document to the notes and other documents closest in meaning, measured from its first passage. The map never shows a document's text or passages. If you leave a team, its documents and their lines disappear from your map at once.
+
 Private notes appear in the Knowledge group. They are the items there with no **Sources** list in the details panel, because they came from a conversation rather than a web page. The API marks them `origin: "conversation"`, but the page does not show that label.
 
 ![The details panel for a note about a person, with Pending, its connections and Forget](../assets/screenshots/brain-detail.png)

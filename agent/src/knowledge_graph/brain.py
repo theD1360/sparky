@@ -18,13 +18,18 @@ Visibility (one rule set, enforced here and nowhere else)
       one of the caller's entities and the computed ``similar`` links connect them
       like any other cluster.
     * ``document`` nodes (uploaded files): never drawn by default. With
-      ``include_documents=true`` (graph and node detail) the caller's OWN documents
-      appear as plain nodes (label = filename, summary = a one-line meta such as
-      "6 passages · Unsorted", no edges, no similar links, at most
-      ``DOCUMENTS_MAX`` of them, exempt from the score-based limit). ``doc_chunk``
-      passages and other users' documents are never shown, and passage text never
-      leaves the store. The node detail of a document adds a ``document`` object.
-      Responses with documents bypass the Redis cache (uploads do not bump it).
+      ``include_documents=true`` (graph and node detail) the documents the caller may
+      read appear as plain nodes: their own personal ones and those in a collection of
+      a team they CURRENTLY belong to (``store.doc_visible_sql``, checked on every
+      request, so a member who leaves stops seeing them). Label = filename, summary = a
+      one-line meta such as "6 passages · Underwriting / Rate Sheets", at most
+      ``DOCUMENTS_MAX`` of them, exempt from the score-based limit. They have no stored
+      edges on the map, but computed ``similar`` links (from the document row's
+      embedding, its first passage) join them to other visible nodes and to each other,
+      in the graph and in the node detail. ``doc_chunk`` passages and documents the
+      caller may not read are never shown, and passage text never leaves the store.
+      The node detail of a document adds a ``document`` object. Responses with
+      documents bypass the Redis cache (uploads do not bump it).
     Edges and ``similar`` links only connect two visible nodes, so nothing about
     another user's persona can leak through them. Provenance, user ids, thread
     ids and quotes never leave this module.
@@ -79,7 +84,7 @@ from knowledge_graph.schema import (
     PERSONA_NODE_TYPES,
 )
 from knowledge_graph.self_model import SELF_LINK_RELATIONS, SELF_NAMESPACE
-from knowledge_graph.store import EDGE_WEIGHT_MAX, persona_min_evidence
+from knowledge_graph.store import EDGE_WEIGHT_MAX, doc_visible_sql, persona_min_evidence
 
 try:  # numpy is a transitive dependency of the stack; keep a fallback anyway
     import numpy as np
@@ -307,6 +312,20 @@ def _scored_cte(namespaces: Sequence[str], include_episodes: bool = False) -> Op
 
 # -- documents (opt-in, include_documents) ---------------------------------------------
 
+def _doc_scope(alias: str = "") -> str:
+    """SQL condition: the row (columns prefixed ``alias.``) is a current document the
+    caller (``:user_id``) may read: their own personal one, or one in a collection of a
+    team they belong to now. Never a passage, an old version or a proposed edit."""
+    p = f"{alias}." if alias else ""
+    return (
+        f"({p}namespace = CAST('domain' AS kg_namespace) AND {p}node_type = 'document' "
+        f"AND {doc_visible_sql(p)} "
+        f"AND COALESCE({p}provenance->>'superseded_by', '') = '' "
+        f"AND COALESCE({p}provenance->>'proposed_for', '') = '')"
+    )
+
+
+
 _DOC_SQL = """
     SELECT id, label AS filename, created_at, updated_at,
            COALESCE((provenance->>'chunks')::int, 0) AS chunks,
@@ -319,13 +338,14 @@ _DOC_SQL = """
            CASE WHEN provenance->>'source' = 'chat_upload'
                 THEN COALESCE((provenance->>'kept')::boolean, false) END AS kept,
            NULLIF(provenance->>'collection_id', '') AS collection_id,
-           provenance->>'ext' AS ext
+           provenance->>'ext' AS ext,
+           (SELECT tc.team_id FROM document_collections tc
+            WHERE CAST(tc.id AS text) = kg_nodes.provenance->>'collection_id') AS team_id,
+           (SELECT t.name FROM document_collections tc JOIN teams t ON t.id = tc.team_id
+            WHERE CAST(tc.id AS text) = kg_nodes.provenance->>'collection_id') AS team_name
     FROM kg_nodes
-    WHERE namespace = CAST('domain' AS kg_namespace)
-      AND user_id = :user_id AND node_type = 'document'
-      AND COALESCE(provenance->>'superseded_by', '') = ''
-      AND COALESCE(provenance->>'proposed_for', '') = ''
-"""
+    WHERE """ + _doc_scope()
+
 
 
 def _documents_cap() -> int:
@@ -338,14 +358,24 @@ def _documents_cap() -> int:
 
 
 async def _collection_names(store: Any, user_id: str) -> Dict[str, str]:
+    """Names of the collections the caller can read: their personal ones, and those of
+    the teams they belong to as ``Team / Name``."""
     async with store.session() as s:
         rows = (
             await s.execute(
-                text("SELECT id, name FROM document_collections WHERE user_id = :user_id"),
+                text(
+                    "SELECT c.id, c.name, t.name AS team_name FROM document_collections c "
+                    "LEFT JOIN teams t ON t.id = c.team_id "
+                    "WHERE (c.team_id IS NULL AND c.user_id = :user_id) OR c.team_id IN "
+                    "(SELECT tm.team_id FROM team_members tm WHERE tm.user_id = :user_id)"
+                ),
                 {"user_id": user_id},
             )
         ).mappings().all()
-    return {str(r["id"]): r["name"] for r in rows}
+    return {
+        str(r["id"]): (f"{r['team_name']} / {r['name']}" if r["team_name"] else r["name"])
+        for r in rows
+    }
 
 
 def _document_summary(r: Dict[str, Any], collection_name: str) -> str:
@@ -372,6 +402,8 @@ def _document_object(r: Dict[str, Any], collection_name: str) -> Dict[str, Any]:
         "chat_id": r["chat_id"],
         "uploaded_at": str(r["uploaded_at"] or ""),
         "ext": r["ext"],
+        "team_id": r.get("team_id"),
+        "team_name": r.get("team_name") or None,
     }
 
 
@@ -389,14 +421,16 @@ def _document_node(r: Dict[str, Any], collection_name: str) -> Dict[str, Any]:
         "degree": 0,
         "weight": DOCUMENT_WEIGHT,
         "rank": 0.0,
+        **({"team_id": r["team_id"], "team_name": r.get("team_name") or ""} if r.get("team_id") else {}),
     }
 
 
 async def _load_documents(
     store: Any, user_id: str, doc_id: Optional[uuid.UUID] = None
 ) -> List[Tuple[Dict[str, Any], str]]:
-    """The caller's OWN documents (never chunks, never anyone else's) with the name
-    of their collection; one document when ``doc_id`` is given."""
+    """The documents the caller may read (``_doc_scope``: their own personal ones and
+    their current teams'; never chunks) with the name of their collection; one document
+    when ``doc_id`` is given."""
     sql = _DOC_SQL + (" AND id = :id" if doc_id else "") + (
         " ORDER BY created_at DESC, id" + ("" if doc_id else " LIMIT :lim")
     )
@@ -883,17 +917,14 @@ async def build_graph(
         (n for i, n in nodes.items() if i not in doc_ids), key=lambda n: (-n["rank"], n["id"])
     )
     kept = {n["id"]: n for n in ranked[:limit]}
-    kept.update({i: nodes[i] for i in doc_ids})  # documents are exempt from the limit
+    # documents are exempt from the limit; they get computed similar links like any node
+    kept.update({i: nodes[i] for i in doc_ids})
     truncated = total > len(kept)
     kept_edges = [e for e in edges if e["source"] in kept and e["target"] in kept]
     embeddings = await load_embeddings(store, list(kept))
     laid = await asyncio.to_thread(
         _layout_and_links, kept, kept_edges, embeddings, sim_threshold()
     )
-    if doc_ids:  # a document is never linked: no edges, no computed similarity
-        laid["links"] = [
-            l for l in laid["links"] if l["source"] not in doc_ids and l["target"] not in doc_ids
-        ]
     ordered = sorted(kept.values(), key=lambda n: (-n["weight"], n["id"]))
     by_ns = {ns: 0 for ns in namespaces}
     by_type: Dict[str, int] = {}
@@ -998,6 +1029,64 @@ def can_forget(node: Dict[str, Any], admin: bool) -> bool:
     return False
 
 
+async def _similar_neighbors(
+    store: Any, user_id: str, node_id: uuid.UUID, scope: str, self_ids: List[uuid.UUID],
+    skip: set, room: int,
+) -> List[Dict[str, Any]]:
+    """Up to ``room`` nearest visible nodes (``scope`` or a self id) by embedding, at or above
+    the similarity threshold, skipping ``skip`` (already linked by an edge)."""
+    if room <= 0:
+        return []
+    sql = text(
+        f"""
+        SELECT n.id, CAST(n.namespace AS text) AS ns, n.node_type, n.label,
+               n.provenance->'subject'->>'name' AS subject_name,
+               1 - (n.embedding <=> t.embedding) AS sim
+        FROM kg_nodes n,
+             (SELECT embedding FROM kg_nodes WHERE id = :id) t
+        WHERE n.id <> :id AND n.embedding IS NOT NULL AND t.embedding IS NOT NULL
+          AND (({scope}) OR n.id = ANY(:self_ids))
+        ORDER BY n.embedding <=> t.embedding
+        LIMIT :lim
+        """
+    )
+    async with store.session() as s:
+        rows = (
+            await s.execute(
+                sql,
+                {"id": node_id, "user_id": user_id, "self_ids": self_ids, "lim": room + len(skip) + 1},
+            )
+        ).mappings().all()
+    threshold = sim_threshold()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        other = str(r["id"])
+        sim = float(r["sim"])
+        if other in skip or sim < threshold - 1e-6:
+            continue
+        out.append(
+            {
+                "id": other,
+                "label": (
+                    f"{_clip(r['subject_name'], 80)}: {r['label'] or ''}"
+                    if r["ns"] == "persona" and r["subject_name"]
+                    else _label(r["ns"], r["node_type"], r["label"])
+                ),
+                "namespace": r["ns"],
+                "type": r["node_type"],
+                "kind": "similar",
+                "relation": "",
+                "direction": "none",
+                "weight": _unit(_relevance.similar_relevance(sim)),
+                "relevance": _unit(_relevance.similar_relevance(sim)),
+                "similarity": _unit(sim),
+            }
+        )
+        if len(out) >= room:
+            break
+    return out
+
+
 async def get_node_detail(
     store: Any, user_id: str, admin: bool, node_id: str, include_episodes: bool = False,
     include_documents: bool = False,
@@ -1013,20 +1102,25 @@ async def get_node_detail(
     except ValueError:
         return None
     me = str(parsed)
+    selfs = await _visible_self(store, user_id)
+    scope = _scope_predicate(("domain", "persona"), "n", include_episodes)
     if include_documents:
+        # visible documents are similar-neighbour candidates too, as on the map
+        scope = f"({scope}) OR {_doc_scope('n')}"
         found = await _load_documents(store, user_id, parsed)
-        if found:  # the caller's own document: no neighbours, no passage text
+        if found:  # a document the caller may read: similar neighbours, no passage text
             r, coll = found[0]
             node = _document_node(r, coll)
             public = _public_node(node, None)
             public["created_at"] = _iso(node["created_at"])
             public["sources"] = []
+            neighbors = await _similar_neighbors(
+                store, user_id, parsed, scope, _uuid_list(list(selfs)), set(), MAX_NEIGHBORS
+            )
             return {
-                "node": public, "neighbors": [], "can_forget": False,
+                "node": public, "neighbors": neighbors, "can_forget": False,
                 "document": _document_object(r, coll),
             }
-    selfs = await _visible_self(store, user_id)
-    scope = _scope_predicate(("domain", "persona"), "n", include_episodes)
     node: Optional[Dict[str, Any]] = None
     prov: Any = None
     if me in selfs:
@@ -1147,59 +1241,9 @@ async def get_node_detail(
         )
     cap = MAX_ENTITY_NEIGHBORS if node.get("kind") else MAX_NEIGHBORS
     out = out[:cap]
-    room = cap - len(out)
-    if room > 0:
-        sql = text(
-            f"""
-            SELECT n.id, CAST(n.namespace AS text) AS ns, n.node_type, n.label,
-                   n.provenance->'subject'->>'name' AS subject_name,
-                   1 - (n.embedding <=> t.embedding) AS sim
-            FROM kg_nodes n,
-                 (SELECT embedding FROM kg_nodes WHERE id = :id) t
-            WHERE n.id <> :id AND n.embedding IS NOT NULL AND t.embedding IS NOT NULL
-              AND (({scope}) OR n.id = ANY(:self_ids))
-            ORDER BY n.embedding <=> t.embedding
-            LIMIT :lim
-            """
-        )
-        async with store.session() as s:
-            rows = (
-                await s.execute(
-                    sql,
-                    {
-                        "id": parsed,
-                        "user_id": user_id,
-                        "self_ids": self_ids,
-                        "lim": room + len(linked) + 1,
-                    },
-                )
-            ).mappings().all()
-        threshold = sim_threshold()
-        for r in rows:
-            other = str(r["id"])
-            sim = float(r["sim"])
-            if other in linked or sim < threshold - 1e-6:
-                continue
-            out.append(
-                {
-                    "id": other,
-                    "label": (
-                        f"{_clip(r['subject_name'], 80)}: {r['label'] or ''}"
-                        if r["ns"] == "persona" and r["subject_name"]
-                        else _label(r["ns"], r["node_type"], r["label"])
-                    ),
-                    "namespace": r["ns"],
-                    "type": r["node_type"],
-                    "kind": "similar",
-                    "relation": "",
-                    "direction": "none",
-                    "weight": _unit(_relevance.similar_relevance(sim)),
-                    "relevance": _unit(_relevance.similar_relevance(sim)),
-                    "similarity": _unit(sim),
-                }
-            )
-            if len(out) >= cap:
-                break
+    out += await _similar_neighbors(
+        store, user_id, parsed, scope, self_ids, linked, cap - len(out)
+    )
     if node["namespace"] == "persona" and node["type"] != "user":
         node["active"] = node["evidence"] >= persona_min_evidence()
     node["weight"] = await _relative_weight(store, user_id, selfs, node, include_episodes)

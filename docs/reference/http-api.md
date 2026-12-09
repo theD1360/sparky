@@ -137,8 +137,8 @@ There is no endpoint that starts a run: a plan runs in a chat, from `/execute-pl
 
 | Method and path | Auth | Purpose |
 |-----------------|------|---------|
-| `GET /api/brain/graph?namespaces=domain,persona,self&limit=1500&include_episodes=false` | token | `{nodes, links, stats, generated_at}`. `limit` is clamped to 1 to 5000. `400` for an unknown namespace. |
-| `GET /api/brain/node/{id}` | token | `{node, neighbors, can_forget}`. `404` if unknown or not visible to you. |
+| `GET /api/brain/graph?namespaces=domain,persona,self&limit=1500&include_episodes=false&include_documents=false` | token | `{nodes, links, stats, generated_at}`. `limit` is clamped to 1 to 5000. `400` for an unknown namespace. `include_documents=true` adds the documents you can read (your personal ones and your current teams', with `team_id`/`team_name`) as `document` nodes, outside `limit`, with computed `similar` links; never passages or text. |
+| `GET /api/brain/node/{id}` | token | `{node, neighbors, can_forget}`. `404` if unknown or not visible to you. With `include_documents=true` a document you can read resolves too (adding a `document` object, its similar neighbours in `neighbors`), and readable documents count as similar neighbours of other nodes. |
 | `DELETE /api/brain/node/{id}` | token | Forget an item. `204`, allowed when `can_forget` is true. |
 | `GET /api/self-model` | token | Your own self-model items, `{active, pending}`, each with its id, type, label, summary and evidence count. Never another user's. |
 | `DELETE /api/self-model/{id}` | token | Remove one of your own self-model items. `404` for anyone else's. |

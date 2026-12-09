@@ -37,6 +37,7 @@ A team can keep a shared library. When you belong to a team, its collections app
 - Adding, moving, changing or deleting them needs the **team.documents.write** permission. Without it the team's collections are read-only for you.
 - When you create a collection, choose **Personal** or one of your teams.
 - Moving one of your documents into a team collection shares it with the whole team. The page asks you to confirm. Only the person who uploaded a team document can move it back to a personal collection.
+- A team's documents also appear on the [Brain map](brain.md#what-the-map-shows) of every member when **Show documents** is on, with faint lines to related notes. Their text never does.
 - Access follows membership. If you leave or are removed, you stop seeing the team's documents at once, including ones you uploaded. Deleting a team deletes its collections, documents and original files; the confirmation shows the counts.
 - Plans and chat attachments stay personal. Sparky can save a document into a team collection only when you hold the write permission, and never from a delegated chat.
 

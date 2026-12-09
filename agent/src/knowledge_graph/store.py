@@ -148,6 +148,10 @@ def _doc_visible(p: str = "") -> str:
     )
 
 
+
+# public name for readers outside the store (the Brain map)
+doc_visible_sql = _doc_visible
+
 # coarse chunk filter (the exact check is the document EXISTS of ``_DOC_IN_COLLECTION``): the
 # chunk is the caller's, or belongs to a document in one of their teams' collections
 _CHUNK_OWNER = (

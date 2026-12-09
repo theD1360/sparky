@@ -715,7 +715,7 @@ async def test_documents_and_chunks_are_off_the_map_by_default(store, docs):
     assert "document" not in body["stats"]["by_type"] and "doc_chunk" not in body["stats"]["by_type"]
 
 
-async def test_include_documents_adds_only_own_documents_without_links(store, docs):
+async def test_include_documents_adds_only_readable_documents(store, docs):
     body = await brain.build_graph(store, A, False, ALL, 1500, include_documents=True)
     got = {n["id"]: n for n in doc_nodes(body)}
     assert set(got) == {docs.filed, docs.gen, docs.att}
@@ -724,8 +724,8 @@ async def test_include_documents_adds_only_own_documents_without_links(store, do
     assert (f["namespace"], f["label"], f["summary"]) == ("domain", "plan.md", "6 passages · Artifacts")
     assert got[docs.gen]["summary"] == "1 passage · Unsorted · written by Sparky, unreviewed"
     assert got[docs.att]["summary"] == "2 passages · Unsorted · chat attachment, not kept"
-    assert not any(docs.filed in (l["source"], l["target"]) or docs.gen in (l["source"], l["target"])
-                   for l in body["links"])
+    visible = ids_of(body)
+    assert all(l["source"] in visible and l["target"] in visible for l in body["links"])
     assert body["stats"]["by_type"]["document"] == 3
     assert body["stats"]["nodes"] == len(body["nodes"])
     other = await brain.build_graph(store, B, False, ALL, 1500, include_documents=True)
@@ -764,6 +764,7 @@ async def test_document_node_detail_needs_the_flag_and_the_owner(api, docs, worl
         "collection_id": docs.coll, "collection_name": "Artifacts", "source": "uploaded",
         "reviewed": None, "kept": None, "chat_id": None,
         "uploaded_at": "2026-01-02T03:04:05+00:00", "ext": "md",
+        "team_id": None, "team_name": None,
     }
     gen = (await api.get(f"/api/brain/node/{docs.gen}?include_documents=true")).json()["document"]
     assert (gen["collection_name"], gen["reviewed"], gen["chat_id"]) == ("Unsorted", False, "c1")
@@ -774,3 +775,80 @@ async def test_document_node_detail_needs_the_flag_and_the_owner(api, docs, worl
     assert plain.status_code == 200 and "document" not in plain.json()
     api.as_user(B)
     assert (await api.get(f"/api/brain/node/{docs.filed}?include_documents=true")).status_code == 404
+
+
+async def test_a_document_gets_similar_links_on_the_map_and_in_its_detail(store, docs, world):
+    # same embedding as the visible concept "Alpha" (d1): a computed similar link joins them
+    near = await add_private(store, "domain", "document", "alpha.md", unit(0), user=A,
+                             prov={"chunks": 1, "source": "uploaded"})
+    body = await brain.build_graph(store, A, False, ALL, 1500, include_documents=True)
+    assert frozenset((near, world.d1)) in link_pairs(body, "similar")
+    detail = await brain.get_node_detail(store, A, False, near, include_documents=True)
+    assert world.d1 in {n["id"] for n in detail["neighbors"] if n["kind"] == "similar"}
+    assert "passage" not in json.dumps(detail["neighbors"])  # labels only, never passage text
+    # and the concept lists the document as a neighbour only when documents are asked for
+    d1_docs = await brain.get_node_detail(store, A, False, world.d1, include_documents=True)
+    assert near in {n["id"] for n in d1_docs["neighbors"]}
+    d1_plain = await brain.get_node_detail(store, A, False, world.d1)
+    assert near not in {n["id"] for n in d1_plain["neighbors"]}
+    # another user's document is never a neighbour
+    theirs = await add_private(store, "domain", "document", "theirs.md", unit(0), user=B,
+                               prov={"chunks": 1, "source": "uploaded"})
+    d1_again = await brain.get_node_detail(store, A, False, world.d1, include_documents=True)
+    assert theirs not in {n["id"] for n in d1_again["neighbors"]}
+    assert theirs not in ids_of(await brain.build_graph(store, A, False, ALL, 1500, include_documents=True))
+
+
+@pytest_asyncio.fixture
+async def team_doc(store, docs, db_manager):
+    """Team 'Eng' (A and B members) with a collection 'Specs' holding B's document."""
+    team, coll = str(uuid.uuid4()), uuid.uuid4()
+    async with db_manager.get_session() as s:
+        await s.execute(text("INSERT INTO teams (id, name, slug) VALUES (:i, 'Eng', :i)"), {"i": team})
+        member = (await s.execute(text("SELECT id FROM roles WHERE scope='team' AND name='member'"))).scalar_one()
+        for uid in (A, B):
+            await s.execute(text("INSERT INTO team_members (team_id, user_id, role_id) VALUES (:t, :u, :r)"),
+                            {"t": team, "u": uid, "r": member})
+        await s.execute(
+            text("INSERT INTO document_collections (id, user_id, name, team_id) VALUES (:i, :u, 'Specs', :t)"),
+            {"i": coll, "u": B, "t": team},
+        )
+    doc = await add_private(store, "domain", "document", "spec.md", unit(0), user=B,
+                            prov={"chunks": 4, "source": "uploaded", "collection_id": str(coll)})
+    try:
+        yield SimpleNamespace(team=team, coll=str(coll), doc=doc)
+    finally:
+        async with db_manager.get_session() as s:
+            await s.execute(text("DELETE FROM teams WHERE id = :t"), {"t": team})
+
+
+async def leave(db_manager, team, user):
+    async with db_manager.get_session() as s:
+        await s.execute(text("DELETE FROM team_members WHERE team_id = :t AND user_id = :u"),
+                        {"t": team, "u": user})
+
+
+async def test_team_members_see_a_teams_documents_until_they_leave(store, world, team_doc, db_manager):
+    body = await brain.build_graph(store, A, False, ALL, 1500, include_documents=True)
+    got = {n["id"]: n for n in doc_nodes(body)}
+    assert team_doc.doc in got  # uploaded by B, read by A through the team
+    assert got[team_doc.doc]["summary"] == "4 passages · Eng / Specs"
+    assert (got[team_doc.doc]["team_id"], got[team_doc.doc]["team_name"]) == (team_doc.team, "Eng")
+    assert frozenset((team_doc.doc, world.d1)) in link_pairs(body, "similar")
+    detail = await brain.get_node_detail(store, A, False, team_doc.doc, include_documents=True)
+    assert detail["document"]["collection_name"] == "Eng / Specs"
+    assert detail["document"]["team_name"] == "Eng"
+
+    await leave(db_manager, team_doc.team, A)
+    after = await brain.build_graph(store, A, False, ALL, 1500, include_documents=True)
+    assert team_doc.doc not in ids_of(after)
+    assert not any(team_doc.doc in (l["source"], l["target"]) for l in after["links"])
+    assert await brain.get_node_detail(store, A, False, team_doc.doc, include_documents=True) is None
+    d1 = await brain.get_node_detail(store, A, False, world.d1, include_documents=True)
+    assert team_doc.doc not in {n["id"] for n in d1["neighbors"]}
+
+
+async def test_an_uploader_who_leaves_the_team_no_longer_sees_what_they_shared(store, world, team_doc, db_manager):
+    assert team_doc.doc in ids_of(await brain.build_graph(store, B, False, ALL, 1500, include_documents=True))
+    await leave(db_manager, team_doc.team, B)
+    assert team_doc.doc not in ids_of(await brain.build_graph(store, B, False, ALL, 1500, include_documents=True))

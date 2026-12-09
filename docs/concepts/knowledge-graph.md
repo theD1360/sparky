@@ -33,7 +33,7 @@ extractor output. The `self` namespace has the registry relation `ABOUT`, writte
 | `domain` | `proposal` | no | no | - | a generated hypothesis bridging two concepts (gap discovery only) |
 | `domain` | `entity` | no | no | - | a person, project, organisation, product, system, place or file the notes are about (written by the compiler; private to one user unless it comes from cited knowledge) |
 | `domain` | `finding` | no | no | - | a diagnosis or root cause the agent established with tools, kept privately for one user and unverified (written by note_finding only; never merged, never shown in the per-turn context) |
-| `domain` | `document` | no | no | - | an uploaded file (written by document ingestion only; private to the uploader, never merged, never shown in the per-turn context) |
+| `domain` | `document` | no | no | - | an uploaded file (written by document ingestion only; readable by the uploader, or by the current members of a team whose collection holds it; never merged, never shown in the per-turn context; on the Brain map only with `include_documents`, as a node with computed similar links and no text) |
 | `domain` | `doc_chunk` | no | no | - | one passage of an uploaded document (written by document ingestion only; private to the uploader, never merged, read only by search_documents) |
 | `persona` | `preference` | yes | yes | `PREFERS` | something the user prefers |
 | `persona` | `trait` | yes | yes | `HAS_TRAIT` | a stable characteristic of the user |
@@ -590,6 +590,7 @@ see is a 404, never a 403.
   the caller's visible set; no layout is computed, so `x`, `y`, `z` are 0 there (use the
   graph response for positions). `weight` is relative to the heaviest visible node, as in
   the graph.
+- `include_documents=true` (graph and node detail) adds the documents the caller can read (their own personal ones and those in a collection of a team they belong to now, checked on every request) as `document` nodes outside `limit`. They have no stored edges on the map; computed `similar` links (from the document row's embedding, its first passage) join them to other visible nodes and to each other, and they are similar-neighbour candidates in node details. Passages and text never appear.
 - The persona anchor node (type `user`, stored with the raw user id as its label) is always
   labelled "You" in the graph, the detail and neighbor lists.
 - `DELETE /api/brain/node/{id}` (204) is allowed exactly when `can_forget` is true: the
@@ -1286,6 +1287,7 @@ see is a 404, never a 403.
   the caller's visible set; no layout is computed, so `x`, `y`, `z` are 0 there (use the
   graph response for positions). `weight` is relative to the heaviest visible node, as in
   the graph.
+- `include_documents=true` (graph and node detail) adds the documents the caller can read (their own personal ones and those in a collection of a team they belong to now, checked on every request) as `document` nodes outside `limit`. They have no stored edges on the map; computed `similar` links (from the document row's embedding, its first passage) join them to other visible nodes and to each other, and they are similar-neighbour candidates in node details. Passages and text never appear.
 - The persona anchor node (type `user`, stored with the raw user id as its label) is always
   labelled "You" in the graph, the detail and neighbor lists.
 - `DELETE /api/brain/node/{id}` (204) is allowed exactly when `can_forget` is true: the
