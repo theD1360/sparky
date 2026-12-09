@@ -61,6 +61,8 @@ def save_call(call_id="s1"):
 
 async def gated(monkeypatch, store, *script):
     monkeypatch.setattr("knowledge_graph.recall._default_store", lambda: store)
+    # the agent's own memory tools use the default embedder; CI has no embedding API key
+    monkeypatch.setattr("knowledge_graph.recall._default_embedder", lambda: (lambda q: [0.1]))
     return await build_gated(
         monkeypatch, model=shell_model(*script), every=0,
         toolchain=toolchain_with(build_memory_tools(store=store, embedder=lambda q: [0.1])),
