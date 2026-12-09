@@ -198,11 +198,25 @@ def _check_zip(data: bytes, kind: str) -> None:
         )
 
 
+_SLIDE = re.compile(r"<!--\s*Slide number:\s*(\d+)\s*-->[ \t]*\n+(?:#+[ \t]*(.*)\n)?")
+
+
+def _slide_headings(text: str) -> str:
+    """MarkItDown marks a slide with an HTML comment before its title; make that one
+    heading per slide (``# Slide 2: Changes for Q4``) so a passage starts at a slide."""
+    def heading(m: re.Match) -> str:
+        title = (m.group(2) or "").strip()
+        return f"# Slide {m.group(1)}" + (f": {title}" if title else "") + "\n"
+
+    return _SLIDE.sub(heading, text)
+
+
 def _parse_with_markitdown(data: bytes, ext: str) -> str:
     kind = ext.lstrip(".").upper()
     _check_zip(data, kind)
     try:
-        return _markitdown(data, ext)
+        text = _markitdown(data, ext)
+        return _slide_headings(text) if ext == ".pptx" else text
     except DocumentError:
         raise
     except Exception as e:

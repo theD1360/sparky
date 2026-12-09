@@ -502,7 +502,9 @@ def test_pptx_and_xlsx_become_markdown():
     buf = io.BytesIO()
     deck.save(buf)
     text = D.parse_document("deck.pptx", buf.getvalue())
-    assert "Q3 rate review" in text and "GAP cap rises to $1,000" in text
+    assert "# Slide 1: Q3 rate review" in text and "GAP cap rises to $1,000" in text
+    assert "<!--" not in text
+    assert [c.heading for c in D.chunk_text(text)] == ["Slide 1: Q3 rate review"]
 
     wb = openpyxl.Workbook()
     wb.active.append(["Tier", "Rate"])
