@@ -36,7 +36,10 @@ def client():
         yield object()
 
     app.dependency_overrides[get_db] = _db
-    yield TestClient(app)
+    # these tests check permissions only: the skills routes must not reach a database
+    skills = MagicMock(admin_list=AsyncMock(return_value=[]))
+    with patch("servers.chat.routes.admin._skills_service", new=AsyncMock(return_value=skills)):
+        yield TestClient(app)
     app.dependency_overrides.clear()
 
 

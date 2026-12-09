@@ -247,7 +247,7 @@ Embedding similarity alone missed restatements. One decision worded twice scored
 
 ### Context budget
 
-The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 4.1K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
+The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 6.5K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
 
 The document catalog (the user's collections with counts and up to 40 newest document names, never passage text; `SPARKY_DOCUMENT_CATALOG_TTL_SECONDS`, default 120, is its Redis cache fallback) sits after the self block and is capped at 1500 characters of its own. Names are single-lined, stripped of control characters and backticks and capped at 80 characters, under a header that says they are data. It is cached per user in Redis under a version counter that every store method adding, removing, moving, reviewing or keeping a document bumps. See [Documents](../user-guide/documents.md#what-sparky-sees-of-your-library).
 
@@ -952,7 +952,7 @@ Embedding similarity alone missed restatements. One decision worded twice scored
 
 ### Context budget
 
-The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 4.1K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
+The per-turn context block is capped at `SPARKY_CONTEXT_MAX_BLOCK_CHARS` (11000). Core directives and the runtime lines take about 6.5K and the self block 0.6K plus its items. The persona section gets at most `PERSONA_MAX_CHARS` (2500) rendered, header and tags included. Each retrieved section is guaranteed a floor of whole entries (knowledge 700, conversation notes 400, one episode up to 800). When the budget cannot honor every floor, the least valuable material goes first: persona, then episodes, then conversation notes. Knowledge keeps its floor.
 
 ### The `self` namespace
 
