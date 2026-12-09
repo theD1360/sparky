@@ -61,12 +61,12 @@ def test_a_leading_greeting_is_a_turn_with_no_user_side():
 
 def test_a_short_turn_is_one_passage_and_a_long_one_is_split_and_capped():
     short = C.Turn(1, "q?", "a.")
-    assert C.turn_pieces(short) == ["User: q?\n\nSparky: a."]
+    assert C.turn_pieces(short) == ["You: q?\n\nSparky: a."]
     long_reply = "\n\n".join(f"Paragraph {i} " + "word " * 200 for i in range(60))
     pieces = C.turn_pieces(C.Turn(2, "q?", long_reply))
     assert 1 < len(pieces) <= C.MAX_PARTS_PER_TURN
     assert all(len(p) <= 1900 for p in pieces)
-    assert pieces[0].startswith("User: q?")
+    assert pieces[0].startswith("You: q?")
 
 
 def test_citation_and_title_cleaning():
@@ -141,7 +141,7 @@ async def test_read_by_id_title_fragment_and_episode_id():
     for ref in ("c1", "chat:c1", "certs", "11111111-1111-1111-1111-111111111111"):
         out = await read(ref)
         assert C.CHAT_LABEL in out and "[Gateway certs §1 · 2026-12-01]" in out, ref
-        assert "  > User: How do I rotate" in out and "  > Sparky: Same steps, but on stg-gw." in out
+        assert "  > You: How do I rotate" in out and "  > Sparky: Same steps, but on stg-gw." in out
         assert "thinking" not in out and "ls output" not in out and "hidden system nudge" not in out
 
 
@@ -171,9 +171,9 @@ async def test_a_window_is_numbered_cut_and_says_how_to_page():
 async def test_long_messages_are_cut_in_a_window_but_not_in_a_single_turn():
     store = FakeStore([chat("c1", "t")], {"c1": [msg(1, "user", "q"), msg(2, "model", "x" * 5000)]})
     many = await C.read_chat("c1", user_id="alice", store=store)
-    assert "[...cut]" in many and len(many) < 2500
+    assert C.CUT_NOTE in many and len(many) < 2500
     single = await C.read_chat("c1", around=1, limit=1, user_id="alice", store=store)
-    assert "[...cut]" not in single
+    assert C.CUT_NOTE not in single
 
 
 async def test_search_excludes_the_current_chat_and_scopes_by_chat_and_user():
